@@ -61,6 +61,7 @@ pub(super) struct NetworkRequest {
     pub(super) request: reqwest::RequestBuilder,
     pub(super) origin: url::Url,
     pub(super) method: reqwest::Method,
+    pub(super) timeout: Option<Duration>,
     pub(super) recorder: Option<CallRecorder>,
 }
 
@@ -288,6 +289,7 @@ impl HostContext {
             }
         }
         let body = params.get("body").and_then(Value::as_str);
+        let timeout = parse_timeout_ms(params)?;
         let (request, recorder) = self
             .prepare_request(invocation, raw_url, method.clone(), &headers, body)
             .await?;
@@ -295,6 +297,7 @@ impl HostContext {
             request,
             origin: url,
             method,
+            timeout,
             recorder,
         })
     }
@@ -304,12 +307,16 @@ impl HostContext {
             request,
             origin: url,
             method,
+            timeout,
             recorder,
         } = self.request(invocation, &params).await?;
         let origin = origin::request_origin(&url)?;
         // Magpie's model discovery is the one call whose status the app reports
         // as `catalogError`; every other status is the plugin's own business.
-        let request = request.timeout(NETWORK_REQUEST_TIMEOUT);
+        let timeout = timeout.map_or(NETWORK_REQUEST_TIMEOUT, |requested| {
+            requested.min(NETWORK_REQUEST_TIMEOUT)
+        });
+        let request = request.timeout(timeout);
         let mut response = tokio::select! {
             () = invocation.cancelled() => return Err(Error::Cancelled),
             response = request.send() => response.map_err(provider_error)?,
@@ -358,18 +365,22 @@ impl HostContext {
             request,
             origin: _,
             method: _,
+            timeout,
             recorder,
         } = self.request(invocation, &params).await?;
+        let timeout = timeout.map_or(STREAM_REQUEST_TIMEOUT, |requested| {
+            requested.min(STREAM_REQUEST_TIMEOUT)
+        });
         // The stream belongs to this invocation: when the invocation is cancelled
         // the reader task observes the token and stops, and the entry is dropped
         // on the next read/close. A plugin cannot leak one past its call.
         let cancellation = invocation.child_cancellation();
         let response = tokio::select! {
             () = cancellation.cancelled() => return Err(Error::Cancelled),
-            () = tokio::time::sleep(STREAM_REQUEST_TIMEOUT) => {
+            () = tokio::time::sleep(timeout) => {
                 return Err(Error::Provider(format!(
-                    "plugin network stream request timed out after {} seconds",
-                    STREAM_REQUEST_TIMEOUT.as_secs()
+                    "plugin network stream request timed out after {} milliseconds",
+                    timeout.as_millis()
                 )));
             }
             response = request.send() => response.map_err(provider_error)?,
@@ -600,6 +611,20 @@ async fn send_terminal(
         () = cancellation.cancelled() => {}
         _ = sender.send(message) => {}
     }
+}
+
+fn parse_timeout_ms(params: &Value) -> Result<Option<Duration>> {
+    let Some(raw) = params.get("timeoutMs") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let ms = raw
+        .as_u64()
+        .filter(|ms| *ms > 0)
+        .ok_or_else(|| Error::Config("plugin HTTP timeoutMs must be a positive integer".into()))?;
+    Ok(Some(Duration::from_millis(ms)))
 }
 
 fn response_too_large() -> Error {

@@ -66,6 +66,8 @@ export function parseMagpieModels(body: unknown): ModelDefinition[] {
   return models;
 }
 
+const CATALOG_TIMEOUT_MS = 15_000;
+
 export const magpieModels: ModelSupport = {
   catalog: "live",
   list: async ({ resource }, context: PluginContext): Promise<ModelDefinition[]> => {
@@ -74,6 +76,7 @@ export const magpieModels: ModelSupport = {
     const response = await context.network.fetch(`${data.origin}/v1/models`, {
       method: "GET",
       headers: gatewayHeaders(data.apiKey),
+      timeoutMs: CATALOG_TIMEOUT_MS,
     });
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`Magpie model discovery failed (HTTP ${response.status})`);

@@ -1653,4 +1653,127 @@ export default defineProviderPlugin({providers:[{
         worker.stop().await;
         server.await.unwrap();
     }
+
+    #[tokio::test]
+    async fn host_calls_reject_invalid_timeout_ms_and_honor_stream_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+
+        let host_ctx = host();
+        let state = invocation(HashSet::from([origin.clone()]));
+        for invalid in [
+            serde_json::json!(0),
+            serde_json::json!(-5),
+            serde_json::json!("fast"),
+        ] {
+            let error = host_ctx
+                .call(
+                    &state,
+                    "network.fetch",
+                    serde_json::json!({ "url": format!("{origin}/slow"), "timeoutMs": invalid }),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("timeoutMs must be a positive integer"),
+                "{error}"
+            );
+        }
+        let stream_error = host_ctx
+            .call(
+                &state,
+                "network.stream.open",
+                serde_json::json!({ "url": format!("{origin}/slow"), "timeoutMs": 50 }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            stream_error
+                .to_string()
+                .contains("timed out after 50 milliseconds"),
+            "{stream_error}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn plugin_network_requests_honor_timeout_ms_through_quickjs() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let source = r#"
+import { defineProviderPlugin } from "cursor-byok-next:plugin";
+export default defineProviderPlugin({providers:[{
+ id:"echo",displayName:"Echo",providerType:"echo",async invoke(_input, output, context) {
+  const outcomes = {};
+  for (const [key, fn] of [
+    ["fetchTimeout", () => context.network.fetch("ORIGIN/slow", { timeoutMs: 50 })],
+    ["streamTimeout", () => context.network.stream("ORIGIN/slow", { timeoutMs: 50 })],
+    ["zero", () => context.network.fetch("ORIGIN/slow", { timeoutMs: 0 })],
+    ["negative", () => context.network.fetch("ORIGIN/slow", { timeoutMs: -5 })],
+    ["string", () => context.network.fetch("ORIGIN/slow", { timeoutMs: "fast" })],
+  ]) {
+    try { await fn(); outcomes[key] = "ok"; }
+    catch (error) { outcomes[key] = String(error); }
+  }
+  output.emit({type:"text-delta",text:JSON.stringify(outcomes)});
+  return {status:"completed"};
+ }
+}]});
+"#
+        .replace("ORIGIN", &origin);
+        let temp = tempfile::tempdir().unwrap();
+        let (_, mut worker) = echo_worker(temp.path(), &source);
+        Arc::get_mut(&mut worker.inner).unwrap().host = host();
+        let started = std::time::Instant::now();
+        let mut items =
+            network_probe(&worker, &origin, "timeout-ms", CancellationToken::new()).await;
+        let mut payload = None;
+        while let Some(item) = items.recv().await {
+            match item {
+                WorkerStreamItem::Event(ModelEvent::TextDelta(text)) => {
+                    payload = Some(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+                }
+                WorkerStreamItem::Result(result) => {
+                    result.unwrap();
+                    break;
+                }
+                WorkerStreamItem::Event(_) => {}
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let payload = payload.unwrap();
+        for key in [
+            "fetchTimeout",
+            "streamTimeout",
+            "zero",
+            "negative",
+            "string",
+        ] {
+            assert!(
+                payload[key]
+                    .as_str()
+                    .unwrap()
+                    .contains("plugin host call failed"),
+                "{key}: {}",
+                payload[key]
+            );
+        }
+        tasks_drained(&worker.inner.host).await;
+        worker.stop().await;
+        server.abort();
+    }
 }

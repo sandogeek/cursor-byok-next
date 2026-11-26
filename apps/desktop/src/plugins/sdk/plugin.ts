@@ -15,6 +15,8 @@ export type NetworkRequestInit = {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  /** 可选单次请求超时（毫秒）；`fetch` 覆盖全请求，`stream` 覆盖建连与响应头握手，宿主会按上限钳制。 */
+  timeoutMs?: number;
 };
 
 export type NetworkResponse = {
