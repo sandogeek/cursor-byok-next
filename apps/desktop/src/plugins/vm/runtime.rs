@@ -29,9 +29,24 @@ pub(in crate::plugins) struct Session {
     pub stop: Arc<AtomicBool>,
     pub thread: Option<std::thread::JoinHandle<()>>,
 }
+
+impl Session {
+    /// Signals this generation to exit. Does not join the VM thread.
+    pub(in crate::plugins) fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    /// Signals this generation to exit and takes the join handle, if it is
+    /// still owned here.
+    pub(in crate::plugins) fn take_thread(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.request_stop();
+        self.thread.take()
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.request_stop();
         if let Some(thread) = self.thread.take() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn_blocking(move || {

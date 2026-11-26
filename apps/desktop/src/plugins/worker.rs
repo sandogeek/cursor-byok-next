@@ -84,6 +84,13 @@ impl Drop for WorkerProcess {
     }
 }
 
+/// The writer and registry of the generation that accepted one request.
+/// Timeouts retire this generation, never whichever VM is current later.
+struct Generation {
+    writer: Writer,
+    pending: Arc<Pending>,
+}
+
 impl PluginWorker {
     pub fn new(
         plugin_id: String,
@@ -112,24 +119,27 @@ impl PluginWorker {
     ///
     /// Fails when the worker cannot be started or the frame cannot be encoded,
     /// when the plugin answers with an error, or when the invocation exceeds
-    /// [`INVOCATION_TIMEOUT`].
+    /// [`INVOCATION_TIMEOUT`]. A timeout retires only the generation that
+    /// accepted this request; a later generation is left running.
     pub async fn invoke(
         &self,
         method: &str,
         params: serde_json::Value,
         allowed_origins: HashSet<String>,
     ) -> Result<serde_json::Value> {
-        let mut items = self
-            .invoke_streaming(WorkerRequest {
+        let generation = self.generation().await?;
+        let mut items = self.submit(
+            &generation,
+            WorkerRequest {
                 method,
                 params,
                 cancellation: CancellationToken::new(),
                 recorder: None,
                 allowed_origins,
                 model: None,
-            })
-            .await?;
-        if let Ok(result) = tokio::time::timeout(INVOCATION_TIMEOUT, async {
+            },
+        )?;
+        let drain = async {
             while let Some(item) = items.recv().await {
                 if let WorkerStreamItem::Result(result) = item {
                     return result;
@@ -139,12 +149,12 @@ impl PluginWorker {
                 "plugin '{}' worker stopped",
                 self.inner.plugin_id
             )))
-        })
-        .await
-        {
+        };
+        if let Ok(result) = tokio::time::timeout(INVOCATION_TIMEOUT, drain).await {
             result
         } else {
-            self.stop().await;
+            self.retire_if_current(&generation.pending, "plugin invocation timed out")
+                .await;
             Err(Error::Provider("plugin invocation timed out".into()))
         }
     }
@@ -167,6 +177,49 @@ impl PluginWorker {
         &self,
         request: WorkerRequest<'_>,
     ) -> Result<mpsc::Receiver<WorkerStreamItem>> {
+        let generation = self.generation().await?;
+        self.submit(&generation, request)
+    }
+
+    pub async fn stop(&self) {
+        let process = self.inner.process.lock().await.take();
+        if let Some(process) = process {
+            retire(process).await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_invoke_frame(&self) -> Vec<u8> {
+        self.inner.last_invoke_frame.lock().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sdk_projection_count(&self) -> usize {
+        self.inner.host.sdk_projection_count()
+    }
+
+    async fn generation(&self) -> Result<Generation> {
+        let mut process = self.inner.process.lock().await;
+        if process
+            .as_ref()
+            .is_none_or(|current| current.pending.is_closed())
+        {
+            *process = Some(self.spawn()?);
+        }
+        let Some(process) = process.as_ref() else {
+            return Err(Error::Provider("plugin worker was not started".into()));
+        };
+        Ok(Generation {
+            writer: process.writer.clone(),
+            pending: Arc::clone(&process.pending),
+        })
+    }
+
+    fn submit(
+        &self,
+        generation: &Generation,
+        request: WorkerRequest<'_>,
+    ) -> Result<mpsc::Receiver<WorkerStreamItem>> {
         let WorkerRequest {
             method,
             params,
@@ -175,7 +228,6 @@ impl PluginWorker {
             allowed_origins,
             model,
         } = request;
-        let (writer, pending) = self.connection().await?;
         let request_cancellation = CancellationToken::new();
         let mut state = InvocationState::new(
             allowed_origins,
@@ -186,13 +238,13 @@ impl PluginWorker {
         if self.inner.plugin_id == MAGPIE_PLUGIN_ID && method == "models.list" {
             state = state.with_magpie_catalog_tracking();
         }
-        let (request, receiver, items, mut active) = pending.register(state)?;
+        let (request, receiver, items, mut active) = generation.pending.register(state)?;
         let request_id = request.id().to_owned();
         let request_bytes = {
             let bytes = encode_message(&HostMessage::Request {
                 id: request_id.clone(),
                 method: method.to_owned(),
-                params: params.clone(),
+                params,
             })?;
             #[cfg(test)]
             if method == "provider.invoke" {
@@ -200,14 +252,14 @@ impl PluginWorker {
             }
             bytes
         };
-        // One complete frame enters the bounded session queue, or registration is withdrawn.
-        writer
+        generation
+            .writer
             .try_send(request_bytes)
             .map_err(|_| Error::Runtime("plugin request queue is unavailable".into()))?;
+        let pending = Arc::clone(&generation.pending);
+        let writer = generation.writer.clone();
         tokio::spawn(async move {
             tokio::select! {
-                // Local teardown first: request-cancel, deregistration and the
-                // error to the consumer never depend on the child still reading.
                 () = cancellation.cancelled() => {
                     request_cancellation.cancel();
                     deregister(&pending, &request_id);
@@ -228,38 +280,31 @@ impl PluginWorker {
         Ok(receiver)
     }
 
-    pub async fn stop(&self) {
-        let process = self.inner.process.lock().await.take();
-        if let Some(mut process) = process {
-            process.session.stop.store(true, Ordering::Release);
-            if let Some(thread) = process.session.thread.take() {
-                let _ = tokio::task::spawn_blocking(move || thread.join()).await;
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn last_invoke_frame(&self) -> Vec<u8> {
-        self.inner.last_invoke_frame.lock().clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sdk_projection_count(&self) -> usize {
-        self.inner.host.sdk_projection_count()
-    }
-
-    async fn connection(&self) -> Result<(Writer, Arc<Pending>)> {
-        let mut process = self.inner.process.lock().await;
-        if process
-            .as_ref()
-            .is_none_or(|current| current.pending.is_closed())
-        {
-            *process = Some(self.spawn()?);
-        }
-        let Some(process) = process.as_ref() else {
-            return Err(Error::Provider("plugin worker was not started".into()));
+    /// Closes `pending` and joins its VM only while that registry is still the
+    /// worker's current generation. A replacement started after `pending`
+    /// closed is left running.
+    async fn retire_if_current(&self, pending: &Arc<Pending>, message: &str) {
+        let process = {
+            let mut slot = self.inner.process.lock().await;
+            let current = slot
+                .as_ref()
+                .is_some_and(|process| Arc::ptr_eq(&process.pending, pending));
+            pending.close(message);
+            if current { slot.take() } else { None }
         };
-        Ok((process.writer.clone(), Arc::clone(&process.pending)))
+        if let Some(process) = process {
+            retire(process).await;
+        }
+    }
+
+    #[cfg(test)]
+    async fn current_pending(&self) -> Option<Arc<Pending>> {
+        self.inner
+            .process
+            .lock()
+            .await
+            .as_ref()
+            .map(|process| Arc::clone(&process.pending))
     }
 
     fn spawn(&self) -> Result<WorkerProcess> {
@@ -307,6 +352,14 @@ impl PluginWorker {
             writer,
             pending,
         })
+    }
+}
+
+/// Stops one generation's VM thread and waits for it to exit.
+async fn retire(mut process: WorkerProcess) {
+    process.pending.close("plugin worker stopped");
+    if let Some(thread) = process.session.take_thread() {
+        let _ = tokio::task::spawn_blocking(move || thread.join()).await;
     }
 }
 
@@ -990,6 +1043,96 @@ export default defineProviderPlugin({providers:[{id:'echo',displayName:'Echo',pr
     }
 
     #[tokio::test]
+    async fn a_late_timeout_does_not_stop_a_replacement_generation() {
+        let source = r#"
+import { defineProviderPlugin } from "cursor-byok-next:plugin";
+
+const provider = {
+  id: "echo",
+  displayName: "Echo",
+  providerType: "echo",
+  models: {
+    async list() {
+      await new Promise(() => {});
+      return [];
+    },
+  },
+  async invoke(input, output) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const request = await input.readRequest();
+    output.emit({ type: "text-start" });
+    output.emit({
+      type: "text-delta",
+      text: request.messages[0].content[0].text,
+    });
+    output.emit({ type: "text-end" });
+    output.emit({ type: "done", reason: "stop" });
+    return { status: "completed" };
+  },
+};
+
+export default defineProviderPlugin({ providers: [provider] });
+"#;
+        let temp = tempfile::tempdir().unwrap();
+        let (_, worker) = echo_worker(temp.path(), source);
+        let mut first = std::pin::pin!(worker.invoke(
+            "models.list",
+            serde_json::json!({ "providerId": "echo", "resource": null }),
+            HashSet::new(),
+        ));
+        tokio::select! {
+            biased;
+            result = &mut first => panic!("hanging list returned early: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        let generation_a = worker
+            .current_pending()
+            .await
+            .expect("generation A accepted the hanging list");
+        worker
+            .retire_if_current(&generation_a, "plugin invocation timed out")
+            .await;
+        let error = first.await.unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+
+        let mut second = std::pin::pin!(invoke_echo(
+            &worker,
+            echo_invocation("second"),
+            CancellationToken::new(),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if worker
+                    .current_pending()
+                    .await
+                    .is_some_and(|pending| !Arc::ptr_eq(&pending, &generation_a))
+                {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    events = &mut second => panic!(
+                        "replacement invoke finished before the late timeout: {events:?}"
+                    ),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+        })
+        .await
+        .expect("replacement generation should accept the echo");
+        worker
+            .retire_if_current(&generation_a, "plugin invocation timed out")
+            .await;
+        let events = second.await;
+        let text = events.iter().find_map(|event| match event {
+            crate::provider::ModelEvent::TextDelta(text) => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(text, Some("second"));
+        worker.stop().await;
+    }
+
+    #[tokio::test]
     async fn session_frames_are_golden_and_capabilities_are_not_frames() {
         let modules = Modules(Box::leak(
             vec![(
@@ -1030,8 +1173,7 @@ globalThis.__recv = async line => {
                 "models.list has one result; capability completions must never enter the session queue"
             );
         }
-        session.stop.store(true, Ordering::Release);
-        let thread = session.thread.take().unwrap();
+        let thread = session.take_thread().unwrap();
         tokio::task::spawn_blocking(move || thread.join().unwrap())
             .await
             .unwrap();

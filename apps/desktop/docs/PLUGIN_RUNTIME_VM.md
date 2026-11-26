@@ -122,13 +122,14 @@ being stranded in a different queue. No active HTTP wait consumes JS CPU budget.
 thread through Tokio's blocking pool. Drop requests stop and schedules the join
 without blocking an async executor worker. The 90-second `INVOCATION_TIMEOUT`
 applies only to unary control invocations (`form.submit`, `models.list`,
-`resource.present`), killing the generation on timeout so a stuck VM is replaced
-on the next connection; streaming `provider.invoke` calls are bounded by
-cancellation, stream close, and the adapter/network timeouts (`REQUEST_TIMEOUT`
-1 hour / `STREAM_IDLE_TIMEOUT` 30 minutes) so long model generations are not
-aborted at a short fixed wall-clock cap. Old generations have their own
-completion queues, so late results cannot settle Promises in a replacement VM.
-No runtime-directory cleanup thread remains.
+`resource.present`). A timeout closes that request's generation and joins its
+VM; it does not stop a replacement that has already accepted a later request.
+Streaming `provider.invoke` calls are bounded by cancellation, stream close,
+and the adapter/network timeouts (`REQUEST_TIMEOUT` 1 hour /
+`STREAM_IDLE_TIMEOUT` 30 minutes) so long model generations are not aborted at
+a short fixed wall-clock cap. Old generations have their own completion
+queues, so late results cannot settle Promises in a replacement VM. No
+runtime-directory cleanup thread remains.
 
 ## Global objects and verified engine assumptions
 
@@ -160,7 +161,7 @@ Node process, require, structuredClone or NSH module is provided.
 | synchronous native request with unchanged author API | SDK request projection count and concurrent/cancelled invocation tests |
 | descriptor/live catalog behavior | full Magpie fake-gateway integration, including deduplication/media/IDs/503 fallback/redaction/resource changes/corrupt storage |
 | protocol model behavior and recorder semantics | unchanged adapters, file/image, HTTP 401, completion and cancellation record tests |
-| VM restart | stop/reconnect and fatal CPU/heap → automatic generation rebuild regressions |
+| VM restart | stop/reconnect, fatal CPU/heap rebuild, and a late unary timeout that must not stop a replacement generation |
 | cancellation revokes native I/O and marks Signal | cancellation signal / rejected Promise / active task count zero regression |
 | per-invocation stream ownership, 16-stream limit, EOF cleanup | network stream ownership/limit/EOF task-drain regression |
 | initialization errors visible without private causes | collector failure snapshot regression (`vm_failed`) |
