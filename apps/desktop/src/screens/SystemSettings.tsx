@@ -1,4 +1,4 @@
-import { appInfo, Clipboard, openUrl, Scroll, createMotion, resource, signal, Text, View } from "nsh";
+import { appInfo, openUrl, Scroll, createMotion, resource, signal, Text, View } from "nsh";
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
 import { NumberField } from "../ui/NumberField";
+import { copyText } from "../ui/Record";
 import { SelectField } from "../ui/Select";
 import { SettingRow } from "../ui/SettingRow";
 import { StatusBadge, Surface } from "../ui/Surface";
@@ -169,7 +170,7 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
 
   const copyDataDir = async () => {
     try {
-      await Clipboard.writeText(current().dataDir);
+      await copyText(current().dataDir);
       notice.set(t("settings.about.copied"));
     } catch (cause) {
       error.set(errorText(cause));

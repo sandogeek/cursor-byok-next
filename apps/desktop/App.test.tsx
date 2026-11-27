@@ -299,6 +299,22 @@ test("复刻接管壳，CA 未信任时不能开启接管", async () => {
   expect(calls[1]?.startsWith("copy:sudo security")).toBe(true);
 });
 
+test("剪贴板拒绝写入时报告失败，平台不回传结果时仍视为已复制", async () => {
+  for (const [outcome, copied] of [["failed", false], ["requested", true]] as const) {
+    const setup: OpenOptions = options(missing, []);
+    setup.modules = {
+      nsh: {
+        "Clipboard.writeText": async () => outcome,
+      },
+    };
+    const app = await open("./test-fixtures/App.tsx", setup);
+    await app.press("初始化 CA");
+    await app.press("复制命令");
+    expect(app.texts().includes("命令已复制")).toBe(copied);
+    expect(app.texts().includes("复制失败：系统拒绝写入剪贴板")).toBe(!copied);
+  }
+});
+
 test("关闭接管先确认，再调用真实状态边界", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(enabled, calls));

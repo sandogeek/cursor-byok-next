@@ -1,4 +1,4 @@
-import { Clipboard, createMotion, effect, platform, resource, Scroll, signal, Text, View } from "nsh";
+import { createMotion, effect, platform, resource, Scroll, signal, Text, View } from "nsh";
 import { Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { HarnessState, DesktopState } from "cursor-byok-next/native";
@@ -7,6 +7,7 @@ import type { WindowRef } from "nsh/desktop";
 import { Button, IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { motion } from "../ui/motion";
+import { copyText } from "../ui/Record";
 import { NavigationGroup, NavigationItem, StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import type { Appearance } from "../ui/appearance";
@@ -74,19 +75,17 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
     window.set({ closeOnPress: false });
     window.on("closePress", () => window.hide());
   }
+  // NSH opens the first window with the first frame (`window.defaultVisible`
+  // has no effect), so a silent launch hides it while it renders: the request
+  // goes to the window before that frame is on the screen.
+  if (platform.desktop && props.silentStart) window.hide();
   if (platform.os === "macos") {
-    let wasOpen: boolean | undefined = props.silentStart ? false : undefined;
+    let wasOpen = !props.silentStart;
     effect(() => {
       const state = window.state();
       if (!state) return;
       const open = state.visible || state.minimized;
-      if (wasOpen === undefined && !open && !props.silentStart) {
-        // Normal launch starts with `window.defaultVisible: false` and calls
-        // `window.focus()` right after mount; wait for that initial show
-        // before tracking open/closed transitions.
-        return;
-      }
-      if (wasOpen !== undefined && open !== wasOpen) {
+      if (open !== wasOpen) {
         void syncWindowPresence(open ? "open" : "closed");
       }
       wasOpen = open;
@@ -147,7 +146,7 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
     const command = current().caInstallCommand;
     if (!command) return;
     try {
-      await Clipboard.writeText(command);
+      await copyText(command);
       copied.set(true);
       error.set("");
     } catch (cause) {

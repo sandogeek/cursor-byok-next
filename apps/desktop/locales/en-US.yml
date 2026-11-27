@@ -8,6 +8,7 @@ common:
   back: Back
   copy: Copy
   copied: Copied
+  clipboardRefused: The system refused to write to the clipboard
   yes: Yes
   no: No
 

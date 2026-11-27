@@ -17,6 +17,17 @@ export function modelLabel(modelId: string) {
   return modelId.replace(LIVE_RESOURCE_PREFIX, "");
 }
 
+/**
+ * Copies `text`, rejecting only when the system clipboard refused it. NSH
+ * reports the outcome as a value, not a rejection: `"requested"` is a platform
+ * that does not say (Linux), so it is not a failure.
+ */
+export async function copyText(text: string) {
+  if ((await Clipboard.writeText(text)) === "failed") {
+    throw new Error(t("common.clipboardRefused"));
+  }
+}
+
 export function FieldRow(props: { label: string; value: string; mono?: boolean }) {
   return (
     <View class="flex-row items-start justify-between gap-4 border-b border-border py-2">
@@ -31,7 +42,7 @@ export function CodeBlock(props: { label: string; value: string; empty?: string 
   const copy = async () => {
     if (!props.value) return;
     try {
-      await Clipboard.writeText(props.value);
+      await copyText(props.value);
       copied.set(true);
     } catch {
       copied.set(false);

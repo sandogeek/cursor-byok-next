@@ -200,6 +200,20 @@ fn build_bundled_magpie(
         .get("version")
         .and_then(serde_json::Value::as_str)
         .ok_or("bundled magpie plugin.json missing string version")?;
+    // Checked before `hashes.json` is written: a package without its declared
+    // entries is not the plugin, and must not replace the hashes of the built one.
+    for (entry, key) in [("entry", "/entry"), ("ui.entry", "/ui/entry")] {
+        let path = manifest
+            .pointer(key)
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("bundled magpie plugin.json missing string {entry}"))?;
+        if !package_files.contains_key(path) {
+            return Err(format!(
+                "bundled magpie plugin.json {entry} '{path}' is not built: run `nsh build --release` in plugins/build-in/magpie/ui and copy .nsh/out/bundle.js to ui/bundle.js"
+            )
+            .into());
+        }
+    }
 
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)

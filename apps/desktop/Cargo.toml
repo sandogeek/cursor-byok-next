@@ -22,12 +22,12 @@ hex = "0.4"
 open = "5"
 hudsucker = { version = "0.25", features = ["http2"] }
 json5 = "0.4"
-nsh-core = "0.6.1"
-nsh-engine = { version = "0.6.1", default-features = false, features = ["js-core"] }
+nsh-core = "=0.7.2"
+nsh-engine = { version = "=0.7.2", default-features = false, features = ["js-core"] }
 # `nsh-base` has no hand-written caller in this crate, but every generated
 # platform entry under `.nsh/rust/` calls `nsh_base::registry()`, so removing it
 # breaks `nsh run`/`nsh package` on every target.
-nsh-base = "0.6.1"
+nsh-base = "=0.7.2"
 parking_lot = "0.12"
 pem = "3"
 prost = "0.14"
@@ -74,7 +74,7 @@ tower = { version = "0.5", features = ["util"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.6.1", default-features = false, features = ["js"] }
+nsh-platform-macos = { version = "=0.7.2", default-features = false, features = ["js"] }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAppearance", "NSApplication", "NSBitmapImageRep", "NSImage", "NSImageView", "NSResponder", "NSRunningApplication", "NSView"] }
 # Only `harness::ca`'s macOS trust check fingerprints the CA with SHA-1, which is
@@ -82,7 +82,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAp
 sha1 = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.6.1", default-features = false, features = ["js"] }
+nsh-platform-linux = { version = "=0.7.2", default-features = false, features = ["js"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.6.1", default-features = false, features = ["js"] }
+nsh-platform-windows = { version = "=0.7.2", default-features = false, features = ["js"] }

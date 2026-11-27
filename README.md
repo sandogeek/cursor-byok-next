@@ -48,7 +48,7 @@ holds a mirror and calls methods.
 ## Requirements
 
 - macOS 14+, Windows 10 1809+ or Linux with GTK 4.14+ and glibc 2.39 (Ubuntu 24.04 and later)
-- To build: Rust 1.97+ and the `nsh` CLI 0.6.0
+- To build: Rust 1.97+ and the `nsh` CLI 0.7.2
 
 The built-in Magpie plugin runs in an in-process QuickJS VM compiled into the
 application, so no external JavaScript runtime is needed.
