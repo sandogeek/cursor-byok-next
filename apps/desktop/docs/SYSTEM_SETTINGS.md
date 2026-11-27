@@ -119,6 +119,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 4. **调用记录只有一个所有者。** 详细模式与清理都走 `Calls`（`calls.db`），设置页和调用详细页共享同一份实现。
 5. **清理是不可撤销操作**，必须经确认弹窗，文案写明保留什么、删什么。
 6. **外观与语言立即生效**，写入 `Storage` 后重启仍保留；「跟随系统」是删除键值，不是写特殊值。
+
 6a. **外观有两个落点，一个所有者。** 选择只存在 TSX（Storage + `signal`）；`chooseAppearance` 写 NSH 的 `setColorScheme`，同一个值经 `Desktop.setAppearance` 交给 `NSApplication`（隐藏标题栏后的交通灯与窗口边框跟着它）。Rust 不存这份选择，也不从 `Storage` 读它。
 6b. **原生外观失败不阻断界面。** `Desktop.setAppearance` 的错误只 `console.warn`，屏幕外观与 Storage 保持已选值；`Desktop` 记住最后一次成功应用的值，重复选择不再过主线程。
 6c. **启动时只在有固定选择时调原生。** `restoreAppearance()` 返回 `null` 表示跟随系统，此时设置 `NSApplication.appearance = nil` 由 AppKit 默认值完成，不必跨线程调用。
@@ -128,16 +129,14 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 8. **设置页读取失败不抛错给界面**（`resource` 保留最后值），也不写假数据。
 9. **TSX 不拼路径、不猜端口。** `dataDir`、`preferredProxyPort`、`proxyPort` 全部来自 `HarnessState`。
 10. **测试走临时目录替身**，不读 `~/.cursor-byok-next`，不碰真实 Cursor 配置。
-11. **`harness.json` 读失败一律降级为默认值**；字段缺失不做迁移（beta 不写兼容层），`preferredPort` 缺失由 serde 的 `Option` 自然读成"没选过"。
-12. **`proxyPort` 与 `preferredPort` 不互相覆盖**：绑定成功只写 `proxyPort`，用户选择只写 `preferredPort`；两者经同一个 `update_intent` 在 `operation` 锁内写入。
-13. **`data_dir()` 每进程解析一次**（`OnceLock`），所有存储共用同一个目录值。
+11. `**harness.json` 读失败一律降级为默认值**；字段缺失不做迁移（beta 不写兼容层），`preferredPort` 缺失由 serde 的 `Option` 自然读成"没选过"。
+12. `**proxyPort` 与 `preferredPort` 不互相覆盖**：绑定成功只写 `proxyPort`，用户选择只写 `preferredPort`；两者经同一个 `update_intent` 在 `operation` 锁内写入。
+13. `**data_dir()` 每进程解析一次**（`OnceLock`），所有存储共用同一个目录值。
 14. **Dock 只在 macOS 暴露并立即生效**，默认 `Visible`；`desktop.json` 用原子写，成功后才更新 Rust 的已确认状态。
 15. **AppKit 只经 NSH 的 `run_on_main_thread` 调用**。先切策略再保存；保存失败必须尝试恢复旧策略，界面不更新为新值。
 16. **Dock 隐藏不销毁或隐藏当前窗口**，也不阻止接管后台运行。关闭最后一个窗口后自动切为 `Accessory` 隐藏 Dock 图标但不改写 `desktop.json`；最小化到 Dock 仍视为窗口开启，不隐藏 Dock 图标。托盘点击或「打开」必须按偏好恢复并聚焦同一主窗口；退出走系统 `quit`，不能仅隐藏窗口。
 17. **读取与恢复分开**：设置页 `snapshot()` 只读，启动 `restore()` 才应用保存的策略；失败记录日志而不阻断界面。
-18. **全平台关闭按钮只隐藏窗口**，不能销毁引擎、接管代理或调用存储；仅托盘「退出」与系统退出真正结束进程；`nsh.json` 开启 `singleInstance: true` 防止 Windows / Linux 后台常驻时重复拉起多实例。托盘点击与菜单「打开」共用同一 `currentWindow()` 引用的 `focus()`；不经 `Window.get("main")`（该 API 不返回本应用主窗口）。
-19. **开机自启只有系统一个所有者。** 不在 `desktop.json` 保存 `autostart` 布尔值，每次进入设置页及窗口重新获焦时通过 `Application.launchAtLogin()` 读取系统状态；`nsh run` 开发模式下禁用开关；打包版开启后回读仍为 `false` 时展示待系统批准提示。
-20. **静默启动决定首次启动是否显示主窗口。** `nsh.json` 以 `window.defaultVisible: false` 启动隐藏主窗口，由 `App.tsx` 读取 `desktop.snapshot().silentStart` 后决定是否调用 `focus()`；为 `true` 时不弹出主窗口，`Desktop` 初始 `WindowPresence` 为 `Closed`，macOS 同步隐藏 Dock 图标直到用户从托盘或菜单打开窗口。
+18. **macOS 关闭按钮只隐藏窗口**，不能销毁引擎、接管代理或调用存储；其他平台保留默认关闭行为。托盘点击与菜单「打开」共用同一 `currentWindow()` 引用的 `focus()`；不经 `Window.get("main")`（该 API 不返回本应用主窗口）。
 
 ## 验证
 
@@ -150,6 +149,7 @@ nsh test test-fixtures/Visual.test.tsx --target macos
 Rust 覆盖：`a_file_without_a_choice_field_reads_as_no_choice`、`a_state_without_a_choice_round_trips`（无选择在文件里是显式 `null`）、`a_chosen_port_is_remembered_for_the_next_run`、`a_saved_zero_asks_for_a_fresh_os_pick_even_after_a_bind`、`the_port_to_bind_prefers_the_choice_over_the_last_bind`（纯函数，覆盖"用户选择 / 沿用上次绑定 / 平台默认"三条分支），以及原有的 harness 状态机测试。
 
 TSX 覆盖：
+
 - `系统设置页保存端口与清理存储都走真实边界`（默认禁用保存 → 输入后启用 → 只调用一次 `setPreferredPort` → 清理确认）
 - `系统设置页的外观与语言选择立即生效并记住`（Storage 键两条 + 英文文案切换；跟随系统启动不调原生，选暗色 / 亮色 / 跟随系统各外发一次 `appearance:*`）
 - `原生外观失败时仍保留外观选择`（`desktop.setAppearance` 抛错后 Storage 与分段选择仍是所选值）

@@ -486,7 +486,7 @@ impl CursorHarness {
                 .preferred_port
                 .request(intent.proxy_port, DEFAULT_PROXY_PORT);
             let started = proxy.start(self.routing.clone(), ca, preferred).await?;
-            if started.port != preferred {
+            if preferred != 0 && started.port != preferred {
                 tracing::warn!(
                     requested = preferred,
                     actual_port = started.port,
@@ -738,6 +738,9 @@ mod tests {
 
         let first_run = PortChoice::Unset.request(None, DEFAULT_PROXY_PORT);
         assert_eq!(first_run, DEFAULT_PROXY_PORT);
+
+        let os_pick = PortChoice::OsAssigned.request(Some(41000), DEFAULT_PROXY_PORT);
+        assert_eq!(os_pick, 0);
     }
 
     #[tokio::test]
