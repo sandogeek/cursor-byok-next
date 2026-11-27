@@ -3,13 +3,11 @@ use super::{loader::Modules, runtime};
 use std::sync::{Arc, atomic::AtomicBool, mpsc};
 
 fn probe(source: &'static str) -> (crate::Result<()>, Vec<serde_json::Value>) {
-    let modules = Modules(Box::leak(
-        vec![("sdk/collect.js", source)].into_boxed_slice(),
-    ));
+    let modules = Modules::in_memory([("sdk/collect.js", source)]);
     let (_sender, receiver) = mpsc::channel();
     let (output, mut frames) = tokio::sync::mpsc::channel(4096);
     let result = runtime::run(
-        modules,
+        &modules,
         "probe/main.js",
         "sdk/collect.js",
         &receiver,
@@ -77,7 +75,8 @@ __send(JSON.stringify({url:[url.protocol,url.username,url.password,url.hostname,
 }
 #[test]
 fn loader_is_fail_closed_for_static_and_dynamic_imports() {
-    let modules = Modules::embedded();
+    let modules =
+        super::loader::Modules::in_memory([("magpie/main.js", ""), ("magpie/provider.js", "")]);
     for denied in [
         "fs",
         "node:fs",

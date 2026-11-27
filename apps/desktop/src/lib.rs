@@ -47,10 +47,14 @@ use self::harness::{
     IntegrationState as HarnessIntegration,
 };
 use self::plugins::{
-    FormSubmitResponse as HostFormSubmit, PluginDescriptor as HostPlugin, PluginHost,
-    PluginModelDescriptor as HostModel, PluginProviderDescriptor as HostProvider,
-    PluginResourceDescriptor as HostResource, PluginResourceView as HostResourceView,
-    PluginSnapshot as HostSnapshot, ResourceState as HostResourceState,
+    ActionTarget as HostActionTarget, CommandExecutionResult as HostCommandResult,
+    FormSubmitResponse as HostFormSubmit, PackagePreview as HostPackagePreview,
+    PermissionChangeKind as HostPermissionChangeKind, PermissionDiff as HostPermissionDiff,
+    PermissionFingerprint as HostPermissionFingerprint, PluginActionDescriptor as HostAction,
+    PluginDescriptor as HostPlugin, PluginHost, PluginModelDescriptor as HostModel,
+    PluginProviderDescriptor as HostProvider, PluginResourceDescriptor as HostResource,
+    PluginResourceView as HostResourceView, PluginSnapshot as HostSnapshot,
+    PluginViewDescriptor as HostView, ResourceState as HostResourceState,
 };
 
 /// The crate's UI set (`nsh.json` `"rust"`).
@@ -61,6 +65,72 @@ fn native(registry: &mut Registry) {
         .class::<Plugins>()
         .class::<Calls>()
         .class::<Desktop>();
+}
+
+#[cfg(target_os = "macos")]
+fn restore_macos_ui_sets() {
+    nsh_platform_macos::set_ui_sets(vec![nsh_base::registry(), __nsh_native_module()]);
+}
+
+#[cfg(target_os = "macos")]
+fn restore_macos_components() {
+    nsh_platform_macos::set_components(__nsh_native_components_macos);
+}
+
+#[native_components(macos)]
+fn register_macos_components(components: &nsh_platform_macos::Components) {
+    plugins::view_host::macos::register(
+        components,
+        plugins::view_host::HostHooks {
+            restore_ui_sets: restore_macos_ui_sets,
+            restore_components: restore_macos_components,
+            _marker: std::marker::PhantomData,
+        },
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn restore_linux_ui_sets() {
+    nsh_platform_linux::set_ui_sets(vec![nsh_base::registry(), __nsh_native_module()]);
+}
+
+#[cfg(target_os = "linux")]
+fn restore_linux_components() {
+    nsh_platform_linux::set_components(__nsh_native_components_linux);
+}
+
+#[native_components(linux)]
+fn register_linux_components(components: &nsh_platform_linux::Components) {
+    plugins::view_host::linux::register(
+        components,
+        plugins::view_host::HostHooks {
+            restore_ui_sets: restore_linux_ui_sets,
+            restore_components: restore_linux_components,
+            _marker: std::marker::PhantomData,
+        },
+    );
+}
+
+#[cfg(target_os = "windows")]
+fn restore_windows_ui_sets() {
+    nsh_platform_windows::set_ui_sets(vec![nsh_base::registry(), __nsh_native_module()]);
+}
+
+#[cfg(target_os = "windows")]
+fn restore_windows_components() {
+    nsh_platform_windows::set_components(__nsh_native_components_windows);
+}
+
+#[native_components(windows)]
+fn register_windows_components(components: &nsh_platform_windows::Components) {
+    plugins::view_host::windows::register(
+        components,
+        plugins::view_host::HostHooks {
+            restore_ui_sets: restore_windows_ui_sets,
+            restore_components: restore_windows_components,
+            _marker: std::marker::PhantomData,
+        },
+    );
 }
 
 /// Desktop shell settings shared with TSX.
@@ -523,8 +593,14 @@ impl From<HostPlugin> for PluginInfo {
             version: value.version,
             author: value.author,
             icon: value.icon,
+            origin: Some(value.origin.as_str().to_owned()),
+            unverified: value.unverified.then_some(true),
+            bundled_update_version: value.bundled_update_version,
+            views: Some(value.views.into_iter().map(Into::into).collect()),
+            actions: Some(value.actions.into_iter().map(Into::into).collect()),
             runtime_ready: value.runtime_ready,
             runtime_error: value.runtime_error,
+            active_tasks: Some(saturating::u32_from_usize(value.active_tasks)),
             providers: value.providers.into_iter().map(Into::into).collect(),
             resources: value.resources.into_iter().map(Into::into).collect(),
         }
@@ -619,6 +695,90 @@ impl From<HostFormSubmit> for PluginFormResult {
     }
 }
 
+impl From<HostView> for PluginViewDecl {
+    fn from(value: HostView) -> Self {
+        Self {
+            id: value.id,
+            display_name: LocalizedText(value.display_name),
+        }
+    }
+}
+
+impl From<HostAction> for PluginActionDecl {
+    fn from(value: HostAction) -> Self {
+        let (target_type, target_id) = match value.target {
+            HostActionTarget::View { view } => ("view".to_owned(), view),
+            HostActionTarget::Command { method } => ("command".to_owned(), method),
+        };
+        Self {
+            id: value.id,
+            placement: value.placement.as_str().to_owned(),
+            display_name: LocalizedText(value.display_name),
+            visible: value.visible,
+            enabled: value.enabled,
+            target_type,
+            target_id,
+        }
+    }
+}
+
+impl From<HostCommandResult> for PluginCommandResult {
+    fn from(value: HostCommandResult) -> Self {
+        Self {
+            notice: value.notice.map(|notice| PluginNotice {
+                level: notice.level.as_str().to_owned(),
+                message: LocalizedText(notice.message),
+            }),
+        }
+    }
+}
+
+impl From<HostPermissionFingerprint> for PluginPermissionFingerprint {
+    fn from(value: HostPermissionFingerprint) -> Self {
+        Self {
+            network: value.network.into_iter().collect(),
+            methods: value.methods.into_iter().collect(),
+            resource_origin: value.resource_origin,
+            digest: value.digest,
+        }
+    }
+}
+
+impl From<HostPermissionDiff> for PluginPermissionDiff {
+    fn from(value: HostPermissionDiff) -> Self {
+        let kind = match value.kind {
+            HostPermissionChangeKind::Unchanged => "unchanged",
+            HostPermissionChangeKind::Expanded => "expanded",
+            HostPermissionChangeKind::Narrowed => "narrowed",
+        }
+        .to_owned();
+        Self {
+            kind,
+            added_network: value.added_network,
+            removed_network: value.removed_network,
+            added_methods: value.added_methods,
+            removed_methods: value.removed_methods,
+            resource_origin_changed: value.resource_origin_changed,
+        }
+    }
+}
+
+impl From<HostPackagePreview> for PluginPackagePreview {
+    fn from(value: HostPackagePreview) -> Self {
+        Self {
+            id: value.manifest.id,
+            name: value.manifest.name,
+            version: value.manifest.version,
+            author: value.manifest.author,
+            is_update: value.is_update,
+            has_retained_data: Some(value.has_retained_data),
+            fingerprint: value.fingerprint.into(),
+            diff: value.diff.map(Into::into),
+            archive_sha256: value.archive_sha256,
+        }
+    }
+}
+
 /// A plugin runtime snapshot the settings page shows.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct PluginSnapshot {
@@ -643,10 +803,22 @@ pub struct PluginInfo {
     pub author: Option<String>,
     /// Data URL of the plugin icon.
     pub icon: String,
+    /// Package origin (`"bundled"` or `"user_installed"`).
+    pub origin: Option<String>,
+    /// True when a bundled plugin failed integrity verification and was downgraded.
+    pub unverified: Option<bool>,
+    /// Newer bundled version waiting for explicit user-confirmed update.
+    pub bundled_update_version: Option<String>,
+    /// Views declared by this plugin.
+    pub views: Option<Vec<PluginViewDecl>>,
+    /// Card buttons and menu items declared by this plugin.
+    pub actions: Option<Vec<PluginActionDecl>>,
     /// Whether this plugin's worker can run.
     pub runtime_ready: bool,
     /// Why this plugin cannot run, when it cannot.
     pub runtime_error: Option<String>,
+    /// Number of running worker invocations on this plugin right now.
+    pub active_tasks: Option<u32>,
     /// Providers the plugin exposes.
     pub providers: Vec<PluginProvider>,
     /// Resource types the plugin exposes.
@@ -774,6 +946,85 @@ pub struct PluginFormResult {
     pub model_sync_error: Option<String>,
 }
 
+/// One view entry declared in a plugin manifest.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginViewDecl {
+    pub id: String,
+    pub display_name: LocalizedText,
+}
+
+/// One card action or menu item declared in a plugin manifest.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginActionDecl {
+    pub id: String,
+    /// `"action"` or `"menu"`.
+    pub placement: String,
+    pub display_name: LocalizedText,
+    pub visible: bool,
+    pub enabled: bool,
+    /// `"command"` or `"view"`.
+    pub target_type: String,
+    pub target_id: String,
+}
+
+/// Structured toast/banner notice returned by a plugin command.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginNotice {
+    /// `"info"`, `"success"`, `"warning"`, or `"error"`.
+    pub level: String,
+    pub message: LocalizedText,
+}
+
+/// Result of running a declared plugin command method.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginCommandResult {
+    pub notice: Option<PluginNotice>,
+}
+
+/// Normalized permission fingerprint computed from a `.byokplugin` manifest.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginPermissionFingerprint {
+    pub network: Vec<String>,
+    pub methods: Vec<String>,
+    pub resource_origin: bool,
+    pub digest: String,
+}
+
+/// Permission diff shown on in-place update confirmation.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginPermissionDiff {
+    /// `"unchanged"`, `"expanded"`, or `"narrowed"`.
+    pub kind: String,
+    pub added_network: Vec<String>,
+    pub removed_network: Vec<String>,
+    pub added_methods: Vec<String>,
+    pub removed_methods: Vec<String>,
+    pub resource_origin_changed: Option<bool>,
+}
+
+/// Validated metadata and permission summary before installing a `.byokplugin`.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginPackagePreview {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub author: Option<String>,
+    pub is_update: bool,
+    pub has_retained_data: Option<bool>,
+    pub fingerprint: PluginPermissionFingerprint,
+    pub diff: Option<PluginPermissionDiff>,
+    pub archive_sha256: String,
+}
+
+/// Resolved JS bundle and asset directory for opening one declared plugin View.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PluginViewBundle {
+    pub plugin_id: String,
+    pub view_id: String,
+    pub code: String,
+    pub asset_dir: Option<String>,
+}
+
 /// One form field value.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct PluginFormValue {
@@ -861,6 +1112,108 @@ impl Plugins {
         let host = this.with(|plugins| Arc::clone(&plugins.inner));
         host.refresh_catalog(&plugin_id, &provider_id).await?;
         Ok(host.snapshot().await.into())
+    }
+
+    /// Previews a local `.byokplugin` archive and computes its permission fingerprint and diff.
+    pub async fn preview_package(
+        this: Instance<Self>,
+        archive_path: String,
+    ) -> Result<PluginPackagePreview, plugins::Error> {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        host.preview_package(std::path::Path::new(&archive_path))
+            .await
+            .map(Into::into)
+    }
+
+    /// Installs or updates a plugin from a local `.byokplugin` archive path.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary takes the retained-data restore choice directly"
+    )]
+    pub async fn install_package(
+        this: Instance<Self>,
+        archive_path: String,
+        restore_retained: bool,
+        expected_sha256: Option<String>,
+    ) -> Result<PluginSnapshot, plugins::Error> {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        let restore = if restore_retained {
+            plugins::RestoreRetained::Restore
+        } else {
+            plugins::RestoreRetained::Discard
+        };
+        host.install_package(
+            std::path::Path::new(&archive_path),
+            restore,
+            expected_sha256,
+        )
+        .await?;
+        Ok(host.snapshot().await.into())
+    }
+
+    /// Loads one declared plugin UI View bundle and its optional asset base path.
+    pub async fn load_view_bundle(
+        this: Instance<Self>,
+        plugin_id: String,
+        view_id: String,
+    ) -> Result<PluginViewBundle, plugins::Error> {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        let launch = host.view_bundle(&plugin_id, &view_id).await?;
+        Ok(PluginViewBundle {
+            plugin_id,
+            view_id,
+            code: launch.code,
+            asset_dir: launch
+                .asset_dir
+                .map(|path| path.to_string_lossy().into_owned()),
+        })
+    }
+
+    /// Applies the app's newer bundled version for an installed bundled plugin.
+    pub async fn update_bundled_plugin(
+        this: Instance<Self>,
+        plugin_id: String,
+    ) -> Result<PluginSnapshot, plugins::Error> {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        host.update_bundled_plugin(&plugin_id).await?;
+        Ok(host.snapshot().await.into())
+    }
+
+    /// Uninstalls a plugin package and optionally removes its saved data.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary takes the uninstall confirmation option directly"
+    )]
+    pub async fn uninstall_plugin(
+        this: Instance<Self>,
+        plugin_id: String,
+        remove_data: bool,
+    ) -> Result<PluginSnapshot, plugins::Error> {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        let data = if remove_data {
+            plugins::UninstallData::Remove
+        } else {
+            plugins::UninstallData::Keep
+        };
+        host.uninstall_plugin(&plugin_id, data).await?;
+        Ok(host.snapshot().await.into())
+    }
+
+    /// Invokes one declared plugin card/view command method with host validation.
+    pub async fn invoke_command(
+        this: Instance<Self>,
+        plugin_id: String,
+        method_id: String,
+        params_json: Option<String>,
+    ) -> Result<PluginCommandResult, plugins::Error> {
+        let params: serde_json::Value = match params_json {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)?,
+            _ => serde_json::json!({}),
+        };
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        host.invoke_command(&plugin_id, &method_id, params)
+            .await
+            .map(Into::into)
     }
 }
 
@@ -1237,7 +1590,9 @@ fn shared_plugin_host() -> std::result::Result<PluginHost, plugins::Error> {
         return Ok(host.clone());
     }
     let host = PluginHost::managed()?;
-    Ok(PLUGIN_HOST.get_or_init(|| host.clone()).clone())
+    let installed = PLUGIN_HOST.get_or_init(|| host.clone()).clone();
+    plugins::view_host::install_registry(installed.view_registry());
+    Ok(installed)
 }
 
 struct BackendWatch {

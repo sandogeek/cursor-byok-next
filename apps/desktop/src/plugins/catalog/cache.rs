@@ -120,6 +120,13 @@ impl CatalogCache {
             .await
             .retain(|key, _| key.plugin != plugin_id || !resource_ids.contains(&key.resource));
     }
+
+    pub(in crate::plugins) async fn invalidate_plugin(&self, plugin_id: &str) {
+        self.entries
+            .lock()
+            .await
+            .retain(|key, _| key.plugin != plugin_id);
+    }
 }
 
 /// Prefixes a listed model's id with the resource it came from, so two resources

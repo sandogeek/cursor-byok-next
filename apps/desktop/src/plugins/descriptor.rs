@@ -2,7 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::state::{ResourceRecord, ResourceState, StoredModel};
+use super::{
+    manifest::{
+        ActionPlacement, ActionTarget, PluginManifest, PluginOrigin, WhenContext, eval_when_expr,
+        eval_when_terms,
+    },
+    state::{ResourceRecord, ResourceState, StoredModel},
+};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -256,10 +262,105 @@ pub struct PluginDescriptor {
     pub version: String,
     pub author: Option<String>,
     pub icon: String,
+    pub origin: PluginOrigin,
+    pub unverified: bool,
+    pub bundled_update_version: Option<String>,
     pub runtime_ready: bool,
     pub runtime_error: Option<String>,
+    pub active_tasks: usize,
     pub providers: Vec<PluginProviderDescriptor>,
     pub resources: Vec<PluginResourceDescriptor>,
+    pub views: Vec<PluginViewDescriptor>,
+    pub actions: Vec<PluginActionDescriptor>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewDescriptor {
+    pub id: String,
+    pub display_name: LocalizedText,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginActionDescriptor {
+    pub id: String,
+    pub placement: ActionPlacement,
+    pub display_name: LocalizedText,
+    pub visible: bool,
+    pub enabled: bool,
+    pub target: ActionTarget,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+impl NoticeLevel {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionNotice {
+    pub level: NoticeLevel,
+    pub message: LocalizedText,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandExecutionResult {
+    pub notice: Option<ActionNotice>,
+}
+
+pub(super) fn describe_ui(
+    manifest: &PluginManifest,
+    context: WhenContext,
+) -> (Vec<PluginViewDescriptor>, Vec<PluginActionDescriptor>) {
+    let views = manifest
+        .ui_views()
+        .iter()
+        .map(|view| PluginViewDescriptor {
+            id: view.id.clone(),
+            display_name: view.display_name.clone(),
+        })
+        .collect();
+    let actions = manifest
+        .ui_actions()
+        .iter()
+        .map(|action| {
+            let matches = manifest.when_terms(&action.id).map_or_else(
+                || eval_when_expr(action.when.as_deref(), context),
+                |terms| eval_when_terms(terms, context),
+            );
+            let visible = match action.placement {
+                ActionPlacement::Action => matches,
+                ActionPlacement::Menu => true,
+            };
+            PluginActionDescriptor {
+                id: action.id.clone(),
+                placement: action.placement,
+                display_name: action.display_name.clone(),
+                visible,
+                enabled: matches,
+                target: action.target.clone(),
+            }
+        })
+        .collect();
+    (views, actions)
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -35,11 +35,21 @@ const plugins = {
       runtimeReady: true,
       providers: [{ id: "magpie", pluginId: "dev.cursorbyoknext.plugins.magpie", displayName: "Magpie", description: { "en-US": "Live catalog from a Magpie gateway.", "zh-CN": "从 Magpie 网关实时读取目录。" }, providerType: "magpie", catalog: "live", configured: false, models: [] }],
       resources: [{ resourceType: "gateway", displayName: { "en-US": "Gateways", "zh-CN": "网关" }, add: [], storageError: "无法读取已保存的网关，请检查插件数据文件后重试。", resources: [] }],
+      actions: [{
+        id: "open-overview",
+        placement: "action",
+        displayName: { "en-US": "Workspace View…", "zh-CN": "工作区视图…" },
+        visible: true,
+        enabled: true,
+        targetType: "view",
+        targetId: "overview",
+      }],
     }],
   }),
   submitForm: async (): Promise<PluginFormResult> => ({ added: 0, updated: 0 }),
   deleteResource: async (): Promise<PluginSnapshot> => ({ runtimeReady: false, plugins: [] }),
   refreshCatalog: async (): Promise<PluginSnapshot> => ({ runtimeReady: false, plugins: [] }),
+  loadViewBundle: async () => ({ pluginId: "dev.cursorbyoknext.plugins.magpie", viewId: "overview", code: "export default 1;" }),
 };
 const sampleCall: CallRecord = {
   callId: "call-1",

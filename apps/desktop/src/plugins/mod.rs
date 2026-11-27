@@ -1,7 +1,6 @@
 //! Owns embedded modules and isolated VMs for trusted built-in plugins.
 
 mod adapters;
-mod builtin;
 mod catalog;
 mod descriptor;
 mod host;
@@ -9,18 +8,24 @@ mod host_calls;
 mod invocation;
 mod manifest;
 mod origin;
+mod plugin_fs;
 mod state;
+pub(crate) mod view_host;
 mod vm;
 mod wire;
 mod worker;
 
 pub use crate::{Error, Result};
+pub(crate) use catalog::install::{PackagePreview, RestoreRetained};
 pub use descriptor::{
-    ADAPTER_ID_PREFIX, AddMethodDefinition, FormFieldDefinition, ModelId, PluginDescriptor,
+    ADAPTER_ID_PREFIX, ActionNotice, AddMethodDefinition, CommandExecutionResult,
+    FormFieldDefinition, ModelId, NoticeLevel, PluginActionDescriptor, PluginDescriptor,
     PluginModelDescriptor, PluginProviderDescriptor, PluginResourceDescriptor, PluginResourceView,
-    parse_model_id,
+    PluginViewDescriptor, parse_model_id,
 };
+pub(crate) use host::UninstallData;
 pub use host::{FormSubmitResponse, PluginHost, PluginSnapshot};
+pub use manifest::{ActionTarget, PermissionChangeKind, PermissionDiff, PermissionFingerprint};
 pub use state::ResourceState;
 
 /// A user-facing message from the app's `locales/`: the plugin layer's errors

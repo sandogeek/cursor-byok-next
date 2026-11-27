@@ -1,6 +1,16 @@
 import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import type { CallDetail, CallsSnapshot, DesktopState, HarnessState, PluginFormResult, PluginSnapshot } from "cursor-byok-next/native";
+import type {
+  CallDetail,
+  CallsSnapshot,
+  DesktopState,
+  HarnessState,
+  PluginCommandResult,
+  PluginFormResult,
+  PluginPackagePreview,
+  PluginSnapshot,
+  PluginViewBundle,
+} from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
 import { restoreAppearance } from "../src/ui/appearance";
@@ -29,6 +39,16 @@ const plugins = {
     host.call<PluginSnapshot>("plugins.deleteResource", { pluginId, resourceType, resourceId }),
   refreshCatalog: (pluginId: string, providerId: string) =>
     host.call<PluginSnapshot>("plugins.refreshCatalog", { pluginId, providerId }),
+  invokeCommand: (pluginId: string, methodId: string, paramsJson?: string) =>
+    host.call<PluginCommandResult>("plugins.invokeCommand", { pluginId, methodId, paramsJson }),
+  previewPackage: (archivePath: string) =>
+    host.call<PluginPackagePreview>("plugins.previewPackage", { archivePath }),
+  installPackage: (archivePath: string, restoreRetained: boolean, expectedSha256?: string) =>
+    host.call<PluginSnapshot>("plugins.installPackage", { archivePath, restoreRetained, expectedSha256 }),
+  uninstallPlugin: (pluginId: string, removeData: boolean) =>
+    host.call<PluginSnapshot>("plugins.uninstallPlugin", { pluginId, removeData }),
+  loadViewBundle: (pluginId: string, viewId: string) =>
+    host.call<PluginViewBundle>("plugins.loadViewBundle", { pluginId, viewId }),
 };
 
 const calls = {

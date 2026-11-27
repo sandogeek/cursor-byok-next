@@ -1,7 +1,8 @@
-import { Text, View, type JSX } from "nsh";
+import { cleanup, effect, Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog as BaseDialog } from "nsh/base";
 import { Button } from "./Button";
+import { beginHostOverlay } from "./overlay";
 
 export function Dialog(props: {
   open: boolean;
@@ -13,6 +14,11 @@ export function Dialog(props: {
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  effect(() => {
+    if (!props.open) return;
+    const end = beginHostOverlay();
+    cleanup(end);
+  });
   return (
     <BaseDialog
       open={props.open}

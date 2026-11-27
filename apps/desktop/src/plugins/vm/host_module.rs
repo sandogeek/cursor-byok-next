@@ -17,8 +17,18 @@ impl From<crate::Error> for HostError {
                 Some(status),
             ),
             crate::Error::Cancelled => ("run was cancelled".into(), None),
+            crate::Error::Timeout(ref message) | crate::Error::Busy(ref message) => {
+                (message.clone(), None)
+            }
             crate::Error::Config(ref message) if message.contains("cannot access host") => {
                 ("ERR_ACCESS_DENIED".into(), None)
+            }
+            crate::Error::Config(ref message)
+                if message.starts_with("denied:")
+                    || message.starts_with("quota_exceeded:")
+                    || message.starts_with("payload_too_large:") =>
+            {
+                (message.clone(), None)
             }
             _ => ("plugin host call failed".into(), None),
         };

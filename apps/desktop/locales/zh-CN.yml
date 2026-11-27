@@ -81,9 +81,69 @@ plugins:
     degraded: 状态异常
     configured: 已配置
     unconfigured: 未配置
+    unverified: 来源未验证
   action:
     save: 保存连接
     refreshCatalog: 刷新目录
+    updateBundled: 更新插件
+    more: 更多操作
+  command:
+    succeeded: 操作已完成。
+    error:
+      closed: 插件实例已关闭或不可用。
+      unknownMethod: 未找到对应的插件方法。
+      invalidParams: 动作参数校验失败。
+      denied: 插件权限不足，已拒绝执行。
+      busy: 插件正忙，请稍后重试。
+      timeout: 动作执行超时。
+      failed: 动作执行失败。
+      unavailable: 当前无法执行该插件动作。
+  update:
+    available: "随本版本提供新版 %{version}，确认后将保留已有配置就地更新。"
+  install:
+    title: 从本地包安装插件
+    placeholder: /path/to/plugin.byokplugin
+    button: 安装插件…
+    previewTitle: 确认安装此插件？
+    updateTitle: "确认更新至 %{version}？"
+    confirm: 安装
+    updateConfirm: 更新
+    unverified: 发布者未验证，请仅安装来源可信的插件包。
+    versionLine: "版本：%{version}"
+    versionUpdate: "版本：%{from} → %{to}"
+    permissions: 声明权限
+    network: "网络白名单：%{hosts}"
+    networkNone: "网络白名单：无"
+    methods: "可调用方法：%{methods}"
+    methodsNone: "可调用方法：无"
+    resourceOrigin: 允许访问已配置资源源站
+    diffExpanded: "权限变化：权限扩大"
+    diffNarrowed: "权限变化：权限收窄"
+    diffUnchanged: "权限变化：权限未变"
+    addedNetwork: "新增网络主机：%{items}"
+    addedMethods: "新增方法：%{items}"
+    removedNetwork: "已移除网络主机：%{items}"
+    removedMethods: "已移除方法：%{items}"
+    originChanged: 资源源站访问权限已变更
+    restoreRetained: 检测到曾保留的插件数据，是否恢复？
+  uninstall:
+    button: 卸载
+    title: "卸载 %{name}？"
+    body: 将从本地插件目录移除该安装包。
+    activeTasks: "警告：当前有 %{count} 个运行中的后台任务将被中止并取消。"
+    removeData: 同时删除保存的插件数据与凭证
+    confirm: 确认卸载
+  view:
+    loadFailed: 无法加载插件视图。
+    loading: 正在加载插件视图…
+    statusLoading: 加载中
+    statusReady: 运行中
+    statusError: 已停止
+    reload: 重新加载
+    errorTitle: 插件视图已停止
+  resources:
+    retry: 重试读取已保存项
+    empty: 还没有保存项。填写表单后保存。
   gateways:
     title: 网关
     retry: 重试读取网关
@@ -102,8 +162,22 @@ plugins:
     required: 请填写%{field}
   dialog:
     remove:
-      title: 移除 Magpie 网关？
-      body: 只会删除本应用保存的网关凭证和目录缓存，不影响 Cursor 官方配置。
+      title: 移除这项保存的内容？
+      body: 只会删除本应用为该插件保存的凭证和目录缓存，不影响 Cursor 官方配置。
+  prototype:
+    open: 预览 NSH 子视图…
+    title: 嵌入式 NSH 视图原型
+    statusLoading: 加载中
+    statusReady: 运行中
+    statusError: 已停止
+    scenarioNormal: 正常视图
+    scenarioLoop: 死循环测试
+    scenarioOom: 内存超限测试
+    testOverlay: 遮挡弹窗测试
+    reload: 重新加载
+    errorTitle: 插件子视图已终止
+    overlayTitle: 宿主遮挡弹窗
+    overlayBody: 弹窗打开期间，原生子视图会切换为兜底占位/截图，避免遮挡宿主浮层；关闭后恢复实时视图。
 
 plugin:
   error:

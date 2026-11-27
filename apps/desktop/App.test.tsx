@@ -1,5 +1,13 @@
 import { expect, open, test, type OpenOptions } from "nsh/test";
-import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, PluginSnapshot } from "cursor-byok-next/native";
+import type {
+  CallDetail,
+  CallRecord,
+  CallsSnapshot,
+  HarnessState,
+  PluginPackagePreview,
+  PluginSnapshot,
+  PluginViewBundle,
+} from "cursor-byok-next/native";
 
 const missing: HarnessState = {
   platform: "macos",
@@ -66,6 +74,15 @@ const magpieReady: PluginSnapshot = {
         displayName: "http://127.0.0.1:3425",
         description: "",
       }],
+    }],
+    actions: [{
+      id: "open-overview",
+      placement: "action",
+      displayName: { "en-US": "Workspace View…", "zh-CN": "工作区视图…" },
+      visible: true,
+      enabled: true,
+      targetType: "view",
+      targetId: "overview",
     }],
   }],
 };
@@ -192,6 +209,48 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
         "plugins.refreshCatalog": () => {
           calls.push("refreshCatalog");
           return catalog;
+        },
+        "plugins.invokeCommand": ({ pluginId, methodId }: { pluginId: string; methodId: string }) => {
+          calls.push(`command:${pluginId}:${methodId}`);
+          return { notice: { level: "success", message: { "en-US": "Synced", "zh-CN": "已同步" } } };
+        },
+        "plugins.previewPackage": ({ archivePath }: { archivePath: string }): PluginPackagePreview => {
+          calls.push(`preview:${archivePath}`);
+          return {
+            id: "dev.example.notes",
+            name: "WorkspaceNotes",
+            version: "1.2.0",
+            author: "@example",
+            isUpdate: false,
+            hasRetainedData: true,
+            fingerprint: {
+              network: ["api.example.com"],
+              methods: ["notes.list", "notes.save"],
+              resourceOrigin: false,
+              digest: "sha256:abc",
+            },
+            archiveSha256: "deadbeef",
+          };
+        },
+        "plugins.installPackage": ({ archivePath, restoreRetained, expectedSha256 }: { archivePath: string; restoreRetained: boolean; expectedSha256?: string }) => {
+          calls.push(`install:${archivePath}:${restoreRetained}:${expectedSha256 ?? ""}`);
+          return catalog;
+        },
+        "plugins.uninstallPlugin": ({ pluginId, removeData }: { pluginId: string; removeData: boolean }) => {
+          calls.push(`uninstall:${pluginId}:${removeData}`);
+          catalog = {
+            ...catalog,
+            plugins: catalog.plugins.filter((plugin) => plugin.id !== pluginId),
+          };
+          return catalog;
+        },
+        "plugins.loadViewBundle": ({ pluginId, viewId }: { pluginId: string; viewId: string }): PluginViewBundle => {
+          calls.push(`view:${pluginId}:${viewId}`);
+          return {
+            pluginId,
+            viewId,
+            code: "export default 1;",
+          };
         },
         "calls.snapshot": () => log,
         "calls.detail": ({ callId }: { callId: string }) => {
@@ -587,4 +646,131 @@ test("Windows 与 Linux 关闭窗口隐藏到托盘且可重新打开", async ()
     await app.host.send("tray.open", {});
     expect(app.window("main").state()?.visible).toBe(true);
   }
+});
+
+test("插件页可打开声明的 NSH 视图并返回卡片", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], magpieReady));
+  await app.press("插件配置");
+  await app.press("工作区视图…");
+  expect(app.texts()).toContain("工作区视图…");
+  await app.press("返回");
+  expect(app.texts()).toContain("Magpie");
+});
+
+test("第三方插件卡片仅按声明渲染按钮、菜单、条件可见性与命令提示", async () => {
+  const calls: string[] = [];
+  const thirdParty = {
+    ...magpieReady,
+    plugins: [
+      ...magpieReady.plugins,
+      {
+        id: "dev.example.sync",
+        name: "ThirdPartySync",
+        version: "0.3.0",
+        author: "@example",
+        icon: "",
+        origin: "user_installed",
+        runtimeReady: true,
+        providers: [],
+        resources: [],
+        views: [],
+        actions: [
+          {
+            id: "sync-now",
+            placement: "action",
+            displayName: { "en-US": "Sync now", "zh-CN": "立即同步" },
+            visible: true,
+            enabled: true,
+            targetType: "command",
+            targetId: "sync.run",
+          },
+          {
+            id: "hidden-btn",
+            placement: "action",
+            displayName: { "en-US": "Hidden", "zh-CN": "隐藏动作" },
+            visible: false,
+            enabled: false,
+            targetType: "command",
+            targetId: "sync.run",
+          },
+          {
+            id: "disabled-menu",
+            placement: "menu",
+            displayName: { "en-US": "Reset", "zh-CN": "重置缓存" },
+            visible: true,
+            enabled: false,
+            targetType: "command",
+            targetId: "sync.reset",
+          },
+        ],
+      },
+    ],
+  };
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, thirdParty));
+  await app.press("插件配置");
+  expect(app.texts()).toContain("ThirdPartySync");
+  expect(app.texts()).toContain("立即同步");
+  expect(app.texts()).not.toContain("隐藏动作");
+  await app.press("立即同步");
+  expect(calls).toEqual(["command:dev.example.sync:sync.run"]);
+  expect(app.texts()).toContain("已同步");
+});
+
+test("插件页可预览本地包权限与历史保留数据后再安装", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, magpieReady));
+  await app.press("插件配置");
+  await app.type("id:plugins-install-path", "/tmp/notes.byokplugin");
+  await app.press("安装插件…");
+  expect(calls).toContain("preview:/tmp/notes.byokplugin");
+  expect(app.texts()).toContain("确认安装此插件？");
+  expect(app.texts()).toContain("发布者未验证，请仅安装来源可信的插件包。");
+  expect(app.texts()).toContain("网络白名单：api.example.com");
+  expect(app.texts()).toContain("可调用方法：notes.list, notes.save");
+  expect(app.texts()).toContain("检测到曾保留的插件数据，是否恢复？");
+  await app.press("安装");
+  expect(calls).toContain("install:/tmp/notes.byokplugin:true:deadbeef");
+});
+
+test("卸载运行中插件时显示任务警告并尊重保留或删除数据选项", async () => {
+  const calls: string[] = [];
+  const busyPluginSnapshot: PluginSnapshot = {
+    runtimeReady: true,
+    plugins: [{
+      id: "dev.example.busy",
+      name: "BusyPlugin",
+      version: "0.9.0",
+      icon: "",
+      origin: "user_installed",
+      runtimeReady: true,
+      activeTasks: 2,
+      providers: [],
+      resources: [],
+      views: [{ id: "workspace", displayName: { "en-US": "Workspace", "zh-CN": "工作区" } }],
+      actions: [
+        {
+          id: "open-workspace",
+          placement: "action",
+          displayName: { "en-US": "Open Workspace", "zh-CN": "打开工作区" },
+          visible: true,
+          enabled: true,
+          targetType: "view",
+          targetId: "workspace",
+        },
+      ],
+    }],
+  };
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, busyPluginSnapshot));
+  await app.press("插件配置");
+  await app.press("打开工作区");
+  expect(calls).toContain("view:dev.example.busy:workspace");
+  expect(app.texts()).toContain("打开工作区");
+  await app.press("返回");
+
+  await app.press("卸载");
+  expect(app.texts()).toContain("卸载 BusyPlugin？");
+  expect(app.texts()).toContain("警告：当前有 2 个运行中的后台任务将被中止并取消。");
+  await app.press("id:plugins-remove-data");
+  await app.press("确认卸载");
+  expect(calls).toContain("uninstall:dev.example.busy:true");
 });

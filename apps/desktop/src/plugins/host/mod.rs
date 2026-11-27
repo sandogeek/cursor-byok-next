@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -19,22 +20,39 @@ use crate::{
 use super::{
     Error, Result,
     catalog::{
-        PluginCatalog, PluginEntry,
+        CatalogScan, LoadedManifest, PluginCatalog, PluginEntry,
         cache::{CatalogCache, CatalogRefresh, LiveCatalogEntry, LiveCatalogKey, ProviderCatalog},
+        install::{InstallOutcome, PackagePreview, RestoreRetained, RetainedAction, StagedInstall},
     },
     descriptor::{
-        FormFieldKind, ModelSource, PluginDescriptor, PluginModelDescriptor,
-        PluginProviderDescriptor, PluginResourceDescriptor, PluginResourceView, ResourceDefinition,
-        ResourcePresentation, ValidatedProvider, parse_model_id,
+        ActionNotice, CommandExecutionResult, FormFieldKind, ModelSource, PluginDescriptor,
+        PluginModelDescriptor, PluginProviderDescriptor, PluginResourceDescriptor,
+        PluginResourceView, ResourceDefinition, ResourcePresentation, ValidatedProvider,
+        describe_ui, parse_model_id,
     },
     invocation::WorkerStreamItem,
+    manifest::{HOST_DATA_DIR, WhenContext},
     origin,
+    plugin_fs::PluginFs,
     state::{
         PluginStateStore, ResourceDraft, ResourcePatch, ResourceRecord, StoredModel,
         data::PluginDataStore,
     },
+    view_host::bridge::PluginViewRegistry,
     worker::{PluginWorker, WorkerRequest},
 };
+
+pub(crate) struct PluginViewLaunch {
+    pub code: String,
+    pub asset_dir: Option<PathBuf>,
+}
+
+/// Whether uninstalling a plugin also removes its stored data directory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UninstallData {
+    Keep,
+    Remove,
+}
 
 #[derive(Clone)]
 pub struct PluginHost {
@@ -50,14 +68,16 @@ impl std::fmt::Debug for PluginHost {
 struct HostInner {
     catalog: PluginCatalog,
     state: PluginStateStore,
-    entries: RwLock<Option<Arc<[Arc<PluginEntry>]>>>,
+    scan: RwLock<Option<CatalogScan>>,
     workers: Mutex<HashMap<String, Arc<PluginWorker>>>,
     catalogs: CatalogCache,
+    view_registry: Arc<PluginViewRegistry>,
     /// Serializes the mutations that read the catalog, call into the plugin and
     /// then write plugin state. The worker round-trip runs while this is held on
     /// purpose: two interleaved form submits could otherwise write resources
     /// derived from the same stale snapshot.
     operations: Mutex<()>,
+    command_tokens: Mutex<HashMap<String, CancellationToken>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,22 +112,80 @@ impl PluginHost {
     pub fn managed() -> Result<Self> {
         let data_dir = crate::storage::data_dir()?;
         Ok(Self::new(
-            PluginCatalog::managed(),
-            PluginDataStore::at(data_dir.join("plugins/data"))?,
+            PluginCatalog::managed()?,
+            PluginDataStore::at(data_dir.join("plugins").join(HOST_DATA_DIR))?,
         ))
     }
 
     fn new(catalog: PluginCatalog, data: PluginDataStore) -> Self {
-        Self {
-            inner: Arc::new(HostInner {
+        let inner = Arc::new_cyclic(|weak| {
+            let runner_weak = std::sync::Weak::clone(weak);
+            let runner: super::view_host::bridge::ViewCommandFn =
+                Arc::new(move |plugin_id, method, params, cancellation| {
+                    let weak = std::sync::Weak::clone(&runner_weak);
+                    Box::pin(async move {
+                        let Some(inner) = weak.upgrade() else {
+                            return Err(Error::Runtime("plugin host stopped".into()));
+                        };
+                        let host = PluginHost { inner };
+                        host.invoke_raw_method(&plugin_id, &method, params, cancellation)
+                            .await
+                    })
+                });
+            HostInner {
                 catalog,
                 state: PluginStateStore::new(data),
-                entries: RwLock::new(None),
+                scan: RwLock::new(None),
                 workers: Mutex::new(HashMap::new()),
                 catalogs: CatalogCache::default(),
+                view_registry: Arc::new(PluginViewRegistry::with_runner(runner)),
                 operations: Mutex::new(()),
-            }),
+                command_tokens: Mutex::new(HashMap::new()),
+            }
+        });
+        Self { inner }
+    }
+
+    pub(crate) fn view_registry(&self) -> Arc<PluginViewRegistry> {
+        Arc::clone(&self.inner.view_registry)
+    }
+
+    pub(crate) async fn view_bundle(
+        &self,
+        plugin_id: &str,
+        view_id: &str,
+    ) -> Result<PluginViewLaunch> {
+        let entry = self.find_entry(plugin_id).await?;
+        if !entry
+            .manifest
+            .ui_views()
+            .iter()
+            .any(|view| view.id == view_id)
+        {
+            return Err(Error::NotFound(format!(
+                "plugin view {plugin_id}/{view_id}"
+            )));
         }
+        let ui_entry = entry
+            .manifest
+            .ui_entry()
+            .ok_or_else(|| Error::NotFound(format!("plugin view entry for {plugin_id}")))?
+            .to_owned();
+        let fs = Self::plugin_fs(entry.as_ref());
+        let code = tokio::task::spawn_blocking(move || fs.read_text(&ui_entry))
+            .await
+            .map_err(|error| {
+                Error::Runtime(format!("plugin view bundle load panicked: {error}"))
+            })??;
+        let manifest = Arc::new(entry.manifest.clone());
+        self.inner
+            .view_registry
+            .register_manifest(Arc::clone(&manifest));
+        let asset_dir = match entry.manifest.ui_assets_dir() {
+            Some(rel) => Some(sandboxed_asset_dir(&entry.package_dir, rel)?),
+            None => None,
+        };
+        Ok(PluginViewLaunch { code, asset_dir })
     }
 
     #[cfg(test)]
@@ -125,23 +203,157 @@ impl PluginHost {
     /// with the manifests it could still read, so the UI can show plugin cards
     /// if VM initialization fails.
     pub async fn snapshot(&self) -> PluginSnapshot {
-        let entries = self.entries().await;
-        let mut plugins = Vec::with_capacity(entries.len());
-        for entry in entries.iter() {
+        let scan = self.scan().await;
+        let mut plugins = Vec::with_capacity(scan.ready.len() + scan.failed.len());
+        for entry in &scan.ready {
             plugins.push(self.descriptor(entry).await);
         }
-        if plugins.is_empty() {
-            return PluginSnapshot {
-                runtime_ready: false,
-                runtime_error: Some(super::text("plugin.error.vm_failed")),
-                plugins: Self::manifest_plugins(),
-            };
+        for failed in &scan.failed {
+            plugins.push(Self::failed_descriptor(failed));
         }
+        let all_failed = scan.ready.is_empty() && !scan.failed.is_empty();
         PluginSnapshot {
-            runtime_ready: true,
-            runtime_error: None,
+            runtime_ready: !all_failed,
+            runtime_error: all_failed.then(|| super::text("plugin.error.vm_failed")),
             plugins,
         }
+    }
+
+    /// Inspects a `.byokplugin` archive without installing or modifying disk state.
+    pub(crate) async fn preview_package(
+        &self,
+        archive_path: &std::path::Path,
+    ) -> Result<PackagePreview> {
+        let mut preview = self.inner.catalog.preview_archive(archive_path).await?;
+        if !preview.is_update && !preview.has_retained_data {
+            preview.has_retained_data =
+                self.inner.state.has_plugin_data(&preview.manifest.id).await;
+        }
+        Ok(preview)
+    }
+
+    /// Installs or upgrades a plugin from a local `.byokplugin` package file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the archive is invalid, fails safety checks, the plugin is
+    /// busy, or the staged package cannot be committed.
+    pub(crate) async fn install_package(
+        &self,
+        archive_path: &std::path::Path,
+        restore: RestoreRetained,
+        expected_sha256: Option<String>,
+    ) -> Result<InstallOutcome> {
+        let _operation = self.inner.operations.lock().await;
+        let staged = self
+            .inner
+            .catalog
+            .stage_archive(archive_path, restore, expected_sha256)
+            .await?;
+        self.commit_plugin_install(staged).await
+    }
+
+    /// Applies the bundled update for an installed bundled plugin using the
+    /// same atomic backup/swap update flow as archive installs.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the plugin has no bundled package or the update cannot be written.
+    pub(crate) async fn update_bundled_plugin(&self, plugin_id: &str) -> Result<InstallOutcome> {
+        let _operation = self.inner.operations.lock().await;
+        let staged = self.inner.catalog.stage_bundled(plugin_id).await?;
+        self.commit_plugin_install(staged).await
+    }
+
+    /// Runs one declared plugin card/view command after verifying the method id,
+    /// declared parameter schema, method network allowlist, and timeout.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `NotFound` (`unknown_method`), `Config` (`invalid_params` /
+    /// `denied`), or `Provider` (`timeout` / runtime failure).
+    pub async fn invoke_command(
+        &self,
+        plugin_id: &str,
+        method_id: &str,
+        params: serde_json::Value,
+    ) -> Result<CommandExecutionResult> {
+        let cancel = self.command_token(plugin_id).await;
+        let raw = self
+            .invoke_raw_method(plugin_id, method_id, params, cancel.child_token())
+            .await?;
+        let notice = match raw.get("notice").filter(|value| !value.is_null()).cloned() {
+            Some(value) => match serde_json::from_value::<ActionNotice>(value) {
+                Ok(notice) => Some(notice),
+                Err(error) => {
+                    tracing::warn!(plugin = plugin_id, %error, "plugin command notice was invalid");
+                    None
+                }
+            },
+            None => None,
+        };
+        Ok(CommandExecutionResult { notice })
+    }
+
+    pub(super) async fn invoke_raw_method(
+        &self,
+        plugin_id: &str,
+        method_id: &str,
+        params: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> Result<serde_json::Value> {
+        let entry = self.find_entry(plugin_id).await?;
+        let call = entry.manifest.validate_method_call(method_id, &params)?;
+        self.worker(&entry)
+            .await
+            .invoke_command(
+                method_id,
+                params,
+                call.network_hosts,
+                cancellation,
+                call.timeout,
+            )
+            .await
+    }
+
+    /// Removes an installed plugin package and stops its active worker.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the plugin is not installed or its directory cannot be removed.
+    pub(crate) async fn uninstall_plugin(
+        &self,
+        plugin_id: &str,
+        data: UninstallData,
+    ) -> Result<()> {
+        let _operation = self.inner.operations.lock().await;
+        let previous = self.find_entry(plugin_id).await.ok();
+        self.cancel_plugin_commands(plugin_id).await;
+        self.inner.view_registry.close_plugin(plugin_id);
+        self.inner.view_registry.unregister_manifest(plugin_id);
+        self.stop_worker(plugin_id).await;
+        let action = match data {
+            UninstallData::Keep => RetainedAction::Keep,
+            UninstallData::Remove => RetainedAction::Remove,
+        };
+        let result = self.inner.catalog.uninstall(plugin_id, action).await;
+        if let Err(error) = result {
+            if let Some(entry) = previous {
+                self.inner
+                    .view_registry
+                    .register_manifest(Arc::new(entry.manifest.clone()));
+            }
+            *self.inner.scan.write().await = None;
+            return Err(error);
+        }
+        self.inner.catalogs.invalidate_plugin(plugin_id).await;
+        if data == UninstallData::Remove
+            && let Err(error) = self.inner.state.remove_plugin_data(plugin_id).await
+        {
+            tracing::warn!(plugin = plugin_id, %error, "failed to discard plugin data");
+        }
+        *self.inner.scan.write().await = None;
+        Ok(())
     }
 
     /// Runs one plugin add-method form and persists the resources it produces.
@@ -286,7 +498,7 @@ impl PluginHost {
     pub async fn configured_models(&self) -> Vec<PluginModelDescriptor> {
         let entries = self.entries().await;
         let mut models = Vec::new();
-        for entry in entries.iter() {
+        for entry in &entries {
             for provider in &entry.providers {
                 if !self.provider_configured(entry, provider).await {
                     continue;
@@ -402,6 +614,8 @@ impl PluginHost {
                     recorder,
                     allowed_origins: origins,
                     model: Some(Arc::clone(&invocation)),
+                    catalog_tracking: super::worker::CatalogHttpTracking::Disabled,
+                    static_host_override: None,
                 })
                 .await?;
             yield ModelEvent::Start {
@@ -497,21 +711,32 @@ impl PluginHost {
         }
     }
 
-    fn manifest_plugins() -> Vec<PluginDescriptor> {
-        PluginCatalog::manifests()
-            .into_iter()
-            .map(|loaded| PluginDescriptor {
-                id: loaded.manifest.id,
-                name: loaded.manifest.name,
-                version: loaded.manifest.version,
-                author: loaded.manifest.author,
-                icon: loaded.icon,
+    fn failed_descriptor(loaded: &LoadedManifest) -> PluginDescriptor {
+        let (views, actions) = describe_ui(
+            &loaded.manifest,
+            WhenContext {
+                configured: false,
+                has_error: true,
                 runtime_ready: false,
-                runtime_error: Some(super::text("plugin.error.vm_failed")),
-                providers: Vec::new(),
-                resources: Vec::new(),
-            })
-            .collect()
+            },
+        );
+        PluginDescriptor {
+            id: loaded.manifest.id.clone(),
+            name: loaded.manifest.name.clone(),
+            version: loaded.manifest.version.clone(),
+            author: loaded.manifest.author.clone(),
+            icon: loaded.icon.clone(),
+            origin: loaded.origin,
+            unverified: loaded.unverified,
+            bundled_update_version: loaded.bundled_update_version.clone(),
+            runtime_ready: false,
+            runtime_error: Some(super::text("plugin.error.vm_failed")),
+            active_tasks: 0,
+            providers: Vec::new(),
+            resources: Vec::new(),
+            views,
+            actions,
+        }
     }
 
     async fn descriptor(&self, entry: &PluginEntry) -> PluginDescriptor {
@@ -569,16 +794,38 @@ impl PluginHost {
                 resources: views,
             });
         }
+        let configured = providers.iter().any(|provider| provider.configured);
+        let has_error = providers
+            .iter()
+            .any(|provider| provider.catalog_error.is_some())
+            || resources
+                .iter()
+                .any(|resource| resource.storage_error.is_some());
+        let (views, actions) = describe_ui(
+            &entry.manifest,
+            WhenContext {
+                configured,
+                has_error,
+                runtime_ready: true,
+            },
+        );
+        let active_tasks = self.active_task_count(plugin_id).await;
         PluginDescriptor {
             id: plugin_id.clone(),
             name: entry.manifest.name.clone(),
             version: entry.manifest.version.clone(),
             author: entry.manifest.author.clone(),
             icon: entry.icon.clone(),
+            origin: entry.origin,
+            unverified: entry.unverified,
+            bundled_update_version: entry.bundled_update_version.clone(),
             runtime_ready: true,
             runtime_error: None,
+            active_tasks,
             providers,
             resources,
+            views,
+            actions,
         }
     }
 
@@ -776,15 +1023,16 @@ impl PluginHost {
             (Some(resource_type), Some(record)) => Some(record.snapshot(resource_type)),
             _ => None,
         };
-        let value = self
-            .worker(entry)
-            .await
-            .invoke(
-                "models.list",
-                serde_json::json!({ "providerId": provider.id(), "resource": snapshot }),
-                Self::resource_origins(entry, resource),
-            )
-            .await?;
+        let params = serde_json::json!({ "providerId": provider.id(), "resource": snapshot });
+        let origins = Self::resource_origins(entry, resource);
+        let worker = self.worker(entry).await;
+        let value = if provider.definition.provider_type == "magpie" {
+            worker
+                .invoke_catalog("models.list", params, origins)
+                .await?
+        } else {
+            worker.invoke("models.list", params, origins).await?
+        };
         let definitions = value
             .as_array()
             .ok_or_else(|| Error::Protocol("plugin models.list must return an array".into()))?;
@@ -816,45 +1064,134 @@ impl PluginHost {
             .await;
     }
 
-    async fn entries(&self) -> Arc<[Arc<PluginEntry>]> {
-        if let Some(entries) = self.inner.entries.read().await.as_ref() {
-            return Arc::clone(entries);
+    async fn scan(&self) -> CatalogScan {
+        if let Some(scan) = self.inner.scan.read().await.as_ref() {
+            return scan.clone();
         }
-        let loaded: Arc<[Arc<PluginEntry>]> = self
-            .inner
-            .catalog
-            .entries()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(Arc::new)
-            .collect();
-        if !loaded.is_empty() {
-            *self.inner.entries.write().await = Some(Arc::clone(&loaded));
+        let scan = self.inner.catalog.scan().await.unwrap_or_default();
+        for entry in &scan.ready {
+            self.inner
+                .view_registry
+                .register_manifest(Arc::new(entry.manifest.clone()));
         }
-        loaded
+        if !scan.ready.is_empty() || scan.failed.is_empty() {
+            *self.inner.scan.write().await = Some(scan.clone());
+        }
+        scan
+    }
+
+    async fn entries(&self) -> Vec<Arc<PluginEntry>> {
+        self.scan().await.ready
     }
 
     async fn find_entry(&self, plugin_id: &str) -> Result<Arc<PluginEntry>> {
         self.entries()
             .await
-            .iter()
+            .into_iter()
             .find(|entry| entry.manifest.id == plugin_id)
-            .map(Arc::clone)
             .ok_or_else(|| Error::NotFound(format!("plugin {plugin_id}")))
+    }
+
+    fn plugin_fs(entry: &PluginEntry) -> PluginFs {
+        PluginFs::new(
+            entry.package_dir.clone(),
+            entry.readonly_paths.clone(),
+            entry.readonly_prefixes.clone(),
+        )
+    }
+
+    async fn active_task_count(&self, plugin_id: &str) -> usize {
+        let worker = self.inner.workers.lock().await.get(plugin_id).cloned();
+        match worker {
+            Some(worker) => worker.active_count().await,
+            None => 0,
+        }
     }
 
     async fn worker(&self, entry: &PluginEntry) -> Arc<PluginWorker> {
         let mut workers = self.inner.workers.lock().await;
         Arc::clone(workers.entry(entry.manifest.id.clone()).or_insert_with(|| {
+            let registry = Arc::clone(&self.inner.view_registry);
+            let emitter = Arc::new(
+                move |plugin_id: &str, event: &str, payload: serde_json::Value| {
+                    registry.emit(plugin_id, event, &payload)
+                },
+            );
             Arc::new(PluginWorker::new(
                 entry.manifest.id.clone(),
                 entry.manifest.resource_origin_policy(),
                 entry.manifest.network_hosts(),
                 entry.entry.clone(),
-                self.inner.catalog.loader(),
+                entry.loader.clone(),
+                Some(Self::plugin_fs(entry)),
+                Some(emitter),
             ))
         }))
+    }
+
+    async fn stop_worker(&self, plugin_id: &str) {
+        let worker = self.inner.workers.lock().await.remove(plugin_id);
+        if let Some(worker) = worker {
+            worker.stop().await;
+        }
+    }
+
+    async fn command_token(&self, plugin_id: &str) -> CancellationToken {
+        let mut tokens = self.inner.command_tokens.lock().await;
+        tokens
+            .entry(plugin_id.to_owned())
+            .or_insert_with(CancellationToken::new)
+            .clone()
+    }
+
+    async fn cancel_plugin_commands(&self, plugin_id: &str) {
+        let mut tokens = self.inner.command_tokens.lock().await;
+        if let Some(token) = tokens.remove(plugin_id) {
+            token.cancel();
+        }
+    }
+
+    async fn commit_plugin_install(&self, staged: StagedInstall) -> Result<InstallOutcome> {
+        let plugin_id = staged.plugin_id.clone();
+        let restore = staged.restore;
+        let was_update = staged.updated;
+        if self.active_task_count(&plugin_id).await > 0 {
+            return Err(Error::Busy(format!(
+                "plugin '{plugin_id}' still has running tasks"
+            )));
+        }
+        self.cancel_plugin_commands(&plugin_id).await;
+        self.inner.view_registry.close_plugin(&plugin_id);
+        self.stop_worker(&plugin_id).await;
+        let outcome = match self.inner.catalog.commit_staged(staged).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                *self.inner.scan.write().await = None;
+                return Err(error);
+            }
+        };
+        if !was_update
+            && restore == RestoreRetained::Discard
+            && let Err(error) = self.inner.state.remove_plugin_data(&plugin_id).await
+        {
+            tracing::warn!(plugin = %plugin_id, %error, "failed to discard plugin data");
+        }
+        tracing::info!(
+            plugin = %outcome.manifest.id,
+            origin = outcome.origin.as_str(),
+            updated = outcome.updated,
+            "installed plugin package"
+        );
+        self.reset_plugin_runtime(&plugin_id).await;
+        Ok(outcome)
+    }
+
+    async fn reset_plugin_runtime(&self, plugin_id: &str) {
+        self.cancel_plugin_commands(plugin_id).await;
+        self.inner.view_registry.close_plugin(plugin_id);
+        self.stop_worker(plugin_id).await;
+        self.inner.catalogs.invalidate_plugin(plugin_id).await;
+        *self.inner.scan.write().await = None;
     }
 
     #[cfg(test)]
@@ -913,11 +1250,19 @@ impl PluginHost {
     }
 }
 
+fn sandboxed_asset_dir(package_dir: &std::path::Path, rel: &str) -> Result<PathBuf> {
+    let fs = PluginFs::new(package_dir.to_path_buf(), HashSet::new(), Vec::new());
+    let resolved = fs.resolve_existing_dir(rel)?;
+    Ok(resolved)
+}
+
 fn resource_storage_error(plugin_id: &str, error: &Error) -> String {
     tracing::warn!(
         plugin = plugin_id,
         kind = match error {
             Error::Json(_) => "invalid JSON",
+            Error::Timeout(_) => "timed out",
+            Error::Busy(_) => "busy",
             _ => "read failed",
         },
         "plugin resource storage unavailable"
@@ -966,697 +1311,4 @@ fn live_upstream_id(stored_id: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::{ModelRequest, ModelSpec, PromptSpec};
-    use futures_util::StreamExt;
-    use std::{
-        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-        time::Duration,
-    };
-    use tokio::{
-        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-        sync::Notify,
-    };
-
-    const MAGPIE: &str = super::super::builtin::MAGPIE_PLUGIN_ID;
-    const FAKE_KEY: &str = "integration-test-placeholder-key";
-
-    async fn fake_gateway() -> (
-        String,
-        Arc<AtomicBool>,
-        Arc<AtomicUsize>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let offline = Arc::new(AtomicBool::new(false));
-        let calls = Arc::new(AtomicUsize::new(0));
-        let task = tokio::spawn({
-            let offline = Arc::clone(&offline);
-            let calls = Arc::clone(&calls);
-            async move {
-                loop {
-                    let (socket, _) = listener.accept().await.unwrap();
-                    let mut socket = BufReader::new(socket);
-                    let mut request = String::new();
-                    while socket.read_line(&mut request).await.unwrap() > 0 {
-                        if request.ends_with("\r\n\r\n") {
-                            break;
-                        }
-                    }
-                    assert!(request.starts_with("GET /v1/models HTTP/1.1\r\n"));
-                    assert!(request.contains(&format!("Bearer {FAKE_KEY}")));
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    let (status, body) = if offline.load(Ordering::Relaxed) {
-                        (
-                            "503 Service Unavailable",
-                            format!("untrusted response containing {FAKE_KEY}"),
-                        )
-                    } else {
-                        ("200 OK", r#"{"data":[{"id":"openai/gpt-5","magpie_label":"GPT-5","max_output_tokens":8192,"native_endpoints":["/v1/responses"]},{"id":"openai/gpt-5","display_name":"duplicate"},{"id":"media","kind":"image"},{"id":"video","kind":"video"}]}"#.into())
-                    };
-                    let response = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    socket
-                        .get_mut()
-                        .write_all(response.as_bytes())
-                        .await
-                        .unwrap();
-                }
-            }
-        });
-        (origin, offline, calls, task)
-    }
-
-    #[tokio::test]
-    async fn magpie_catalog_through_quickjs() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("data");
-        let host = PluginHost::new(
-            PluginCatalog::for_test(temp.path()),
-            PluginDataStore::at(root.clone()).unwrap(),
-        );
-        let initial = host.snapshot().await;
-        assert!(
-            initial.runtime_ready && initial.plugins.iter().any(|plugin| plugin.id == MAGPIE),
-            "{initial:?}"
-        );
-        let (origin, offline, calls, server) = fake_gateway().await;
-        let (second, _, second_calls, second_server) = fake_gateway().await;
-        let submit = |origin: String| {
-            host.form_submit(
-                MAGPIE,
-                "gateway",
-                "connect",
-                serde_json::json!({
-                    "base-url": format!("{origin}/ignored"), "api-key": FAKE_KEY,
-                }),
-            )
-        };
-        assert_eq!(submit(origin.clone()).await.unwrap().added, 1);
-        let snapshot = host.snapshot().await;
-        let model = &snapshot.plugins[0].providers[0].models[0];
-        assert_eq!(model.display_name, "GPT-5");
-        assert_eq!(model.max_output_tokens, Some(8192));
-        assert_eq!(
-            host.inner
-                .catalogs
-                .all()
-                .await
-                .values()
-                .next()
-                .unwrap()
-                .models[0]
-                .private_data["nativeEndpoints"][0],
-            "/v1/responses"
-        );
-        assert!(model.id.ends_with("/openai/gpt-5"));
-        assert_eq!(snapshot.plugins[0].providers[0].models.len(), 1);
-        assert_eq!(
-            snapshot.plugins[0].resources[0].resources[0].display_name,
-            origin
-        );
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-
-        offline.store(true, Ordering::Relaxed);
-        host.refresh_catalog(MAGPIE, "magpie").await.unwrap();
-        let stale = host.snapshot().await;
-        let provider = &stale.plugins[0].providers[0];
-        assert_eq!(provider.models[0].id, model.id);
-        assert!(
-            provider
-                .catalog_error
-                .as_deref()
-                .is_some_and(|error| error.contains("503"))
-        );
-        assert!(!serde_json::to_string(&stale).unwrap().contains(FAKE_KEY));
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-
-        assert_eq!(submit(second).await.unwrap().added, 1);
-        let merged = host.snapshot().await;
-        assert_eq!(merged.plugins[0].providers[0].models.len(), 2);
-        assert_eq!(calls.load(Ordering::Relaxed), 2);
-        assert_eq!(second_calls.load(Ordering::Relaxed), 1);
-        let gateway = &merged.plugins[0].resources[0].resources[0];
-        host.delete_resource(MAGPIE, "gateway", &gateway.id)
-            .await
-            .unwrap();
-        let removed = host.snapshot().await;
-        assert_eq!(removed.plugins[0].providers[0].models.len(), 1);
-        assert!(removed.plugins[0].providers[0].catalog_error.is_none());
-
-        std::fs::write(
-            root.join(MAGPIE).join("resources-gateway.json"),
-            b"invalid JSON",
-        )
-        .unwrap();
-        let degraded = host.snapshot().await;
-        assert!(degraded.plugins[0].resources[0].storage_error.is_some());
-        server.abort();
-        second_server.abort();
-    }
-
-    async fn invocation_gateway(
-        endpoint: &'static str,
-        events: &'static str,
-    ) -> (
-        String,
-        Arc<tokio::sync::Mutex<Vec<serde_json::Value>>>,
-        Arc<Notify>,
-        Arc<Notify>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        invocation_gateway_with_status(endpoint, events, 200).await
-    }
-
-    async fn invocation_gateway_with_status(
-        endpoint: &'static str,
-        events: &'static str,
-        status: u16,
-    ) -> (
-        String,
-        Arc<tokio::sync::Mutex<Vec<serde_json::Value>>>,
-        Arc<Notify>,
-        Arc<Notify>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-        let received = Arc::new(Notify::new());
-        let disconnected = Arc::new(Notify::new());
-        let task = tokio::spawn({
-            let requests = Arc::clone(&requests);
-            let received = Arc::clone(&received);
-            let disconnected = Arc::clone(&disconnected);
-            async move {
-                loop {
-                    let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut header = vec![0_u8; 16 * 1024];
-                    let read = socket.read(&mut header).await.unwrap();
-                    let text = String::from_utf8_lossy(&header[..read]);
-                    if text.starts_with("GET /v1/models ") {
-                        let body = format!(
-                            r#"{{"data":[{{"id":"model","display_name":"Model","native_endpoints":["{endpoint}"]}}]}}"#
-                        );
-                        let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        socket.write_all(response.as_bytes()).await.unwrap();
-                        continue;
-                    }
-                    assert!(text.starts_with(&format!("POST {endpoint} ")), "{text}");
-                    let body_start = text.find("\r\n\r\n").unwrap() + 4;
-                    let body: serde_json::Value =
-                        serde_json::from_str(&text[body_start..]).unwrap();
-                    requests.lock().await.push(body);
-                    received.notify_waiters();
-                    let (status_line, extra_headers) = if status == 200 {
-                        ("HTTP/1.1 200 OK", "Content-Type: text/event-stream\r\n")
-                    } else {
-                        (
-                            "HTTP/1.1 401 Unauthorized",
-                            "Content-Type: text/plain\r\nContent-Length: 12\r\n",
-                        )
-                    };
-                    socket
-                        .write_all(
-                            format!("{status_line}\r\n{extra_headers}Connection: close\r\n\r\n")
-                                .as_bytes(),
-                        )
-                        .await
-                        .unwrap();
-                    if socket.write_all(events.as_bytes()).await.is_err() {
-                        disconnected.notify_waiters();
-                        continue;
-                    }
-                    if status != 200 {
-                        disconnected.notify_waiters();
-                        continue;
-                    }
-                    let mut buffer = [0_u8; 1024];
-                    while socket.read(&mut buffer).await.unwrap_or(0) > 0 {}
-                    disconnected.notify_waiters();
-                }
-            }
-        });
-        (origin, requests, received, disconnected, task)
-    }
-
-    async fn configured_invocation_host(
-        root: &std::path::Path,
-        origin: String,
-    ) -> (PluginHost, String) {
-        std::fs::create_dir_all(root).unwrap();
-        let host = PluginHost::new(
-            PluginCatalog::for_test(root),
-            PluginDataStore::at(root.join("data")).unwrap(),
-        );
-        host.form_submit(
-            MAGPIE,
-            "gateway",
-            "connect",
-            serde_json::json!({"base-url": origin, "api-key": FAKE_KEY}),
-        )
-        .await
-        .unwrap();
-        let model_id = host.configured_models().await[0].id.clone();
-        (host, model_id)
-    }
-
-    fn invocation(model_id: &str, parts: Vec<crate::model::ContentPart>) -> ModelInvocation {
-        ModelInvocation {
-            call_id: "call".into(),
-            run_id: "run".into(),
-            conversation_id: "conversation".into(),
-            provider_call_index: 0,
-            request: ModelRequest {
-                prompt: PromptSpec {
-                    instructions: String::new(),
-                    tools: Vec::new(),
-                },
-                model: ModelSpec::new(model_id),
-                history: vec![crate::model::ProjectedMessage {
-                    message_id: "message".into(),
-                    role: crate::model::Role::User,
-                    content: crate::model::ProjectedContent::Parts(parts),
-                }],
-            },
-        }
-    }
-
-    fn pdf_part() -> crate::model::ContentPart {
-        crate::model::ContentPart::File {
-            mime_type: "application/pdf".into(),
-            filename: Some("report.pdf".into()),
-            data: b"%PDF-1".to_vec(),
-        }
-    }
-
-    /// Drains a provider stream so every event and the terminal result is produced.
-    async fn drain(mut stream: crate::provider::ProviderStream) {
-        while let Some(event) = stream.next().await {
-            event.unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn magpie_invocation_serializes_files_per_protocol() {
-        let temp = tempfile::tempdir().unwrap();
-        let responses = invocation_gateway(
-            "/v1/responses",
-            concat!(
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\n",
-                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
-            ),
-        )
-        .await;
-        let responses_host =
-            configured_invocation_host(&temp.path().join("responses"), responses.0).await;
-        let mut file_invocation = invocation(&responses_host.1, vec![pdf_part()]);
-        file_invocation.request.model.max_output_tokens = Some(8192);
-        drain(
-            responses_host
-                .0
-                .stream_model(file_invocation, CancellationToken::new(), None),
-        )
-        .await;
-        let requests = responses.1.lock().await;
-        assert_eq!(requests[0]["max_output_tokens"], 8192);
-        assert_eq!(requests[0]["input"][0]["content"][0]["type"], "input_file");
-        assert_eq!(
-            requests[0]["input"][0]["content"][0]["filename"],
-            "report.pdf"
-        );
-        assert_eq!(
-            requests[0]["input"][0]["content"][0]["file_data"],
-            "data:application/pdf;base64,JVBERi0x"
-        );
-        drop(requests);
-        responses.4.abort();
-
-        let chat = invocation_gateway("/v1/chat/completions", "data: [DONE]\n\n").await;
-        let chat_host = configured_invocation_host(&temp.path().join("chat"), chat.0).await;
-        drain(chat_host.0.stream_model(
-            invocation(&chat_host.1, vec![pdf_part()]),
-            CancellationToken::new(),
-            None,
-        ))
-        .await;
-        let requests = chat.1.lock().await;
-        assert_eq!(requests[0]["messages"][0]["content"][0]["type"], "file");
-        assert_eq!(
-            requests[0]["messages"][0]["content"][0]["file"]["filename"],
-            "report.pdf"
-        );
-        drop(requests);
-        chat.4.abort();
-    }
-
-    #[tokio::test]
-    async fn magpie_invocation_propagates_cancellation() {
-        let temp = tempfile::tempdir().unwrap();
-        let messages = invocation_gateway("/v1/messages", "").await;
-        let messages_host =
-            configured_invocation_host(&temp.path().join("messages"), messages.0).await;
-        let file = crate::model::ContentPart::File {
-            mime_type: "text/plain".into(),
-            filename: Some("notes.txt".into()),
-            data: b"attachment text".to_vec(),
-        };
-        let cancellation = CancellationToken::new();
-        let mut stream = messages_host.0.stream_model(
-            invocation(&messages_host.1, vec![file]),
-            cancellation.clone(),
-            None,
-        );
-        assert!(matches!(
-            stream.next().await,
-            Some(Ok(ModelEvent::Start { .. }))
-        ));
-        tokio::time::timeout(Duration::from_secs(3), messages.2.notified())
-            .await
-            .expect("the invocation must reach the test gateway");
-        let requests = messages.1.lock().await;
-        assert_eq!(requests[0]["messages"][0]["content"][0]["type"], "document");
-        assert_eq!(
-            requests[0]["messages"][0]["content"][0]["source"]["type"],
-            "plain_text"
-        );
-        assert_eq!(
-            requests[0]["messages"][0]["content"][0]["source"]["data"],
-            "attachment text"
-        );
-        assert_eq!(
-            requests[0]["messages"][0]["content"][0]["title"],
-            "notes.txt"
-        );
-        drop(requests);
-        cancellation.cancel();
-        tokio::time::timeout(Duration::from_secs(3), messages.3.notified())
-            .await
-            .expect("cancelling an invocation must close its upstream HTTP stream");
-        messages.4.abort();
-    }
-
-    #[tokio::test]
-    async fn magpie_invocation_records_the_completed_call() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = crate::calls::CallStore::at(temp.path().join("calls.db"));
-        store
-            .set_detailed_logging(crate::calls::PayloadStorage::Detailed)
-            .await
-            .unwrap();
-        let responses = invocation_gateway(
-            "/v1/responses",
-            concat!(
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\n",
-                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
-            ),
-        )
-        .await;
-        let host = configured_invocation_host(&temp.path().join("responses"), responses.0).await;
-        let recorder = crate::calls::CallRecorder::start(
-            store.clone(),
-            crate::calls::NewLlmCall {
-                call_id: "call".into(),
-                run_id: "run".into(),
-                conversation_id: "conversation".into(),
-                provider_call_index: 0,
-                model_hash: host.1.clone(),
-                provider_type: "plugin".into(),
-                provider_url: "plugin://dev.cursorbyoknext.plugins.magpie/magpie".into(),
-                request_type: "plugin".into(),
-                request_url: "plugin://dev.cursorbyoknext.plugins.magpie/magpie".into(),
-                model_id: "model".into(),
-                display_name: "Model".into(),
-                reasoning_effort: None,
-                fast: false,
-                message_count: 1,
-                tool_count: 0,
-                detailed: true,
-            },
-        )
-        .await;
-        let mut stream = host.0.stream_model(
-            invocation(&host.1, Vec::new()),
-            CancellationToken::new(),
-            Some(recorder.clone()),
-        );
-        while let Some(event) = stream.next().await {
-            recorder.event(&event.unwrap()).await;
-        }
-        if !recorder.is_finished() {
-            recorder
-                .completed(crate::provider::FinishReason::Stop)
-                .await;
-        }
-        let call = store.llm_call("call").await.unwrap().unwrap();
-        assert_eq!(call.http_status, Some(200));
-        assert!(call.response_bytes > 0);
-        let request = store.llm_call_request("call").await.unwrap().unwrap();
-        let mut transcript = request.headers.to_string();
-        transcript.push_str(&request.body.to_string());
-        assert!(!transcript.contains(FAKE_KEY));
-        assert!(!transcript.contains("Bearer"));
-        responses.4.abort();
-    }
-
-    #[tokio::test]
-    async fn magpie_invocation_records_cancellation() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = crate::calls::CallStore::at(temp.path().join("calls.db"));
-        let messages = invocation_gateway("/v1/messages", "").await;
-        let host = configured_invocation_host(&temp.path().join("messages"), messages.0).await;
-        let recorder = crate::calls::CallRecorder::start(
-            store.clone(),
-            crate::calls::NewLlmCall {
-                call_id: "cancelled-call".into(),
-                run_id: "run".into(),
-                conversation_id: "conversation".into(),
-                provider_call_index: 0,
-                model_hash: host.1.clone(),
-                provider_type: "plugin".into(),
-                provider_url: "plugin://dev.cursorbyoknext.plugins.magpie/magpie".into(),
-                request_type: "plugin".into(),
-                request_url: "plugin://dev.cursorbyoknext.plugins.magpie/magpie".into(),
-                model_id: "model".into(),
-                display_name: "Model".into(),
-                reasoning_effort: None,
-                fast: false,
-                message_count: 1,
-                tool_count: 0,
-                detailed: false,
-            },
-        )
-        .await;
-        let cancellation = CancellationToken::new();
-        let mut stream = host.0.stream_model(
-            invocation(&host.1, Vec::new()),
-            cancellation.clone(),
-            Some(recorder.clone()),
-        );
-        assert!(matches!(
-            stream.next().await,
-            Some(Ok(ModelEvent::Start { .. }))
-        ));
-        tokio::time::timeout(Duration::from_secs(3), messages.2.notified())
-            .await
-            .expect("the invocation must reach the test gateway");
-        cancellation.cancel();
-        while stream.next().await.is_some() {}
-        recorder.cancelled().await;
-        let call = store.llm_call("cancelled-call").await.unwrap().unwrap();
-        assert_eq!(call.status, crate::calls::CallStatus::Cancelled);
-        messages.4.abort();
-    }
-
-    #[tokio::test]
-    async fn magpie_invocation_marks_resource_invalid_on_http_401() {
-        let temp = tempfile::tempdir().unwrap();
-        let gateway =
-            invocation_gateway_with_status("/v1/chat/completions", "unauthorized\n", 401).await;
-        let host = configured_invocation_host(temp.path(), gateway.0).await;
-        let mut stream = host.0.stream_model(
-            invocation(&host.1, Vec::new()),
-            CancellationToken::new(),
-            None,
-        );
-        let mut error = None;
-        while let Some(event) = stream.next().await {
-            if let Err(failed) = event {
-                error = Some(failed.to_string());
-            }
-        }
-        assert!(
-            error
-                .as_deref()
-                .is_some_and(|message| message.contains("HTTP 401")),
-            "{error:?}"
-        );
-        let snapshot = host.0.snapshot().await;
-        match &snapshot.plugins[0].resources[0].resources[0].state {
-            crate::plugins::ResourceState::Invalid { message } => {
-                assert_eq!(
-                    message.as_deref(),
-                    Some("Magpie authorization failed; check the API key")
-                );
-            }
-            other => panic!("expected invalid resource, got {other:?}"),
-        }
-        gateway.4.abort();
-    }
-
-    fn invoke_frame_params(frame: &[u8]) -> serde_json::Value {
-        let value: serde_json::Value = serde_json::from_slice(frame.trim_ascii()).unwrap();
-        assert_eq!(value["method"], "provider.invoke");
-        value["params"].clone()
-    }
-
-    fn assert_invoke_frame_has_no_body(params: &serde_json::Value) {
-        assert!(params.get("request").is_none());
-        assert!(params.get("messages").is_none());
-        assert!(params.get("tools").is_none());
-        assert!(params.get("instructions").is_none());
-        let encoded = serde_json::to_string(params).unwrap();
-        assert!(!encoded.contains("dataBase64"));
-        assert!(!encoded.contains("attachment"));
-        assert!(!encoded.contains("hello"));
-    }
-
-    #[tokio::test]
-    async fn magpie_invoke_frame_does_not_include_or_grow_with_the_model_body() {
-        let temp = tempfile::tempdir().unwrap();
-        let gateway = invocation_gateway(
-            "/v1/responses",
-            concat!(
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\n",
-                "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
-            ),
-        )
-        .await;
-        let host = configured_invocation_host(&temp.path().join("frames"), gateway.0).await;
-        let mut short = host.0.stream_model(
-            invocation(
-                &host.1,
-                vec![crate::model::ContentPart::Text {
-                    text: "hello".into(),
-                }],
-            ),
-            CancellationToken::new(),
-            None,
-        );
-        assert!(matches!(
-            short.next().await,
-            Some(Ok(ModelEvent::Start { .. }))
-        ));
-        let short_frame = host.0.last_invoke_frame(MAGPIE).await;
-        let short_params = invoke_frame_params(&short_frame);
-        assert_invoke_frame_has_no_body(&short_params);
-        drop(short);
-
-        let mut long_history = Vec::new();
-        for index in 0..40 {
-            long_history.push(crate::model::ProjectedMessage {
-                message_id: format!("m{index:02}"),
-                role: crate::model::Role::User,
-                content: crate::model::ProjectedContent::Parts(vec![
-                    crate::model::ContentPart::Text {
-                        text: format!("turn-{index}-{}", "x".repeat(256)),
-                    },
-                ]),
-            });
-        }
-        long_history.push(crate::model::ProjectedMessage {
-            message_id: "file".into(),
-            role: crate::model::Role::User,
-            content: crate::model::ProjectedContent::Parts(vec![crate::model::ContentPart::File {
-                mime_type: "application/pdf".into(),
-                filename: Some("blob.pdf".into()),
-                data: vec![0_u8; 1024 * 1024],
-            }]),
-        });
-        let mut long_invocation = invocation(&host.1, Vec::new());
-        long_invocation.request.history = long_history;
-        let mut long = host
-            .0
-            .stream_model(long_invocation, CancellationToken::new(), None);
-        assert!(matches!(
-            long.next().await,
-            Some(Ok(ModelEvent::Start { .. }))
-        ));
-        let long_frame = host.0.last_invoke_frame(MAGPIE).await;
-        let long_params = invoke_frame_params(&long_frame);
-        assert_invoke_frame_has_no_body(&long_params);
-        assert_eq!(short_frame.len(), long_frame.len());
-        assert_eq!(short_params, long_params);
-        assert_eq!(host.0.sdk_projection_count(MAGPIE).await, 0);
-        drop(long);
-        gateway.4.abort();
-    }
-
-    #[tokio::test]
-    async fn binds_live_models_to_resource_ids() {
-        // The binding happens inside the cache, so its effect is observed through
-        // the same read the picker makes.
-        let cache = super::super::catalog::cache::CatalogCache::default();
-        let key = super::super::catalog::cache::LiveCatalogKey {
-            plugin: "dev.cursorbyoknext.plugins.magpie".into(),
-            provider: "magpie".into(),
-            resource: "resource-1".into(),
-        };
-        let entry = cache
-            .store(
-                key,
-                Ok(vec![StoredModel::for_test("gpt-5", "GPT")]),
-                "resource-1",
-            )
-            .await;
-        assert_eq!(entry.models[0].id(), "resource-1/gpt-5");
-        assert_eq!(
-            crate::plugins::parse_model_id(&format!(
-                "plugin:dev.cursorbyoknext.plugins.magpie/magpie/{}",
-                entry.models[0].id()
-            )),
-            Some(crate::plugins::ModelId {
-                plugin: "dev.cursorbyoknext.plugins.magpie",
-                provider: "magpie",
-                model: "resource-1/gpt-5",
-            })
-        );
-    }
-    #[tokio::test]
-    async fn collector_failures_are_visible_as_safe_vm_failed_snapshots() {
-        for source in [
-            "throw new Error('secret private-source-path')",
-            "await Promise.reject(new Error('secret private-source-path'))",
-            "await import('./missing.js')",
-        ] {
-            let modules = super::super::vm::loader::Modules(Box::leak(
-                vec![("sdk/collect.js", source)].into_boxed_slice(),
-            ));
-            let root = tempfile::tempdir().unwrap();
-            let host = PluginHost::new(
-                PluginCatalog::with_modules(modules),
-                PluginDataStore::at(root.path().join("data")).unwrap(),
-            );
-            let snapshot = host.snapshot().await;
-            assert!(!snapshot.runtime_ready);
-            assert_eq!(
-                snapshot.runtime_error,
-                Some(super::super::text("plugin.error.vm_failed"))
-            );
-            assert_eq!(snapshot.plugins.len(), 1);
-            assert!(!snapshot.plugins[0].runtime_ready);
-            assert!(
-                !serde_json::to_string(&snapshot)
-                    .unwrap()
-                    .contains("private-source-path")
-            );
-        }
-    }
-}
+mod tests;

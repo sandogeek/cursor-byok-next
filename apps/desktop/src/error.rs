@@ -19,6 +19,10 @@ pub enum Error {
     Provider(String),
     #[error("run was cancelled")]
     Cancelled,
+    #[error("timeout: {0}")]
+    Timeout(String),
+    #[error("busy: {0}")]
+    Busy(String),
     #[error("{0}")]
     NotFound(String),
     /// A plugin VM is unavailable.
@@ -98,6 +102,8 @@ impl IntoResponse for Error {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Provider(_) | Self::Http(_) | Self::HttpStatus { .. } => StatusCode::BAD_GATEWAY,
             Self::Cancelled => StatusCode::CONFLICT,
+            Self::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
+            Self::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Encode(_)
             | Self::Io(_)
             | Self::Storage(_)
@@ -110,6 +116,8 @@ impl IntoResponse for Error {
             StatusCode::BAD_REQUEST => "invalid_argument",
             StatusCode::NOT_FOUND => "not_found",
             StatusCode::CONFLICT => "aborted",
+            StatusCode::GATEWAY_TIMEOUT => "deadline_exceeded",
+            StatusCode::TOO_MANY_REQUESTS => "resource_exhausted",
             StatusCode::BAD_GATEWAY => "unavailable",
             _ => "internal",
         };

@@ -154,7 +154,6 @@ impl PluginDataStore {
         Ok(output)
     }
 
-    #[cfg(test)]
     pub async fn clear(&self, plugin_id: &str) -> Result<()> {
         validate_component(plugin_id, "plugin id")?;
         let path = self.root.join(plugin_id);
@@ -166,6 +165,17 @@ impl PluginDataStore {
                 source,
             )),
         }
+    }
+
+    pub async fn has_plugin_data(&self, plugin_id: &str) -> bool {
+        if validate_component(plugin_id, "plugin id").is_err() {
+            return false;
+        }
+        let path = self.root.join(plugin_id);
+        let Ok(mut entries) = tokio::fs::read_dir(path).await else {
+            return false;
+        };
+        matches!(entries.next_entry().await, Ok(Some(_)))
     }
 
     fn path(&self, plugin_id: &str, key: &str) -> Result<PathBuf> {

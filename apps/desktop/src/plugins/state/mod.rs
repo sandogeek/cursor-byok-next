@@ -282,6 +282,14 @@ impl PluginStateStore {
         Self { data }
     }
 
+    pub(in crate::plugins) async fn remove_plugin_data(&self, plugin_id: &str) -> Result<()> {
+        self.data.clear(plugin_id).await
+    }
+
+    pub(in crate::plugins) async fn has_plugin_data(&self, plugin_id: &str) -> bool {
+        self.data.has_plugin_data(plugin_id).await
+    }
+
     /// Every stored resource of `resource_type`, in insertion order. A missing
     /// file is an empty list, not an error.
     ///

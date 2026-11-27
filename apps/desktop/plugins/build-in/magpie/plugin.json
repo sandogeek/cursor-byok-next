@@ -7,6 +7,38 @@
   "minAppVersion": "0.0.1",
   "icon": "assets/magpie.svg",
   "entry": "magpie/main.js",
+  "ui": {
+    "entry": "ui/bundle.js",
+    "views": [
+      {
+        "id": "overview",
+        "displayName": { "en-US": "Workspace Notes", "zh-CN": "工作区备注" }
+      }
+    ],
+    "actions": [
+      {
+        "id": "open-overview",
+        "placement": "action",
+        "displayName": { "en-US": "Workspace View…", "zh-CN": "工作区视图…" },
+        "target": { "type": "view", "view": "overview" }
+      }
+    ]
+  },
+  "methods": [
+    {
+      "id": "notes.list"
+    },
+    {
+      "id": "notes.save",
+      "params": {
+        "title": { "type": "string", "required": true },
+        "body": { "type": "string", "required": false }
+      }
+    },
+    {
+      "id": "notes.clear"
+    }
+  ],
   "permissions": {
     "network": [],
     "resourceOrigin": true

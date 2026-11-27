@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { Select, type SelectItem } from "nsh/base";
 import { colorMotion } from "./motion";
+import { hostOverlayBindings } from "./overlay";
 
 /**
  * One value from a short list. The trigger is a field: it shares the input
@@ -17,6 +18,7 @@ export function SelectField(props: {
   onChange: (value: string) => void;
 }) {
   const title = () => props.items.find((item) => item.value === props.value)?.title ?? props.value;
+  const overlay = hostOverlayBindings();
   return (
     <View class="gap-1.5">
       <If when={props.label}>
@@ -28,6 +30,8 @@ export function SelectField(props: {
         disabled={props.disabled}
         accessibilityLabel={props.accessibilityLabel}
         testID={props.testID}
+        onOpen={overlay.onOpen}
+        onClose={overlay.onClose}
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
           <View class={`min-h-8 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted disabled:opacity-45`}>

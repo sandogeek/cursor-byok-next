@@ -32,6 +32,27 @@ export type NetworkEventStream = {
   lines: AsyncIterable<string>;
 };
 
+export type PluginFsEntry = {
+  name: string;
+  kind: "file" | "directory";
+  size: number;
+};
+
+export type PluginFsContext = {
+  readText(path: string): Promise<string>;
+  writeText(path: string, content: string): Promise<void>;
+  readBytes(path: string): Promise<Uint8Array>;
+  writeBytes(path: string, content: Uint8Array): Promise<void>;
+  list(path?: string): Promise<PluginFsEntry[]>;
+  remove(path: string): Promise<void>;
+  mkdir(path: string): Promise<void>;
+  exists(path: string): Promise<boolean>;
+};
+
+export type PluginViewContext = {
+  emit(event: string, payload?: JsonValue): Promise<void>;
+};
+
 /**
  * 每次能力调用收到的宿主服务。网络请求默认仅限 plugin.json 声明的 HTTPS 主机;
  * `permissions.resourceOrigin` 为 true 时,本次调用还可访问绑定资源的 origin(可 HTTP)。
@@ -46,6 +67,8 @@ export type PluginContext = {
     /** 宿主构建请求体、发起 HTTP、解析 SSE；事件写入本次 invocation 流。 */
     stream(input: ProtocolStreamInput): Promise<void>;
   };
+  view: PluginViewContext;
+  fs: PluginFsContext;
   signal: AbortSignal;
 };
 
@@ -65,6 +88,16 @@ export class ProtocolHttpError extends Error {
   }
 }
 
+export type PluginNotice = {
+  level: "info" | "success" | "warning" | "error";
+  message: LocalizedText;
+};
+
+export type PluginMethodHandler = (
+  params: Record<string, JsonValue>,
+  context: PluginContext,
+) => Promise<unknown> | unknown;
+
 /**
  * Provider 插件定义:一组能力实现的集合。插件不持有任何持久状态——
  * 资源与模型目录由宿主存储,每次调用所需的数据都通过参数传入。
@@ -72,6 +105,7 @@ export class ProtocolHttpError extends Error {
 export type ProviderPluginDefinition = {
   providers: ProviderSupport[];
   resources?: ResourceSupport[];
+  methods?: Record<string, PluginMethodHandler>;
 };
 
 let registered: ProviderPluginDefinition | undefined;

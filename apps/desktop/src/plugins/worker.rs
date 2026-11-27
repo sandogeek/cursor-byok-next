@@ -14,10 +14,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Error, Result,
-    builtin::MAGPIE_PLUGIN_ID,
-    host_calls::HostContext,
+    host_calls::{HostContext, ViewEmitter},
     invocation::{InvocationState, Pending, WorkerStreamItem},
     manifest::ResourceOriginPolicy,
+    plugin_fs::PluginFs,
     vm::{
         self,
         loader::Modules,
@@ -25,6 +25,13 @@ use super::{
     },
     wire,
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CatalogHttpTracking {
+    #[default]
+    Disabled,
+    Enabled,
+}
 use crate::{calls::CallRecorder, model::ModelInvocation};
 
 const INVOCATION_TIMEOUT: Duration = Duration::from_secs(90);
@@ -48,6 +55,8 @@ pub(super) struct WorkerRequest<'a> {
     /// reach these even though they are not in its manifest.
     pub allowed_origins: HashSet<String>,
     pub model: Option<Arc<ModelInvocation>>,
+    pub catalog_tracking: CatalogHttpTracking,
+    pub static_host_override: Option<HashSet<String>>,
 }
 
 impl std::fmt::Debug for PluginWorker {
@@ -92,16 +101,25 @@ struct Generation {
 }
 
 impl PluginWorker {
-    pub fn new(
+    pub(super) fn new(
         plugin_id: String,
         resource_origin: ResourceOriginPolicy,
         network_hosts: Vec<String>,
         entry: String,
         loader: Modules,
+        fs: Option<PluginFs>,
+        view_emitter: Option<ViewEmitter>,
     ) -> Self {
+        let mut host = HostContext::new(&plugin_id, resource_origin, network_hosts);
+        if let Some(fs) = fs {
+            host = host.with_fs(fs);
+        }
+        if let Some(emitter) = view_emitter {
+            host = host.with_view_emitter(emitter);
+        }
         Self {
             inner: Arc::new(PluginWorkerInner {
-                host: HostContext::new(&plugin_id, resource_origin, network_hosts),
+                host,
                 plugin_id,
                 entry,
                 loader,
@@ -112,32 +130,94 @@ impl PluginWorker {
         }
     }
 
-    /// Runs a non-streaming host call (`form.submit`, `models.list`,
-    /// `resource.present`) and waits for its terminal result.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the worker cannot be started or the frame cannot be encoded,
-    /// when the plugin answers with an error, or when the invocation exceeds
-    /// [`INVOCATION_TIMEOUT`]. A timeout retires only the generation that
-    /// accepted this request; a later generation is left running.
     pub async fn invoke(
         &self,
         method: &str,
         params: serde_json::Value,
         allowed_origins: HashSet<String>,
     ) -> Result<serde_json::Value> {
+        self.invoke_with_tracking(
+            method,
+            params,
+            allowed_origins,
+            CatalogHttpTracking::Disabled,
+            None,
+            CancellationToken::new(),
+            INVOCATION_TIMEOUT,
+        )
+        .await
+    }
+
+    pub(super) async fn invoke_catalog(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        allowed_origins: HashSet<String>,
+    ) -> Result<serde_json::Value> {
+        self.invoke_with_tracking(
+            method,
+            params,
+            allowed_origins,
+            CatalogHttpTracking::Enabled,
+            None,
+            CancellationToken::new(),
+            INVOCATION_TIMEOUT,
+        )
+        .await
+    }
+
+    pub(super) async fn invoke_command(
+        &self,
+        method_id: &str,
+        params: serde_json::Value,
+        allowed_hosts: HashSet<String>,
+        cancellation: CancellationToken,
+        timeout: Duration,
+    ) -> Result<serde_json::Value> {
+        self.invoke_with_tracking(
+            "plugin.call",
+            serde_json::json!({
+                "method": method_id,
+                "params": params,
+            }),
+            HashSet::new(),
+            CatalogHttpTracking::Disabled,
+            Some(allowed_hosts),
+            cancellation,
+            timeout,
+        )
+        .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal helper carries tracking flags, cancellation, and timeout alongside method/params"
+    )]
+    async fn invoke_with_tracking(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        allowed_origins: HashSet<String>,
+        catalog_tracking: CatalogHttpTracking,
+        static_host_override: Option<HashSet<String>>,
+        cancellation: CancellationToken,
+        timeout: Duration,
+    ) -> Result<serde_json::Value> {
         let generation = self.generation().await?;
-        let mut items = self.submit(
+        let mut items = Self::submit(
             &generation,
             WorkerRequest {
                 method,
                 params,
-                cancellation: CancellationToken::new(),
+                cancellation,
                 recorder: None,
                 allowed_origins,
                 model: None,
+                catalog_tracking,
+                static_host_override,
             },
+            #[cfg(test)]
+            &self.inner.last_invoke_frame,
         )?;
         let drain = async {
             while let Some(item) = items.recv().await {
@@ -150,12 +230,12 @@ impl PluginWorker {
                 self.inner.plugin_id
             )))
         };
-        if let Ok(result) = tokio::time::timeout(INVOCATION_TIMEOUT, drain).await {
+        if let Ok(result) = tokio::time::timeout(timeout, drain).await {
             result
         } else {
             self.retire_if_current(&generation.pending, "plugin invocation timed out")
                 .await;
-            Err(Error::Provider("plugin invocation timed out".into()))
+            Err(Error::Timeout("plugin invocation timed out".into()))
         }
     }
 
@@ -178,7 +258,12 @@ impl PluginWorker {
         request: WorkerRequest<'_>,
     ) -> Result<mpsc::Receiver<WorkerStreamItem>> {
         let generation = self.generation().await?;
-        self.submit(&generation, request)
+        Self::submit(
+            &generation,
+            request,
+            #[cfg(test)]
+            &self.inner.last_invoke_frame,
+        )
     }
 
     pub async fn stop(&self) {
@@ -186,6 +271,15 @@ impl PluginWorker {
         if let Some(process) = process {
             retire(process).await;
         }
+    }
+
+    pub(super) async fn active_count(&self) -> usize {
+        self.inner
+            .process
+            .lock()
+            .await
+            .as_ref()
+            .map_or(0, |process| process.pending.active_count())
     }
 
     #[cfg(test)]
@@ -216,9 +310,9 @@ impl PluginWorker {
     }
 
     fn submit(
-        &self,
         generation: &Generation,
         request: WorkerRequest<'_>,
+        #[cfg(test)] last_invoke_frame: &parking_lot::Mutex<Vec<u8>>,
     ) -> Result<mpsc::Receiver<WorkerStreamItem>> {
         let WorkerRequest {
             method,
@@ -227,6 +321,8 @@ impl PluginWorker {
             recorder,
             allowed_origins,
             model,
+            catalog_tracking,
+            static_host_override,
         } = request;
         let request_cancellation = CancellationToken::new();
         let mut state = InvocationState::new(
@@ -235,7 +331,10 @@ impl PluginWorker {
             recorder,
             model,
         );
-        if self.inner.plugin_id == MAGPIE_PLUGIN_ID && method == "models.list" {
+        if let Some(allowed_hosts) = static_host_override {
+            state = state.with_static_host_override(allowed_hosts);
+        }
+        if catalog_tracking == CatalogHttpTracking::Enabled {
             state = state.with_magpie_catalog_tracking();
         }
         let (request, receiver, items, mut active) = generation.pending.register(state)?;
@@ -248,7 +347,7 @@ impl PluginWorker {
             })?;
             #[cfg(test)]
             if method == "provider.invoke" {
-                *self.inner.last_invoke_frame.lock() = bytes.clone();
+                *last_invoke_frame.lock() = bytes.clone();
             }
             bytes
         };
@@ -310,7 +409,7 @@ impl PluginWorker {
     fn spawn(&self) -> Result<WorkerProcess> {
         let pending = Arc::new(Pending::open());
         let mut session = vm::spawn(
-            self.inner.loader,
+            self.inner.loader.clone(),
             self.inner.entry.clone(),
             &pending,
             self.inner.host.clone(),
@@ -764,18 +863,18 @@ mod tests {
                 "",
             )
             .replace(": ProviderSupport", "");
-        let mut table = super::super::builtin::MODULES.to_vec();
-        table.push(("echo/main.js", Box::leak(source.into_boxed_str())));
-        let loader = Modules(Box::leak(table.into_boxed_slice()));
+        let loader = Modules::in_memory([("echo/main.js", source.as_str())]);
         let manifest: super::super::manifest::PluginManifest = serde_json::from_value(serde_json::json!({"apiVersion":1,"id":"dev.cursorbyoknext.plugins.echo","name":"Echo","version":"0.1.0","icon":"assets/magpie.svg","entry":"echo/main.js","permissions":{"network":[],"resourceOrigin":false}})).unwrap();
         (
-            loader,
+            loader.clone(),
             PluginWorker::new(
                 manifest.id.clone(),
                 manifest.resource_origin_policy(),
                 manifest.network_hosts(),
                 "echo/main.js".into(),
                 loader,
+                None,
+                None,
             ),
         )
     }
@@ -850,6 +949,8 @@ export default defineProviderPlugin({ providers: [provider] });
                 recorder: None,
                 allowed_origins: HashSet::new(),
                 model: Some(invocation),
+                catalog_tracking: CatalogHttpTracking::Disabled,
+                static_host_override: None,
             })
             .await
             .unwrap();
@@ -946,6 +1047,8 @@ export default defineProviderPlugin({ providers: [provider] });
                 recorder: None,
                 allowed_origins: HashSet::new(),
                 model: Some(echo_invocation("hello")),
+                catalog_tracking: CatalogHttpTracking::Disabled,
+                static_host_override: None,
             })
             .await
             .unwrap();
@@ -1134,10 +1237,9 @@ export default defineProviderPlugin({ providers: [provider] });
 
     #[tokio::test]
     async fn session_frames_are_golden_and_capabilities_are_not_frames() {
-        let modules = Modules(Box::leak(
-            vec![(
-                "sdk/worker.js",
-                r"
+        let modules = Modules::in_memory([(
+            "sdk/worker.js",
+            r"
 globalThis.__recv = async line => {
  const message=JSON.parse(line);
  await __host(message.id, 'network.fetch', JSON.stringify({url:'http://example.invalid'})).catch(()=>null);
@@ -1145,9 +1247,7 @@ globalThis.__recv = async line => {
  __send(JSON.stringify({type:'result',id:message.id,result:null}));
 };
 ",
-            )]
-            .into_boxed_slice(),
-        ));
+        )]);
         let pending = Arc::new(Pending::open());
         let mut session = vm::spawn(modules, "unused.js".into(), &pending, host()).unwrap();
         let mut output = session.output.take().unwrap();
@@ -1190,6 +1290,8 @@ globalThis.__recv = async line => {
             cancellation, recorder: None,
             allowed_origins: HashSet::from([origin.to_owned()]),
             model: Some(echo_invocation(text)),
+            catalog_tracking: CatalogHttpTracking::Disabled,
+            static_host_override: None,
         }).await.unwrap()
     }
 
@@ -1468,9 +1570,7 @@ export default defineProviderPlugin({providers:[{
             };
         ".replace("ORIGIN", &origin);
         let source: &'static str = Box::leak(source.into_boxed_str());
-        let modules = Modules(Box::leak(
-            vec![("sdk/worker.js", source)].into_boxed_slice(),
-        ));
+        let modules = Modules::in_memory([("sdk/worker.js", source)]);
         let temp = tempfile::tempdir().unwrap();
         let (_, mut worker) = echo_worker(temp.path(), ECHO_PLUGIN);
         let inner = Arc::get_mut(&mut worker.inner).unwrap();
@@ -1568,7 +1668,7 @@ export default defineProviderPlugin({providers:[{
         server.abort();
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn streaming_invocation_survives_past_unary_invocation_timeout() {
         use tokio::io::AsyncWriteExt;
 
@@ -1635,7 +1735,11 @@ export default defineProviderPlugin({providers:[{
             }
         }
 
+        // Pause after the real TCP handshake: `start_paused` from t=0 makes
+        // reqwest fail the first send before the mock server is polled.
+        tokio::time::pause();
         tokio::time::sleep(INVOCATION_TIMEOUT + Duration::from_secs(30)).await;
+        tokio::time::resume();
         release.notify_one();
 
         while let Some(item) = items.recv().await {

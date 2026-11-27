@@ -42,6 +42,40 @@ async function* streamLines(requestId: string, streamId: string): AsyncGenerator
   }
 }
 
+const B64_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i] ?? 0;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += B64_ALPHA[(triple >> 18) & 63];
+    out += B64_ALPHA[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? B64_ALPHA[(triple >> 6) & 63] : "=";
+    out += i + 2 < bytes.length ? B64_ALPHA[triple & 63] : "=";
+  }
+  return out;
+}
+
+function base64ToBytes(encoded: string): Uint8Array {
+  const clean = encoded.replace(/=+$/, "");
+  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
+  let offset = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c1 = B64_ALPHA.indexOf(clean[i] ?? "A");
+    const c2 = B64_ALPHA.indexOf(clean[i + 1] ?? "A");
+    const c3 = i + 2 < clean.length ? B64_ALPHA.indexOf(clean[i + 2]!) : 0;
+    const c4 = i + 3 < clean.length ? B64_ALPHA.indexOf(clean[i + 3]!) : 0;
+    const triple = (c1 << 18) | (c2 << 12) | (c3 << 6) | c4;
+    out[offset++] = (triple >> 16) & 0xff;
+    if (i + 2 < clean.length) out[offset++] = (triple >> 8) & 0xff;
+    if (i + 3 < clean.length) out[offset++] = triple & 0xff;
+  }
+  return out.subarray(0, offset);
+}
+
 function contextFor(requestId: string, signal: AbortSignal): PluginContext {
   return {
     network: {
@@ -61,6 +95,23 @@ function contextFor(requestId: string, signal: AbortSignal): PluginContext {
     },
     protocol: {
       stream: (input) => unwrapHostCall(host.protocolStream(requestId, JSON.stringify(input)), false),
+    },
+    view: {
+      emit: (event, payload = null) =>
+        unwrapHostCall(host.viewEmit(requestId, event, JSON.stringify(payload)), false),
+    },
+    fs: {
+      readText: (path) => unwrapHostCall<string>(host.fsReadText(requestId, path)),
+      writeText: (path, content) =>
+        unwrapHostCall<void>(host.fsWriteText(requestId, path, content), false),
+      readBytes: async (path) =>
+        base64ToBytes(await unwrapHostCall<string>(host.fsReadBytes(requestId, path))),
+      writeBytes: (path, content) =>
+        unwrapHostCall<void>(host.fsWriteBytes(requestId, path, bytesToBase64(content)), false),
+      list: (path = "") => unwrapHostCall(host.fsList(requestId, path)),
+      remove: (path) => unwrapHostCall<void>(host.fsRemove(requestId, path), false),
+      mkdir: (path) => unwrapHostCall<void>(host.fsMkdir(requestId, path), false),
+      exists: (path) => unwrapHostCall<boolean>(host.fsExists(requestId, path)),
     },
     signal,
   };
@@ -169,6 +220,17 @@ async function dispatch(message: { id: string; method: string; params?: JsonValu
           ? Object.fromEntries(Object.entries(params.values as Record<string, JsonValue>).map(([key, value]) => [key, String(value ?? "")]))
           : {};
         result = await method.submit(values, context);
+        break;
+      }
+      case "plugin.call": {
+        const methodId = String(params.method ?? "");
+        const handler = plugin.methods?.[methodId];
+        if (!handler) throw new Error(`unknown plugin method handler: ${methodId}`);
+        const callParams =
+          params.params && typeof params.params === "object" && !Array.isArray(params.params)
+            ? (params.params as Record<string, JsonValue>)
+            : {};
+        result = await handler(callParams, context);
         break;
       }
       default:

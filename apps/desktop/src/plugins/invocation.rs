@@ -214,6 +214,10 @@ impl Pending {
         self.0.lock().is_none()
     }
 
+    pub(super) fn active_count(&self) -> usize {
+        self.0.lock().as_ref().map_or(0, HashMap::len)
+    }
+
     pub(super) fn close(&self, message: &str) {
         let pending = self.0.lock().take();
         for (
@@ -239,6 +243,7 @@ impl Pending {
 
 pub(super) struct InvocationState {
     allowed_origins: HashSet<String>,
+    static_host_override: Option<HashSet<String>>,
     /// Set only for Magpie's `models.list`, and only its own HTTP status is
     /// recorded: the app reports that status as `catalogError`.
     magpie_catalog_status: Option<AtomicU16>,
@@ -258,6 +263,7 @@ impl InvocationState {
     ) -> Self {
         Self {
             allowed_origins,
+            static_host_override: None,
             magpie_catalog_status: None,
             cancellation,
             recorder,
@@ -267,9 +273,25 @@ impl InvocationState {
         }
     }
 
+    pub(super) fn with_static_host_override(mut self, hosts: HashSet<String>) -> Self {
+        self.static_host_override = Some(hosts);
+        self
+    }
+
     pub(super) fn with_magpie_catalog_tracking(mut self) -> Self {
         self.magpie_catalog_status = Some(AtomicU16::default());
         self
+    }
+
+    pub(super) fn is_static_host_allowed(
+        &self,
+        plugin_hosts: &HashSet<String>,
+        host: &str,
+    ) -> bool {
+        match &self.static_host_override {
+            Some(allowed) => allowed.contains(host),
+            None => plugin_hosts.contains(host),
+        }
     }
 
     fn bind_channel(

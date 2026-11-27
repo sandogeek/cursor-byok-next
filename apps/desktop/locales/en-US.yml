@@ -81,9 +81,69 @@ plugins:
     degraded: Degraded
     configured: Configured
     unconfigured: Not configured
+    unverified: Publisher unverified
   action:
     save: Save connection
     refreshCatalog: Refresh catalog
+    updateBundled: Update plugin
+    more: More actions
+  command:
+    succeeded: Action completed.
+    error:
+      closed: Plugin instance is unavailable.
+      unknownMethod: Unknown plugin action.
+      invalidParams: Invalid action parameters.
+      denied: Permission denied for this action.
+      busy: Plugin is busy; try again in a moment.
+      timeout: Action timed out.
+      failed: Action failed.
+      unavailable: This plugin action is not available.
+  update:
+    available: "Version %{version} is available in this app build."
+  install:
+    title: Install plugin from package
+    placeholder: /path/to/plugin.byokplugin
+    button: Install plugin…
+    previewTitle: Install plugin?
+    updateTitle: "Update plugin to %{version}?"
+    confirm: Install
+    updateConfirm: Update
+    unverified: Publisher unverified. Only install packages from sources you trust.
+    versionLine: "Version: %{version}"
+    versionUpdate: "Version: %{from} → %{to}"
+    permissions: Declared permissions
+    network: "Network hosts: %{hosts}"
+    networkNone: "Network hosts: none"
+    methods: "Methods: %{methods}"
+    methodsNone: "Methods: none"
+    resourceOrigin: Can call configured resource origins
+    diffExpanded: "Permission changes: expanded"
+    diffNarrowed: "Permission changes: narrowed"
+    diffUnchanged: "Permission changes: unchanged"
+    addedNetwork: "Added network: %{items}"
+    addedMethods: "Added methods: %{items}"
+    removedNetwork: "Removed network: %{items}"
+    removedMethods: "Removed methods: %{items}"
+    originChanged: Resource origin permission changed
+    restoreRetained: Retained data from an earlier uninstall was found. Restore it?
+  uninstall:
+    button: Uninstall
+    title: "Uninstall %{name}?"
+    body: Removes the installed plugin package from disk.
+    activeTasks: "Warning: %{count} running tasks will be interrupted and cancelled."
+    removeData: Also delete saved plugin data and credentials
+    confirm: Uninstall
+  view:
+    loadFailed: Could not load plugin view.
+    loading: Loading plugin view…
+    statusLoading: Loading
+    statusReady: Running
+    statusError: Stopped
+    reload: Reload
+    errorTitle: Plugin view stopped
+  resources:
+    retry: Retry reading saved items
+    empty: Nothing saved yet. Fill in the form and save.
   gateways:
     title: Gateways
     retry: Retry reading gateways
@@ -102,8 +162,22 @@ plugins:
     required: "%{field} is required"
   dialog:
     remove:
-      title: Remove the Magpie gateway?
-      body: Removes only the gateway credentials and catalog cache this app saved. Cursor's own settings stay as they are.
+      title: Remove this saved item?
+      body: Removes only the credentials and catalog cache this app saved for this plugin. Cursor's own settings stay as they are.
+  prototype:
+    open: Preview NSH View…
+    title: Embedded NSH View Prototype
+    statusLoading: Loading
+    statusReady: Running
+    statusError: Stopped
+    scenarioNormal: Normal view
+    scenarioLoop: Infinite loop
+    scenarioOom: OOM test
+    testOverlay: Test overlay
+    reload: Reload
+    errorTitle: Child NSH view stopped
+    overlayTitle: Host overlay dialog
+    overlayBody: The embedded child view is hidden behind its snapshot fallback while this dialog is open, and resumes when closed.
 
 plugin:
   error:

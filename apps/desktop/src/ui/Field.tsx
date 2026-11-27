@@ -6,6 +6,7 @@ export function Field(props: {
   label: string;
   value: string;
   placeholder?: string;
+  testID?: string;
   masked?: boolean;
   keyboardType?: "default" | "url";
   invalid?: boolean;
@@ -17,6 +18,7 @@ export function Field(props: {
       <Input
         value={props.value}
         placeholder={props.placeholder}
+        testID={props.testID}
         masked={props.masked}
         keyboardType={props.keyboardType}
         autoCorrect={false}

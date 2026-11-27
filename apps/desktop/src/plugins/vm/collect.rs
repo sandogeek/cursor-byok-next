@@ -10,7 +10,7 @@ pub(in crate::plugins) async fn collect(
         let (_sender, receiver) = mpsc::channel();
         let (output, mut frames) = tokio::sync::mpsc::channel(1);
         super::runtime::run(
-            modules,
+            &modules,
             &entry,
             "sdk/collect.js",
             &receiver,

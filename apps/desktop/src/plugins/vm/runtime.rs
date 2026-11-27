@@ -75,7 +75,7 @@ pub(in crate::plugins) fn spawn(
         .name("plugin-vm".into())
         .spawn(move || {
             let result = run(
-                modules,
+                &modules,
                 &entry,
                 "sdk/worker.js",
                 &from_host,
@@ -98,7 +98,7 @@ pub(in crate::plugins) fn spawn(
 }
 
 pub(super) fn run(
-    modules: Modules,
+    modules: &Modules,
     entry: &str,
     main: &str,
     input: &channel::Receiver<Vec<u8>>,
@@ -109,7 +109,7 @@ pub(super) fn run(
     let (allocator, exhausted) = HeapAllocator::new(HEAP_BYTES);
     let rt = Runtime::new_with_alloc(allocator).map_err(vm_error)?;
     rt.set_max_stack_size(STACK_BYTES);
-    rt.set_loader(modules, modules);
+    rt.set_loader(modules.clone(), modules.clone());
     let deadline = Rc::new(Cell::new(Duration::MAX));
     let fatal = Arc::new(AtomicBool::new(false));
     rt.set_interrupt_handler(Some(Box::new({

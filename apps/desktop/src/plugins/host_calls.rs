@@ -12,12 +12,14 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Error, Result, invocation::InvocationState, manifest::ResourceOriginPolicy, origin, wire,
+    Error, Result, invocation::InvocationState, manifest::ResourceOriginPolicy, origin,
+    plugin_fs::PluginFs, wire,
 };
 use crate::calls::CallRecorder;
 
@@ -44,8 +46,11 @@ const STREAM_LINE_BUFFER: usize = 256;
 /// Streams one invocation may keep open at once. Each holds a reader task and a
 /// line queue, so an uncapped count is unbounded work per invocation.
 const MAX_STREAMS_PER_INVOCATION: usize = 16;
+const MAX_VIEW_EVENT_BYTES: usize = 1024 * 1024;
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+pub(super) type ViewEmitter = Arc<dyn Fn(&str, &str, Value) -> Result<()> + Send + Sync>;
 
 /// The payload label used in `HostCall` argument errors.
 const HOST_CALL: &str = "plugin host call";
@@ -85,6 +90,8 @@ pub(super) struct HostContext {
     streams: Arc<Mutex<HashMap<String, OpenStream>>>,
     /// Built on the first network call so a plugin with none never pays for it.
     http: OnceLock<reqwest::Client>,
+    fs: Option<PluginFs>,
+    view_emitter: Option<ViewEmitter>,
     #[cfg(test)]
     sdk_projections: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
@@ -143,11 +150,23 @@ impl HostContext {
             resource_origin: resource_origin.is_allowed(),
             streams: Arc::new(Mutex::new(HashMap::new())),
             http: OnceLock::new(),
+            fs: None,
+            view_emitter: None,
             #[cfg(test)]
             sdk_projections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(test)]
             active_tasks: Arc::default(),
         }
+    }
+
+    pub(super) fn with_fs(mut self, fs: PluginFs) -> Self {
+        self.fs = Some(fs);
+        self
+    }
+
+    pub(super) fn with_view_emitter(mut self, emitter: ViewEmitter) -> Self {
+        self.view_emitter = Some(emitter);
+        self
     }
 
     /// The plugin id this context speaks for, used in worker log lines.
@@ -173,10 +192,46 @@ impl HostContext {
                 Ok(Value::Null)
             }
             "provider.readRequest" => self.read_request(invocation),
+            "view.emit" => self.view_emit(&params),
+            "fs.readText" | "fs.writeText" | "fs.readBytes" | "fs.writeBytes" | "fs.list"
+            | "fs.mkdir" | "fs.remove" | "fs.exists" => self.call_fs(method, params).await,
             _ => Err(Error::Protocol(format!(
                 "unsupported plugin host method: {method}"
             ))),
         }
+    }
+
+    fn view_emit(&self, params: &Value) -> Result<Value> {
+        let event = required_param_str(params, "event")?;
+        if event.is_empty() {
+            return Err(Error::Config(
+                "plugin view event name must not be empty".into(),
+            ));
+        }
+        let payload = params.get("payload").cloned().unwrap_or(Value::Null);
+        let serialized = serde_json::to_vec(&payload).map_err(|error| {
+            Error::Config(format!("invalid plugin view event payload: {error}"))
+        })?;
+        if serialized.len() > MAX_VIEW_EVENT_BYTES {
+            return Err(Error::Config(
+                "payload_too_large: plugin view event exceeds 1 MiB limit".into(),
+            ));
+        }
+        if let Some(emitter) = &self.view_emitter {
+            emitter(&self.plugin_id, event, payload)?;
+        }
+        Ok(Value::Null)
+    }
+
+    async fn call_fs(&self, method: &str, params: Value) -> Result<Value> {
+        let fs = self
+            .fs
+            .clone()
+            .ok_or_else(|| Error::Config("plugin filesystem is not configured".into()))?;
+        let method_owned = method.to_owned();
+        tokio::task::spawn_blocking(move || dispatch_fs(&fs, &method_owned, &params))
+            .await
+            .map_err(|error| Error::Storage(format!("plugin filesystem task failed: {error}")))?
     }
 
     #[cfg_attr(
@@ -223,7 +278,8 @@ impl HostContext {
             .to_ascii_lowercase();
         let origin = origin::request_origin(&url)?;
         let allowed_origin = invocation.is_allowed_origin(&origin);
-        let allowed_static_host = url.scheme() == "https" && self.network_hosts.contains(&host);
+        let allowed_static_host = url.scheme() == "https"
+            && invocation.is_static_host_allowed(&self.network_hosts, &host);
         if !(allowed_static_host || (self.resource_origin && allowed_origin)) {
             if url.scheme() != "https" && !self.resource_origin {
                 return Err(Error::Config(
@@ -663,4 +719,63 @@ fn header_map(response: &reqwest::Response) -> BTreeMap<String, String> {
                 .map(|value| (name.to_string(), value.to_string()))
         })
         .collect()
+}
+
+fn dispatch_fs(fs: &PluginFs, method: &str, params: &Value) -> Result<Value> {
+    match method {
+        "fs.readText" => Ok(Value::String(
+            fs.read_text(required_param_str(params, "path")?)?,
+        )),
+        "fs.writeText" => {
+            fs.write_text(
+                required_param_str(params, "path")?,
+                required_param_str(params, "content")?,
+            )?;
+            Ok(Value::Null)
+        }
+        "fs.readBytes" => {
+            let bytes = fs.read_bytes(required_param_str(params, "path")?)?;
+            Ok(Value::String(STANDARD.encode(bytes)))
+        }
+        "fs.writeBytes" => {
+            let decoded = STANDARD
+                .decode(required_param_str(params, "contentBase64")?)
+                .map_err(|error| Error::Config(format!("invalid base64 payload: {error}")))?;
+            fs.write_bytes(required_param_str(params, "path")?, &decoded)?;
+            Ok(Value::Null)
+        }
+        "fs.list" => {
+            let rel = match params.get("path") {
+                None | Some(Value::Null) => ".",
+                Some(Value::String(value)) => value.as_str(),
+                Some(_) => {
+                    return Err(Error::Config(
+                        "invalid plugin fs parameter 'path': expected string".into(),
+                    ));
+                }
+            };
+            serde_json::to_value(fs.list(rel)?)
+                .map_err(|error| Error::Protocol(format!("failed to encode fs list: {error}")))
+        }
+        "fs.mkdir" => {
+            fs.mkdir(required_param_str(params, "path")?)?;
+            Ok(Value::Null)
+        }
+        "fs.remove" => {
+            fs.remove(required_param_str(params, "path")?)?;
+            Ok(Value::Null)
+        }
+        "fs.exists" => Ok(Value::Bool(fs.exists(required_param_str(params, "path")?)?)),
+        _ => Err(Error::Protocol(format!(
+            "unsupported plugin fs method: {method}"
+        ))),
+    }
+}
+
+fn required_param_str<'a>(params: &'a Value, field: &str) -> Result<&'a str> {
+    params.get(field).and_then(Value::as_str).ok_or_else(|| {
+        Error::Config(format!(
+            "missing or invalid plugin host parameter '{field}'"
+        ))
+    })
 }
