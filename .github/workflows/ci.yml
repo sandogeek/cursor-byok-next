@@ -93,6 +93,10 @@ jobs:
         with:
           version: ${{ env.NSH_VERSION }}
 
+      - name: Build built-in Magpie plugin
+        shell: bash
+        run: node .github/scripts/builtin-magpie.mjs build
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
@@ -169,6 +173,10 @@ jobs:
       - uses: ./.github/actions/install-nsh
         with:
           version: ${{ env.NSH_VERSION }}
+
+      - name: Build built-in Magpie plugin
+        shell: bash
+        run: node .github/scripts/builtin-magpie.mjs build
 
       - name: Package the app
         working-directory: apps/desktop

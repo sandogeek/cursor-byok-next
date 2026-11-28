@@ -61,11 +61,15 @@ push / PR
     ├── rust（ubuntu-24.04 / macos-15 / windows-latest，45 min）
     │   ├── Rust 1.100.0 + rustfmt（三个 job 同一版本）
     │   ├── Linux 装 cmake（aws-lc-rs / protoc 构建）
+    │   ├── install-nsh（固定版本 0.7.2）
+    │   ├── node .github/scripts/builtin-magpie.mjs build（先于会触发 build.rs 的步骤）
     │   ├── cargo fmt --all -- --check
     │   ├── cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
     │   ├── cargo test --locked --workspace --all-targets        （仅 Linux）
     │   └── cd apps/desktop && nsh check / nsh build / nsh test  （test 仅 Linux）
     └── package（macos-15 / ubuntu-24.04 / windows-latest，60 min）
+        ├── install-nsh
+        ├── node .github/scripts/builtin-magpie.mjs build
         └── nsh package --target <os>  →  upload-artifact
 ```
 
@@ -81,8 +85,10 @@ tag v<version> / workflow_dispatch(tag)
     ├── checks → ci.yml（workflow_call，ref = tag 的 commit）
 ├── publish（3 个 OS，各 90 min）
 │   ├── linux/macos: 装 GTK4 + WebKitGTK + GStreamer 开发包；macos 额外装 x86_64-apple-darwin
-    │   ├── nsh package --target <os>   （nsh.json 有 updater ⇒ 同时写 <name>-<version>-<platform>.<ext>）
-    │   └── upload-artifact release-<os>
+│   ├── install-nsh
+│   ├── node .github/scripts/builtin-magpie.mjs build && verify（校验发布归档与 hashes.json 一致）
+│   ├── BUILTIN_MAGPIE_VERIFY_RELEASE=1 nsh package --target <os>   （nsh.json 有 updater ⇒ 同时写 <name>-<version>-<platform>.<ext>）
+│   └── upload-artifact release-<os>
     └── finalize（ubuntu，15 min）
         ├── 下载全部 artifact → dist/
         ├── gh release create --draft（已存在 draft 则复用）

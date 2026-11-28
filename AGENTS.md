@@ -16,6 +16,7 @@ cursor-byok-nsh/
 │   └── protocol/                  # 协议分析：README / agent-v1 / aiserver-v1 / cursor-inference-service / cursor-agent-loop-routing
 ├── protocols/cursor/              # 提取器产物：agent_v1.proto、aiserver_v1.proto
 ├── crates/
+│   ├── builtin-magpie/            # 内置 Magpie 插件源码、UI 子应用、打包与已核实哈希表
 │   ├── cursor-protocol-extractor/ # 从 Cursor JS bundle 提取 agent.v1 / aiserver.v1
 │   └── cursor-capture/            # Cursor API 抓包调试器（Rust 逻辑 + 原版 web）
 └── apps/desktop/                  # nsh mixed 应用：App.tsx + 同目录 Rust crate
@@ -36,7 +37,8 @@ cursor-byok-nsh/
     │   ├── PLUGIN_PROTOCOL_ADAPTERS.md # 协议适配器下沉 Rust
     │   ├── LOCAL_LOOP.md          # local loop 服务端接入
     │   ├── MODEL_CALLS.md         # Magpie 调用记录
-    │   └── SYSTEM_SETTINGS.md     # 系统设置：端口 / 调用记录 / 外观 / 语言 / 数据目录
+    │   ├── SYSTEM_SETTINGS.md     # 系统设置：端口 / 调用记录 / 外观 / 语言 / 数据目录
+    │   └── BUILTIN_MAGPIE_PACKAGING.md # 内置 Magpie 的独立 crate 与打包管线
     └── src/
         ├── lib.rs                 # #[native_module("cursor-byok-next/native")]：Harness + Plugins + Calls
         ├── harness/               # 上游 server/src/local_app 的移植

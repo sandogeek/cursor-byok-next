@@ -165,11 +165,19 @@ jobs:
         with:
           version: ${{ env.NSH_VERSION }}
 
+      - name: Build and verify built-in Magpie plugin
+        shell: bash
+        run: |
+          node .github/scripts/builtin-magpie.mjs build
+          node .github/scripts/builtin-magpie.mjs verify
+
       # `nsh.json` has `"updater"`, so this writes the app *and* the update
       # archives `nsh update-manifest` reads:
       # `<name>-<version>-<platform>.<ext>`, one per architecture of the OS.
       - name: Package the app
         working-directory: apps/desktop
+        env:
+          BUILTIN_MAGPIE_VERIFY_RELEASE: "1"
         # `$RUNNER_TEMP` is a bash variable; pwsh (the Windows default) would
         # expand it to nothing and hand iscc a `/out\...` path it reads as a flag.
         shell: bash

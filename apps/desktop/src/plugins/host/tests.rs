@@ -1112,6 +1112,93 @@ async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
     drop(guard);
 }
 
+#[derive(Default)]
+struct RecordingViewSink {
+    submits: Arc<AtomicUsize>,
+    errors: Arc<std::sync::Mutex<Vec<String>>>,
+    notified: Arc<Notify>,
+}
+
+impl nsh_engine::MountSink for RecordingViewSink {
+    fn submit(&self, _batch: nsh_core::MountBatch) {
+        self.submits.fetch_add(1, Ordering::Relaxed);
+        self.notified.notify_waiters();
+    }
+
+    fn report_error(&self, message: &str) {
+        self.errors.lock().unwrap().push(message.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn magpie_bundled_release_ui_renders_under_hardened_policy() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = PluginHost::for_test(temp.path()).unwrap();
+    let launch = host.view_bundle(MAGPIE, "overview").await.unwrap();
+    assert!(launch.code.contains("\"development\":false"));
+    assert!(!launch.code.contains("\"development\":true"));
+
+    let channel = nsh_engine::HostChannel::new();
+    let mut params = serde_json::Map::new();
+    params.insert("pluginId".into(), serde_json::Value::from(MAGPIE));
+    params.insert("viewId".into(), serde_json::Value::from("overview"));
+    params.insert("locale".into(), serde_json::Value::from("en-US"));
+    params.insert("appearance".into(), serde_json::Value::from("light"));
+    channel.set_params(params);
+    let guard = host
+        .view_registry()
+        .configure_registered_channel(MAGPIE, "overview", &channel)
+        .expect("magpie overview channel configures");
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
+    let emit: super::super::view_host::ViewEventFn = Arc::new(move |name, payload| {
+        let _ = tx.send((name.to_owned(), payload));
+    });
+    let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let trial = super::super::view_host::ViewTrial::new(1, generation, emit);
+    let bundle = super::super::view_host::build_plugin_bundle(launch.code, trial);
+    assert!(bundle.policy.harden);
+
+    let sink = RecordingViewSink::default();
+    let submits = Arc::clone(&sink.submits);
+    let errors = Arc::clone(&sink.errors);
+    let notified = Arc::clone(&sink.notified);
+
+    let mut config = nsh_engine::EngineConfig::new(bundle);
+    config.limits = super::super::view_host::plugin_view_limits();
+    config.ui_sets = vec![nsh_base::registry()];
+    config.host = channel;
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    let engine = nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, sink).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while submits.load(Ordering::Relaxed) == 0 {
+            if let Ok((event, payload)) = rx.try_recv() {
+                panic!("unexpected trial event before first mount: {event} {payload:?}");
+            }
+            notified.notified().await;
+        }
+    })
+    .await
+    .expect("magpie release bundle first mount batch timeout");
+
+    assert!(
+        errors.lock().unwrap().is_empty(),
+        "unexpected view render errors: {:?}",
+        errors.lock().unwrap()
+    );
+
+    // Stopping the engine after its first frame settles the trial immediately
+    // as healthy rather than waiting for `nsh_engine::TRIAL_PERIOD` (10s).
+    drop(engine);
+    let (event, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("magpie release bundle healthy trial timeout")
+        .expect("magpie release bundle trial event");
+    assert_eq!(event, "ready", "unexpected trial event: {payload:?}");
+    drop(guard);
+}
+
 fn write_notes_view_archive(archive: &std::path::Path) {
     use std::io::Write as _;
     let opts =

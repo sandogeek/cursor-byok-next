@@ -13,12 +13,12 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use zip::{CompressionMethod, ZipArchive};
 
+use builtin_magpie::BUNDLED_PLUGINS;
+
 use crate::plugins::{
     Error, Result,
     manifest::{self, PluginManifest, PluginOrigin},
 };
-
-include!(concat!(env!("OUT_DIR"), "/bundled_plugins.rs"));
 
 pub(crate) const PLUGIN_PACKAGE_EXTENSION: &str = "byokplugin";
 
@@ -460,14 +460,30 @@ pub(crate) fn inspect_installed(
     manifest: &PluginManifest,
 ) -> InstalledMetadata {
     let bundled = BUNDLED_PLUGINS.iter().find(|item| item.id == manifest.id);
+    let expected_hashes = bundled.and_then(|item| item.hashes_for(&manifest.version));
+    inspect_installed_with(
+        plugins_dir,
+        state,
+        manifest,
+        bundled.map(|item| item.version),
+        expected_hashes,
+    )
+}
+
+fn inspect_installed_with(
+    plugins_dir: &Path,
+    state: &InstallStateFile,
+    manifest: &PluginManifest,
+    latest_bundled_version: Option<&str>,
+    expected_hashes: Option<&[(&str, &str)]>,
+) -> InstalledMetadata {
     let record = state.plugins.get(&manifest.id);
 
     let (origin, unverified) = match record.map(|entry| entry.origin) {
         Some(PluginOrigin::Bundled) => {
-            if let Some(bundled) = bundled {
+            if latest_bundled_version.is_some() {
                 let pkg_dir = plugins_dir.join(&manifest.id);
-                let verified = bundled
-                    .hashes_for(&manifest.version)
+                let verified = expected_hashes
                     .is_some_and(|hashes| verify_package_hashes(&pkg_dir, hashes.iter().copied()));
                 if verified {
                     (PluginOrigin::Bundled, false)
@@ -481,10 +497,10 @@ pub(crate) fn inspect_installed(
         _ => (PluginOrigin::UserInstalled, false),
     };
 
-    let bundled_update_version = bundled
-        .filter(|_item| !unverified && origin == PluginOrigin::Bundled)
-        .filter(|item| manifest::version_gt(item.version, &manifest.version))
-        .map(|item| item.version.to_owned());
+    let bundled_update_version = latest_bundled_version
+        .filter(|_version| !unverified && origin == PluginOrigin::Bundled)
+        .filter(|version| manifest::version_gt(version, &manifest.version))
+        .map(str::to_owned);
 
     InstalledMetadata {
         origin,
@@ -1327,9 +1343,12 @@ mod tests {
 
         let bundled = &BUNDLED_PLUGINS[0];
         assert!(
-            bundled.hashes_for("0.0.1").is_some(),
-            "bundled history must keep hashes for previously shipped Magpie versions"
+            bundled.hashes_for("0.0.1").is_none(),
+            "synthetic 0.0.1 must not be kept in shipped bundled history"
         );
+        let current_hashes = bundled
+            .hashes_for(bundled.version)
+            .expect("current bundled version must be verifiable");
         let pkg_dir = plugins_dir.join(bundled.id);
         let older_manifest_bytes = {
             let mut value: serde_json::Value =
@@ -1338,6 +1357,21 @@ mod tests {
             serde_json::to_vec(&value).unwrap()
         };
         fs::write(pkg_dir.join("plugin.json"), &older_manifest_bytes).unwrap();
+
+        let older_hash_entries: Vec<(&str, String)> = current_hashes
+            .iter()
+            .map(|(rel, digest)| {
+                if *rel == "plugin.json" {
+                    (*rel, sha256_hex(&older_manifest_bytes))
+                } else {
+                    (*rel, (*digest).to_owned())
+                }
+            })
+            .collect();
+        let older_hash_refs: Vec<(&str, &str)> = older_hash_entries
+            .iter()
+            .map(|(rel, digest)| (*rel, digest.as_str()))
+            .collect();
 
         let mut patched_state = state;
         let record = patched_state.plugins.get_mut(bundled.id).unwrap();
@@ -1348,13 +1382,16 @@ mod tests {
 
         let mut manifest: PluginManifest = serde_json::from_slice(&older_manifest_bytes).unwrap();
         manifest.validate().unwrap();
-        let meta = inspect_installed(&plugins_dir, &patched_state, &manifest);
+        let meta = inspect_installed_with(
+            &plugins_dir,
+            &patched_state,
+            &manifest,
+            Some("99.0.0"),
+            Some(&older_hash_refs),
+        );
         assert_eq!(meta.origin, PluginOrigin::Bundled);
         assert!(!meta.unverified);
-        assert_eq!(
-            meta.bundled_update_version.as_deref(),
-            Some(bundled.version)
-        );
+        assert_eq!(meta.bundled_update_version.as_deref(), Some("99.0.0"));
     }
 
     #[test]

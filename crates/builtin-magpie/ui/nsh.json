@@ -1,7 +1,7 @@
 {
   "name": "Magpie View",
   "id": "dev.cursorbyoknext.plugins.magpie.overview",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "capabilities": {
     "host": ["plugin.*"],
     "statusBar": true

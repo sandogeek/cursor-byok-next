@@ -228,7 +228,7 @@ Magpie 与第三方包没有加载上的差别，只有来源上的一个差别�
 
 来源信息需要保留一项：安装记录里标记该包是「随应用分发」还是「用户安装」，用来决定是否显示「发布者未验证」。
 
-该标记位于用户可写目录，不能单独作为信任依据。应用二进制内嵌随附 Magpie **历史各版本**的内容哈希（`plugins/build-in/magpie/hashes.json`，发版时追加，构建时全部内嵌）；每次加载时用已安装版本对应的内嵌表比对**包文件**哈希（插件新增的数据文件不计入）。版本不在内嵌表中或哈希不一致，则把来源降级为「用户安装」并显示「发布者未验证」。`.state.json` 中的 `file_hashes` 不参与这项判定。
+该标记位于用户可写目录，不能单独作为信任依据。应用二进制内嵌随附 Magpie **历史各版本**的内容哈希（`crates/builtin-magpie/hashes.json`，发版时由显式记录命令追加，构建时全部内嵌）；每次加载时用已安装版本对应的内嵌表比对**包文件**哈希（插件新增的数据文件不计入）。版本不在内嵌表中或哈希不一致，则把来源降级为「用户安装」并显示「发布者未验证」。`.state.json` 中的 `file_hashes` 不参与这项判定。
 
 ## 6. 通信桥（基于 `HostChannel` / `nsh/host`）
 
@@ -383,11 +383,14 @@ plugin.call(读取状态方法)    → 响应附带 seq₀
 ### 10.2 代码落点（建议）
 
 ```text
+crates/builtin-magpie/               # Magpie 源码与独立打包 crate（UI release bundle + oxc 擦除后台 TS）
+├── plugin.json                      # ui / methods，声明「工作区备注」View
+├── hashes.json                      # 已发布版本逐文件哈希，只读入库
+├── magpie/                          # 后台 TS + 独立 tsconfig
+└── ui/App.tsx                       # Magpie View NSH TSX 入口（nsh build --release 产出 .nsh/out/bundle.js）
+
 apps/desktop/
-├── Cargo.toml                       # 按目标平台引入 nsh-platform-{macos,linux,windows}（待验证）
-├── plugins/build-in/magpie/         # Magpie 源码；构建时编译后台 TS 与 ui/*.tsx 并打成普通包随应用分发
-│   ├── plugin.json                  # 增加 ui / methods，声明「账号管理」View
-│   └── ui/App.tsx                   # 新增：Magpie View NSH TSX 入口（编译为 ui/bundle.js）
+├── Cargo.toml                       # 引入 builtin-magpie 与按目标平台引入 nsh-platform-{macos,linux,windows}
 ├── src/
 │   ├── lib.rs                       # 注册 #[native_components(...)] 暴露 plugin-nsh-view
 │   ├── plugins/
@@ -407,7 +410,7 @@ apps/desktop/
 └── locales/{zh-CN,en-US}.yml        # 所有新增文案
 ```
 
-删除：`src/plugins/builtin.rs`。`build/plugin_compile.rs` 不再由 `build.rs` 调用来生成模块表，TS/TSX 编译改由打包步骤执行（`tests/plugin_compile.rs` 中仍适用的用例随之迁移）。
+删除：`src/plugins/builtin.rs`、`apps/desktop/plugin_compile.rs`、`apps/desktop/plugins/build-in/`。宿主 `build.rs` 只负责 protos 与宿主 `sdk_modules`，Magpie 的编译、打包与已核实哈希表全部由 `crates/builtin-magpie/` 与仓库级构建入口 `.github/scripts/builtin-magpie.mjs` 承载。
 
 边界遵守仓库约定：Rust 拥有安装状态、插件目录访问约束、子引擎生命周期与桥校验；TSX 只镜像 `PluginHost.snapshot()` 并调方法。页面文案在插件自己的 locale map 里，宿主文案只放 `locales/`。`install.rs`、`plugin_fs.rs`、`bridge.rs`、`view_host/` 是新增模块，实现时需通过 `deslop-please` 的边界检查，不为此引入循环依赖。
 
