@@ -142,6 +142,7 @@ plugins:
     statusError: Stopped
     reload: Reload
     errorTitle: Plugin view stopped
+    actionTimeout: Action took longer than expected and was reset.
   resources:
     retry: Retry reading saved items
     empty: Nothing saved yet. Fill in the form and save.
@@ -165,20 +166,6 @@ plugins:
     remove:
       title: Remove this saved item?
       body: Removes only the credentials and catalog cache this app saved for this plugin. Cursor's own settings stay as they are.
-  prototype:
-    open: Preview NSH View…
-    title: Embedded NSH View Prototype
-    statusLoading: Loading
-    statusReady: Running
-    statusError: Stopped
-    scenarioNormal: Normal view
-    scenarioLoop: Infinite loop
-    scenarioOom: OOM test
-    testOverlay: Test overlay
-    reload: Reload
-    errorTitle: Child NSH view stopped
-    overlayTitle: Host overlay dialog
-    overlayBody: The embedded child view is hidden behind its snapshot fallback while this dialog is open, and resumes when closed.
 
 plugin:
   error:

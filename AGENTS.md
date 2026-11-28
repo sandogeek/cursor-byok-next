@@ -15,8 +15,10 @@ cursor-byok-nsh/
 ├── docs/
 │   └── protocol/                  # 协议分析：README / agent-v1 / aiserver-v1 / cursor-inference-service / cursor-agent-loop-routing
 ├── protocols/cursor/              # 提取器产物：agent_v1.proto、aiserver_v1.proto
+├── packages/
+│   └── plugin-ui/                 # @cursor-byok/plugin-ui 声明式插件 UI SDK 与 react-reconciler
 ├── crates/
-│   ├── builtin-magpie/            # 内置 Magpie 插件源码、UI 子应用、打包与已核实哈希表
+│   ├── builtin-magpie/            # 内置 Magpie 插件源码、声明式 React UI、打包与已核实哈希表
 │   ├── cursor-protocol-extractor/ # 从 Cursor JS bundle 提取 agent.v1 / aiserver.v1
 │   └── cursor-capture/            # Cursor API 抓包调试器（Rust 逻辑 + 原版 web）
 └── apps/desktop/                  # nsh mixed 应用：App.tsx + 同目录 Rust crate
@@ -38,12 +40,14 @@ cursor-byok-nsh/
     │   ├── LOCAL_LOOP.md          # local loop 服务端接入
     │   ├── MODEL_CALLS.md         # Magpie 调用记录
     │   ├── SYSTEM_SETTINGS.md     # 系统设置：端口 / 调用记录 / 外观 / 语言 / 数据目录
+    │   ├── PLUGIN_DECLARATIVE_UI.md # 插件 View 声明式 UI 协议、白名单与 QuickJS UI VM
     │   └── BUILTIN_MAGPIE_PACKAGING.md # 内置 Magpie 的独立 crate 与打包管线
     └── src/
         ├── lib.rs                 # #[native_module("cursor-byok-next/native")]：Harness + Plugins + Calls
         ├── harness/               # 上游 server/src/local_app 的移植
-        ├── plugins/               # 插件宿主、QuickJS VM、Magpie 静态模块、协议适配器
+        ├── plugins/               # 插件宿主、QuickJS VM、声明式 view_host UI VM、协议适配器
         │   ├── vm/               # 每插件独立线程/堆、表内 loader、native Promise、timers
+        │   ├── view_host/        # 独立 QuickJS UI VM、ui.render/patch 校验与 plugin.* 桥
         │   └── sdk/host.ts       # cursor-byok-next:host 六能力桥（仅插件 VM）
         ├── calls/                 # 调用记录 SQLite 与生命周期
         ├── screens/               # Cursor / Plugins / Calls / CallDetails / SystemSettings / Language

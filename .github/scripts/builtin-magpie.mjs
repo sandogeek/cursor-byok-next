@@ -1,6 +1,7 @@
+import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,29 +12,20 @@ export function sha256Hex(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function parseNshVersion(output) {
-  const match = String(output).trim().match(/^nsh\s+(\d+\.\d+\.\d+)\b/);
-  if (!match) {
-    throw new Error(`unexpected \`nsh --version\` output: ${JSON.stringify(output)}`);
-  }
-  return match[1];
-}
-
-export function parseExpectedNshVersion(cargoToml) {
-  const match = String(cargoToml).match(/^nsh-core\s*=\s*"=?(\d+\.\d+\.\d+)"/m);
-  if (!match) {
-    throw new Error("could not read pinned nsh-core version from apps/desktop/Cargo.toml");
-  }
-  return match[1];
-}
-
 export function collectUiInputs(uiDir) {
   const inputs = {};
   function walk(current) {
     const entries = readdirSync(current, { withFileTypes: true })
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (entry.name === ".nsh" || entry.name === ".DS_Store") continue;
+      if (
+        entry.name === "dist"
+        || entry.name === ".nsh"
+        || entry.name === ".DS_Store"
+        || entry.name === "node_modules"
+      ) {
+        continue;
+      }
       const full = join(current, entry.name);
       if (entry.isDirectory()) {
         walk(full);
@@ -47,12 +39,32 @@ export function collectUiInputs(uiDir) {
   return Object.fromEntries(Object.entries(inputs).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-export function buildReceipt({ nshVersion, bundleSha256, inputs }) {
+export function collectSdkInputs(sdkSrcDir) {
+  const inputs = {};
+  function walk(current) {
+    const entries = readdirSync(current, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name === ".DS_Store") continue;
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile()) {
+        const rel = `plugin-ui/${relative(sdkSrcDir, full).replaceAll("\\", "/")}`;
+        inputs[rel] = sha256Hex(readFileSync(full));
+      }
+    }
+  }
+  walk(sdkSrcDir);
+  return Object.fromEntries(Object.entries(inputs).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+export function buildReceipt({ bundleSha256, inputs }) {
   return {
     schema: 1,
-    nshVersion,
+    bundler: "esbuild",
     release: true,
-    bundlePath: ".nsh/out/bundle.js",
+    bundlePath: "dist/bundle.js",
     bundleSha256,
     inputs,
   };
@@ -72,18 +84,10 @@ export function mergeRecordedHashes(existingHistory, version, newHashes) {
 }
 
 function writeAtomic(path, content) {
+  mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.tmp-${process.pid}-${Date.now()}`;
   writeFileSync(temp, content);
   renameSync(temp, path);
-}
-
-function run(cmd, args, cwd, extraEnv = {}) {
-  return execFileSync(cmd, args, {
-    cwd,
-    env: { ...process.env, ...extraEnv },
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
-  });
 }
 
 function runPassthrough(cmd, args, cwd, extraEnv = {}) {
@@ -96,57 +100,71 @@ function runPassthrough(cmd, args, cwd, extraEnv = {}) {
 
 function cratePaths(root = DEFAULT_ROOT) {
   const crateDir = join(root, "crates/builtin-magpie");
+  const sdkDir = join(root, "packages/plugin-ui");
   return {
     root,
     crateDir,
-    desktopCargo: join(root, "apps/desktop/Cargo.toml"),
+    tscScript: join(root, "node_modules/typescript/bin/tsc"),
+    sdkSrcDir: join(sdkDir, "src"),
+    sdkTsconfig: join(sdkDir, "tsconfig.json"),
     pluginJson: join(crateDir, "plugin.json"),
     hashesJson: join(crateDir, "hashes.json"),
     magpieTsconfig: join(crateDir, "magpie/tsconfig.json"),
     uiDir: join(crateDir, "ui"),
-    uiNshJson: join(crateDir, "ui/nsh.json"),
-    uiBundle: join(crateDir, "ui/.nsh/out/bundle.js"),
-    uiReceipt: join(crateDir, "ui/.nsh/build-receipt.json"),
+    uiTsconfig: join(crateDir, "ui/tsconfig.json"),
+    uiBundle: join(crateDir, "ui/dist/bundle.js"),
+    uiReceipt: join(crateDir, "ui/dist/build-receipt.json"),
   };
 }
 
-export function buildBuiltinMagpie(root = DEFAULT_ROOT) {
+export async function buildBuiltinMagpie(root = DEFAULT_ROOT) {
   const paths = cratePaths(root);
-  const expectedNsh = parseExpectedNshVersion(readFileSync(paths.desktopCargo, "utf8"));
-  const installedNsh = parseNshVersion(run("nsh", ["--version"], paths.root));
-  if (installedNsh !== expectedNsh) {
-    throw new Error(
-      `installed nsh ${installedNsh} does not match apps/desktop/Cargo.toml (${expectedNsh})`,
-    );
-  }
-
   const pluginVersion = JSON.parse(readFileSync(paths.pluginJson, "utf8")).version;
-  const uiVersion = JSON.parse(readFileSync(paths.uiNshJson, "utf8")).version;
-  if (pluginVersion !== uiVersion) {
-    throw new Error(
-      `plugin.json version (${pluginVersion}) does not match ui/nsh.json version (${uiVersion})`,
-    );
-  }
+
+  console.log("[builtin-magpie] checking @cursor-byok/plugin-ui SDK...");
+  runPassthrough(process.execPath, [paths.tscScript, "-p", paths.sdkTsconfig, "--noEmit"], paths.root);
 
   console.log("[builtin-magpie] checking UI TSX...");
-  runPassthrough("nsh", ["check"], paths.uiDir);
+  runPassthrough(process.execPath, [paths.tscScript, "-p", paths.uiTsconfig, "--noEmit"], paths.root);
 
   console.log("[builtin-magpie] checking backend TS...");
-  runPassthrough("nsh", ["check", paths.uiDir, "--", "-p", paths.magpieTsconfig], paths.root);
+  runPassthrough(process.execPath, [paths.tscScript, "-p", paths.magpieTsconfig, "--noEmit"], paths.root);
 
   console.log("[builtin-magpie] building UI release bundle...");
-  runPassthrough("nsh", ["build", "--release"], paths.uiDir);
+  mkdirSync(dirname(paths.uiBundle), { recursive: true });
+  await build({
+    entryPoints: [join(paths.uiDir, "App.tsx")],
+    outfile: paths.uiBundle,
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    target: "es2022",
+    minify: true,
+    jsx: "automatic",
+    jsxImportSource: "@cursor-byok/plugin-ui",
+    define: {
+      "process.env.NODE_ENV": '"production"',
+    },
+    alias: {
+      "@cursor-byok/plugin-ui": join(paths.sdkSrcDir, "index.ts"),
+      "@cursor-byok/plugin-ui/jsx-runtime": join(paths.sdkSrcDir, "jsx-runtime.ts"),
+      "@cursor-byok/plugin-ui/jsx-dev-runtime": join(paths.sdkSrcDir, "jsx-dev-runtime.ts"),
+    },
+  });
 
   const bundleBytes = readFileSync(paths.uiBundle);
   const bundleText = bundleBytes.toString("utf8");
-  if (!bundleText.includes('"development":false') || bundleText.includes('"development":true')) {
-    throw new Error("expected UI release bundle to contain development:false");
+  if (bundleText.includes("jsxDEV") || /from\s+["']nsh/.test(bundleText)) {
+    throw new Error("expected clean production declarative UI bundle");
   }
 
+  const inputs = {
+    ...collectUiInputs(paths.uiDir),
+    ...collectSdkInputs(paths.sdkSrcDir),
+  };
   const receipt = buildReceipt({
-    nshVersion: installedNsh,
     bundleSha256: sha256Hex(bundleBytes),
-    inputs: collectUiInputs(paths.uiDir),
+    inputs: Object.fromEntries(Object.entries(inputs).sort(([a], [b]) => a.localeCompare(b))),
   });
   writeAtomic(paths.uiReceipt, `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(
@@ -178,9 +196,9 @@ export function verifyBuiltinMagpie(root = DEFAULT_ROOT, archivePath = null) {
   );
 }
 
-export function recordBuiltinMagpieHashes(root = DEFAULT_ROOT) {
+export async function recordBuiltinMagpieHashes(root = DEFAULT_ROOT) {
   const paths = cratePaths(root);
-  buildBuiltinMagpie(root);
+  await buildBuiltinMagpie(root);
 
   const scratch = mkdtempSync(join(tmpdir(), "builtin-magpie-record-"));
   const dumpPath = join(scratch, "hashes.json");
@@ -212,10 +230,10 @@ export function recordBuiltinMagpieHashes(root = DEFAULT_ROOT) {
   }
 }
 
-function main() {
+async function main() {
   const [command, ...rest] = process.argv.slice(2);
   if (command === "build" && rest.length === 0) {
-    buildBuiltinMagpie();
+    await buildBuiltinMagpie();
     return;
   }
   if (command === "verify") {
@@ -229,17 +247,15 @@ function main() {
     return;
   }
   if (command === "record" && rest.length === 0) {
-    recordBuiltinMagpieHashes();
+    await recordBuiltinMagpieHashes();
     return;
   }
   throw new Error("usage: builtin-magpie.mjs <build|verify|record>");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try {
-    main();
-  } catch (error) {
+  main().catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
-  }
+  });
 }

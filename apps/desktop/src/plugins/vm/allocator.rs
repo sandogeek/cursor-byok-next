@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-pub(super) struct HeapAllocator {
+pub(in crate::plugins) struct HeapAllocator {
     used: usize,
     limit: usize,
     exhausted: Arc<AtomicBool>,

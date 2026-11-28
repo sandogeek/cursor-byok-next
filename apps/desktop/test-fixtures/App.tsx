@@ -9,7 +9,6 @@ import type {
   PluginFormResult,
   PluginPackagePreview,
   PluginSnapshot,
-  PluginViewBundle,
 } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
@@ -47,8 +46,16 @@ const plugins = {
     host.call<PluginSnapshot>("plugins.installPackage", { archivePath, restoreRetained, expectedSha256 }),
   uninstallPlugin: (pluginId: string, removeData: boolean) =>
     host.call<PluginSnapshot>("plugins.uninstallPlugin", { pluginId, removeData }),
-  loadViewBundle: (pluginId: string, viewId: string) =>
-    host.call<PluginViewBundle>("plugins.loadViewBundle", { pluginId, viewId }),
+  openView: (pluginId: string, viewId: string, appearance: string, locale: string) =>
+    host.call<string>("plugins.openView", { pluginId, viewId, appearance, locale }),
+  pollView: (sessionId: string) =>
+    host.call<string[]>("plugins.pollView", { sessionId }),
+  dispatchViewEvent: (sessionId: string, rev: number, nodeId: string, event: string, dataJson?: string | null) =>
+    host.call<void>("plugins.dispatchViewEvent", { sessionId, rev, nodeId, event, dataJson }),
+  setViewEnv: (sessionId: string, appearance: string, locale: string) =>
+    host.call<void>("plugins.setViewEnv", { sessionId, appearance, locale }),
+  closeView: (sessionId: string) =>
+    host.call<void>("plugins.closeView", { sessionId }),
 };
 
 const calls = {

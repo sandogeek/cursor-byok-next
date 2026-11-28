@@ -166,8 +166,9 @@ fn bundled_archive_has_expected_layout_and_excludes_sources_and_dev_artifacts() 
             "ui/bundle.js",
         ]
     );
-    assert!(ui_bundle.contains("\"development\":false"));
-    assert!(!ui_bundle.contains("\"development\":true"));
+    assert!(!ui_bundle.contains("jsxDEV"));
+    assert!(!ui_bundle.contains("from \"nsh\""));
+    assert!(ui_bundle.contains("__byokViewHost"));
 }
 
 #[test]

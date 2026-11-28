@@ -1,8 +1,8 @@
 # 内置 Magpie 的源码与 UI bundle 归属
 
-状态：**已实施**（2026-11-27）。
+状态：**已实施**（2026-11-28，声明式 UI `esbuild` 管线）。
 
-`crates/builtin-magpie/` 拥有 Magpie 源码、打包逻辑和嵌入宿主的 `.byokplugin`。`apps/desktop/` 只消费内置包，不再负责编译 Magpie。UI 使用固定版本的 `nsh build --release` 生成，`bundle.js` 不进 git。
+`crates/builtin-magpie/` 拥有 Magpie 源码、打包逻辑和嵌入宿主的 `.byokplugin`。`apps/desktop/` 只消费内置包，不再负责编译 Magpie。UI 改为基于 `@cursor-byok/plugin-ui`（`jsxImportSource: "@cursor-byok/plugin-ui"`）编写 React TSX，经 `tsc --noEmit` 与 `esbuild`（production ESM，`NODE_ENV="production"`）生成 `ui/dist/bundle.js`，打包成品与 `dist/` 不进 git。
 
 ## 1. 现状与实测依据
 
@@ -21,11 +21,11 @@ crates/builtin-magpie/             内置插件源码与发行包
 ├── src/lib.rs                    导出 BUNDLED_PLUGINS、BundledPlugin、BundledPluginVersion
 ├── src/compile.rs                构建期 TS 擦除（由 build.rs 与 tests/compile.rs 通过 #[path] 复用）
 ├── tests/compile.rs              迁入原有三个编译测试 + 包布局/哈希校验/release 核对测试
-├── plugin.json                   插件身份、版本（0.2.0）和入口
-├── hashes.json                   经发布包核实的逐文件哈希，只读入库
+├── plugin.json                   插件身份、版本（0.3.0）和入口
+├── hashes.json                   经发布包核实的逐文件哈希（保留 0.2.0 与 0.3.0），只读入库
 ├── assets/magpie.svg             插件图标
 ├── magpie/                       后台 main/catalog/provider/resources.ts、globals.d.ts 与独立 tsconfig.json
-└── ui/                           NSH 子应用 App.tsx、nsh.json（0.2.0）、tsconfig.json、可选 assets/
+└── ui/                           声明式 React TSX（jsxImportSource: @cursor-byok/plugin-ui）、tsconfig.json、dist/（被忽略）
 
 apps/desktop/                     宿主
 ├── build.rs                      保留 protos 与 sdk_modules；SDK 是宿主提供的 VM 模块
@@ -33,24 +33,24 @@ apps/desktop/                     宿主
 └── tests/lockfile.rs             保留 quickjs-jit-sys 锁版本断言
 
 .github/scripts/builtin-magpie.mjs
-├── build                         统一构建入口：校验 nsh 版本与 manifest 版本对齐 → UI nsh check → 后台独立 tsconfig 检查 → nsh build --release → 写 ui/.nsh/build-receipt.json
+├── build                         统一构建入口：SDK/UI/后台 tsc 类型检查 → esbuild release 打包 → 写 ui/dist/build-receipt.json
 ├── verify                        解包实际 .byokplugin 归档对照 committed hashes.json 校验
 └── record                        显式记录新版本逐文件哈希到 hashes.json（拒绝覆盖已有版本）
 ```
 
-迁移后删除 `apps/desktop/plugins/build-in/` 和 `apps/desktop/plugin_compile.rs`。根 workspace 加入新 crate；宿主把它作为普通路径依赖。Magpie 的 `oxc / serde_json / sha2 / zip / hex` 属于新 crate 的构建依赖；宿主构建依赖保留 `oxc / prost-build / protoc-bin-vendored`。迁移编译测试时保留实际执行测试所需的 dev 依赖。
+迁移后删除 `apps/desktop/plugins/build-in/`、`apps/desktop/plugin_compile.rs` 与 `ui/nsh.json`。根 workspace 加入 `packages/plugin-ui/`（npm workspaces）。Magpie 的 `oxc / serde_json / sha2 / zip / hex` 属于 `builtin-magpie` 构建依赖；宿主构建依赖保留 `oxc / prost-build / protoc-bin-vendored`。
 
 ## 3. 构建与打包
 
-**本地和 CI 使用同一个仓库级构建入口。** 该入口检查后台 TS，在 `ui/` 执行 `nsh check`、`nsh build --release`，成功后记录 UI 输入清单及其摘要、NSH 版本、release 模式和 bundle 摘要。记录与 bundle 同为忽略的构建产物。后台类型配置只映射 `cursor-byok-next:*` 到 `apps/desktop/src/plugins/sdk/`，不继承宿主生成的 `.nsh/tsconfig.json`，也不引入宿主 UI 全局类型。后台检查命令须先在干净检出验证，再接入 CI。
+**本地和 CI 使用同一个仓库级构建入口。** 该入口依次执行 `@cursor-byok/plugin-ui`、Magpie UI 与 Magpie 后台的 `tsc --noEmit` 类型检查，并以 `esbuild`（`NODE_ENV="production"`、`jsxImportSource: "@cursor-byok/plugin-ui"`、production ESM）输出 `crates/builtin-magpie/ui/dist/bundle.js` 与 `ui/dist/build-receipt.json`（记录 `schema: 1`、`bundler: "esbuild"`、`release: true`、`bundlePath: "dist/bundle.js"`、`bundleSha256` 与 `ui/` + `packages/plugin-ui/src/` 输入清单）。后台类型配置只映射 `cursor-byok-next:*` 到 `apps/desktop/src/plugins/sdk/`，不继承宿主生成的 `.nsh/tsconfig.json`。
 
-`builtin-magpie/build.rs` 校验这份记录，**缺失、输入过期、工具版本或产物不符均失败**，报错给出同一重建入口。Cargo 应跟踪 UI 输入目录、记录和 bundle，覆盖文件新增、删除和修改；不能只追踪现有的 `bundle.js`。普通 Cargo 构建只写 `OUT_DIR`，不回写源树。
+`builtin-magpie/build.rs` 校验这份记录，**缺失、输入过期（含 `packages/plugin-ui/src` 与 `ui/`）、bundler/release/路径或摘要不符，以及检测到开发模式 `jsxDEV` 均失败**，报错给出同一重建入口。普通 Cargo 构建只写 `OUT_DIR`，不回写源树。
 
 包内容只有以下映射：
 
 - `plugin.json`、`assets/**`、`ui/assets/**` 保持原路径。
 - `magpie/*.ts` 擦除为 `magpie/*.js`，不重复添加 `magpie/` 前缀。
-- `ui/.nsh/out/bundle.js` 映射到清单声明的 `ui/bundle.js`。不打包 `hashes.json`、TS/TSX 源码、`nsh.json`、source map 或 `.nshc`。
+- `ui/dist/bundle.js` 映射到清单声明的 `ui/bundle.js`。不打包 `hashes.json`、TS/TSX 源码、`tsconfig.json`、source map。
 
 按包内路径排序，以固定时间戳和 Deflated 压缩写 zip，并在 `OUT_DIR` 生成供 `include_bytes!` 使用的归档与版本表。宿主安装流程和包内路径不变。
 

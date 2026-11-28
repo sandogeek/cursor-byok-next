@@ -1,0 +1,8 @@
+{
+  "name": "cursor-byok-next",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "crates/builtin-magpie/ui"
+  ]
+}

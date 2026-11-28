@@ -1,4 +1,4 @@
-import { List, createMotion, resource, Scroll, signal, Text, View } from "nsh";
+import { createMotion, resource, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type {
   LocalizedText,
@@ -8,17 +8,24 @@ import type {
   PluginInfo,
   PluginPackagePreview,
   PluginSnapshot,
-  PluginViewBundle,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { Menu, MenuItem } from "../ui/Menu";
+import type { JsonValue } from "../ui/pluginViewProtocol";
+import { PluginViewTree } from "../ui/PluginViewTree";
 import { Switch } from "../ui/Switch";
 import { localized } from "../ui/localized";
 import { colorMotion, motion } from "../ui/motion";
 import { StatusBadge, Surface } from "../ui/Surface";
-import { PluginView } from "./PluginView";
+import {
+  buildManifestCatalogTree,
+  buildManifestFormTree,
+  formFieldStorageKey,
+  parseManifestEvent,
+} from "./pluginManifestView";
+import { PluginView, type PluginViewSessionClient } from "./PluginView";
 
 export interface PluginCatalog {
   snapshot(): Promise<PluginSnapshot>;
@@ -35,7 +42,17 @@ export interface PluginCatalog {
   previewPackage?(archivePath: string): Promise<PluginPackagePreview>;
   installPackage?(archivePath: string, restoreRetained: boolean, expectedSha256?: string): Promise<PluginSnapshot>;
   uninstallPlugin?(pluginId: string, removeData: boolean): Promise<PluginSnapshot>;
-  loadViewBundle?(pluginId: string, viewId: string): Promise<PluginViewBundle>;
+  openView?(pluginId: string, viewId: string, appearance: string, locale: string): Promise<string>;
+  pollView?(sessionId: string): Promise<string[]>;
+  dispatchViewEvent?(
+    sessionId: string,
+    rev: number,
+    nodeId: string,
+    event: string,
+    dataJson?: string | null,
+  ): Promise<void> | void;
+  setViewEnv?(sessionId: string, appearance: string, locale: string): Promise<void> | void;
+  closeView?(sessionId: string): Promise<void> | void;
 }
 
 const emptySnapshot: PluginSnapshot = {
@@ -87,16 +104,6 @@ function NoticeBanner(props: { notice?: NoticeState }) {
   );
 }
 
-function resourceStatus(status: string) {
-  return status === "ready"
-    ? t("plugins.gateway.ready")
-    : status === "cooling"
-      ? t("plugins.gateway.cooling")
-      : status === "invalid"
-        ? t("plugins.gateway.invalid")
-        : status;
-}
-
 function PluginCard(props: {
   plugin: () => PluginInfo;
   catalog: PluginCatalog;
@@ -114,6 +121,7 @@ function PluginCard(props: {
 }) {
   const plugin = props.plugin;
   const running = signal<string | null>(null);
+  const activeManifestAction = signal<string | null>(null);
   const providers = () => plugin().providers ?? [];
   const resources = () => plugin().resources ?? [];
   const configured = () => providers().some((item) => item.configured);
@@ -151,16 +159,24 @@ function PluginCard(props: {
     }
   };
 
-  const submitResource = (resourceType: string, methodId: string, fields: Array<{ id: string; required: boolean; label: LocalizedText }>) => {
+  const submitResource = (
+    resourceType: string,
+    methodId: string,
+    fields: Array<{ id: string; required: boolean; label: LocalizedText }>,
+  ) => {
+    if (props.busy()) return;
     const values = fields.map((field) => ({
       id: field.id,
-      value: (props.formValues()[`${plugin().id}:${resourceType}:${field.id}`] ?? "").trim(),
+      value: (props.formValues()[formFieldStorageKey(plugin().id, resourceType, field.id)] ?? "").trim(),
     }));
-    const missing = fields.find((field) => field.required && !values.find((value) => value.id === field.id)?.value);
+    const missing = fields.find(
+      (field) => field.required && !values.find((value) => value.id === field.id)?.value,
+    );
     if (missing) {
       props.onError(t("plugins.form.required", { field: localized(missing.label) }));
       return;
     }
+    activeManifestAction.set(`submit:${resourceType}:${methodId}`);
     props.onBusy(true);
     props.onError("");
     void (async () => {
@@ -170,9 +186,66 @@ function PluginCard(props: {
       } catch (cause) {
         props.onError(errorText(cause));
       } finally {
+        activeManifestAction.set(null);
         props.onBusy(false);
       }
     })();
+  };
+
+  const handleManifestEvent = (
+    _nodeId: string,
+    event: string,
+    data?: Record<string, JsonValue>,
+  ) => {
+    const parsed = parseManifestEvent(event, data);
+    if (!parsed) return;
+    switch (parsed.kind) {
+      case "change":
+        props.onFormChange(parsed.fieldKey, parsed.value);
+        break;
+      case "submit": {
+        const resourceDef = resources().find((item) => item.resourceType === parsed.resourceType);
+        const methodDef = resourceDef?.add.find((item) => item.id === parsed.methodId);
+        if (methodDef) submitResource(parsed.resourceType, parsed.methodId, methodDef.fields);
+        break;
+      }
+      case "refresh":
+        if (props.busy()) return;
+        activeManifestAction.set(`refresh:${parsed.providerId}`);
+        props.onBusy(true);
+        props.onError("");
+        void (async () => {
+          try {
+            props.onSnapshot(await props.catalog.refreshCatalog(plugin().id, parsed.providerId));
+          } catch (cause) {
+            props.onError(errorText(cause));
+          } finally {
+            activeManifestAction.set(null);
+            props.onBusy(false);
+          }
+        })();
+        break;
+      case "remove":
+        if (props.busy()) return;
+        props.onRemoveResource(parsed.resourceType, parsed.resourceId);
+        break;
+      case "retry":
+        if (props.busy()) return;
+        activeManifestAction.set("retry");
+        props.onBusy(true);
+        props.onError("");
+        void (async () => {
+          try {
+            props.onSnapshot(await props.catalog.snapshot());
+          } catch (cause) {
+            props.onError(errorText(cause));
+          } finally {
+            activeManifestAction.set(null);
+            props.onBusy(false);
+          }
+        })();
+        break;
+    }
   };
 
   return (
@@ -233,60 +306,11 @@ function PluginCard(props: {
         <If when={!plugin().runtimeReady && plugin().runtimeError}>
           <Text role="alert" class="text-sm text-warning">{plugin().runtimeError}</Text>
         </If>
-        <Each of={resources()} key={(item) => item.resourceType}>
-          {(resourceType) => (
-            <View class="gap-3">
-              <Each of={resourceType().add} key={(method) => method.id}>
-                {(method) => (
-                  <View class="gap-3">
-                    <Each of={method().fields} key={(field) => field.id}>
-                      {(field) => (
-                        <Field
-                          label={localized(field().label)}
-                          value={props.formValues()[`${plugin().id}:${resourceType().resourceType}:${field().id}`] ?? ""}
-                          placeholder={localized(field().placeholder)}
-                          masked={field().fieldType === "secret"}
-                          keyboardType={field().fieldType === "url" ? "url" : "default"}
-                          onChange={(value) => props.onFormChange(`${plugin().id}:${resourceType().resourceType}:${field().id}`, value)}
-                        />
-                      )}
-                    </Each>
-                    <View class="flex-row gap-2">
-                      <Button
-                        label={t("plugins.action.save")}
-                        variant="primary"
-                        loading={props.busy()}
-                        disabled={!plugin().runtimeReady || !!storageError()}
-                        onPress={() => submitResource(resourceType().resourceType, method().id, method().fields)}
-                      />
-                      <Each of={providers().filter((item) => item.resourceType === resourceType().resourceType && item.catalog === "live")} key={(item) => item.id}>
-                        {(provider) => (
-                          <Button
-                            label={t("plugins.action.refreshCatalog")}
-                            loading={props.busy()}
-                            disabled={props.busy() || !provider().configured || !!storageError()}
-                            onPress={() => {
-                              props.onBusy(true);
-                              void (async () => {
-                                try {
-                                  props.onSnapshot(await props.catalog.refreshCatalog(plugin().id, provider().id));
-                                } catch (cause) {
-                                  props.onError(errorText(cause));
-                                } finally {
-                                  props.onBusy(false);
-                                }
-                              })();
-                            }}
-                          />
-                        )}
-                      </Each>
-                    </View>
-                  </View>
-                )}
-              </Each>
-            </View>
-          )}
-        </Each>
+        <PluginViewTree
+          tree={() => buildManifestFormTree(plugin(), props.formValues(), props.busy(), activeManifestAction())}
+          loadingTimeoutMs={null}
+          onEvent={handleManifestEvent}
+        />
         <View class="flex-row flex-wrap items-center gap-2">
           <Each of={cardButtons()} key={(action) => action.id}>
             {(action) => (
@@ -332,69 +356,11 @@ function PluginCard(props: {
         </Each>
       </Surface>
 
-      <Each of={resources()} key={(item) => `list:${item.resourceType}`}>
-        {(resourceType) => (
-          <Surface class="gap-3 p-4">
-            <Text role="header" class="text-sm font-semibold text-foreground">
-              {localized(resourceType().displayName) || t("plugins.gateways.title")}
-            </Text>
-            <If when={resourceType().storageError}>
-              <Text role="alert" class="text-sm text-warning">{resourceType().storageError}</Text>
-              <Button label={t("plugins.resources.retry")} loading={props.busy()} disabled={props.busy()} onPress={() => { void props.catalog.snapshot().then(props.onSnapshot); }} />
-            </If>
-            <If when={!resourceType().storageError && resourceType().resources.length === 0}>
-              <Text class="text-sm text-muted-foreground">
-                {resourceType().resourceType === "gateway" ? t("plugins.gateways.empty") : t("plugins.resources.empty")}
-              </Text>
-            </If>
-            <Each of={resourceType().resources} key={(item) => item.id}>
-              {(item) => (
-                <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border px-3 py-2">
-                  <View class="min-w-0 gap-1">
-                    <Text class="text-sm text-foreground">{item().displayName}</Text>
-                    <Text class="text-xs text-muted-foreground">{item().message || resourceStatus(item().status)}</Text>
-                  </View>
-                  <Button
-                    label={t("common.remove")}
-                    size="sm"
-                    disabled={props.busy()}
-                    onPress={() => props.onRemoveResource(resourceType().resourceType, item().id)}
-                  />
-                </View>
-              )}
-            </Each>
-          </Surface>
-        )}
-      </Each>
-
-      <Each of={providers().filter((item) => item.models.length > 0 || item.catalog === "live")} key={(item) => `models:${item.id}`}>
-        {(provider) => (
-          <Surface class="min-h-48 gap-3 p-4">
-            <View class="flex-row items-center justify-between">
-              <Text role="header" class="text-sm font-semibold text-foreground">{t("plugins.models.title")}</Text>
-              <Text class="text-xs text-muted-foreground">
-                {t("plugins.models.count", {
-                  count: provider().models.length,
-                  note: provider().catalogError && provider().models.length > 0 ? t("plugins.models.stale") : t("plugins.models.local"),
-                })}
-              </Text>
-            </View>
-            <If when={provider().models.length === 0 && !storageError() && !provider().catalogError}>
-              <Text class="text-sm text-muted-foreground">{t("plugins.models.empty")}</Text>
-            </If>
-            <If when={provider().models.length > 0}>
-              <List each={provider().models} estimatedItemSize={56} class="min-h-40">
-                {(model) => (
-                  <View class="gap-1 border-b border-border py-2">
-                    <Text class="text-sm text-foreground">{model().displayName}</Text>
-                    <Text class="select-text font-mono text-xs text-muted-foreground">{model().id}</Text>
-                  </View>
-                )}
-              </List>
-            </If>
-          </Surface>
-        )}
-      </Each>
+      <PluginViewTree
+        tree={() => buildManifestCatalogTree(plugin(), props.busy(), activeManifestAction())}
+        loadingTimeoutMs={null}
+        onEvent={handleManifestEvent}
+      />
     </View>
   );
 }
@@ -461,6 +427,24 @@ export function Plugins(props: { catalog: PluginCatalog }) {
     }
   };
 
+  const viewClient: PluginViewSessionClient | undefined =
+    props.catalog.openView &&
+    props.catalog.pollView &&
+    props.catalog.dispatchViewEvent &&
+    props.catalog.setViewEnv &&
+    props.catalog.closeView
+      ? {
+          openView: (pluginId, viewId, appearance, loc) =>
+            props.catalog.openView!(pluginId, viewId, appearance, loc),
+          pollView: (sid) => props.catalog.pollView!(sid),
+          dispatchViewEvent: (sid, rev, nodeId, event, dataJson) =>
+            props.catalog.dispatchViewEvent!(sid, rev, nodeId, event, dataJson),
+          setViewEnv: (sid, appearance, loc) =>
+            props.catalog.setViewEnv!(sid, appearance, loc),
+          closeView: (sid) => props.catalog.closeView!(sid),
+        }
+      : undefined;
+
   return (
     <View class="min-h-0 flex-1 gap-4">
       <If when={activeView()}>
@@ -468,11 +452,7 @@ export function Plugins(props: { catalog: PluginCatalog }) {
           pluginId={activeView()?.pluginId ?? ""}
           viewId={activeView()?.viewId ?? ""}
           title={activeView()?.title ?? ""}
-          loadViewBundle={
-            props.catalog.loadViewBundle
-              ? (pluginId, viewId) => props.catalog.loadViewBundle!(pluginId, viewId)
-              : undefined
-          }
+          client={viewClient}
           onBack={() => activeView.set(null)}
         />
       </If>

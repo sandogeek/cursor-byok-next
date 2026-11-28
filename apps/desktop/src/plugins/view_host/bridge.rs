@@ -1,5 +1,5 @@
-//! Bridges live plugin NSH Views (`HostChannel` / `nsh/host`) to their
-//! owning plugin manifest, worker runtime, and monotonic notification stream.
+//! Bridges live `QuickJS` UI VM sessions to their owning plugin manifest,
+//! validated declarative UI frame stream, worker runtime, and monotonic event seq.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -8,20 +8,24 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
+        mpsc as std_mpsc,
     },
     time::Instant,
 };
 
-use nsh_engine::HostChannel;
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value as JsonValue, json};
 use tokio::{
     runtime::{Handle, Runtime},
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc as tokio_mpsc},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::{
+    protocol::{FrameOutcome, ValidatedViewState},
+    vm::{UiVmHandle, VmCallbacks, VmInbound, spawn_ui_vm},
+};
 use crate::plugins::{Error, Result, manifest::PluginManifest};
 
 pub(crate) const MAX_BRIDGE_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -37,19 +41,34 @@ pub(crate) type ViewCommandFn = Arc<
         + Sync,
 >;
 pub(crate) type UrlOpenerFn = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
+pub(crate) type FrameReceiver = Arc<AsyncMutex<tokio_mpsc::UnboundedReceiver<String>>>;
 
 struct ActiveViewSession {
-    instance_id: String,
-    channel: HostChannel,
+    session_id: String,
+    view_id: String,
     subscriptions: Arc<Mutex<HashSet<String>>>,
     cancel: CancellationToken,
+    to_host: Arc<Mutex<Option<tokio_mpsc::UnboundedSender<String>>>>,
+    host_rx: FrameReceiver,
+    validated: Arc<Mutex<ValidatedViewState>>,
+    vm: Option<UiVmHandle>,
+}
+
+impl ActiveViewSession {
+    fn close(&mut self) {
+        self.cancel.cancel();
+        let _ = self.to_host.lock().take();
+        if let Some(vm) = self.vm.take() {
+            vm.close(&self.view_id);
+        }
+    }
 }
 
 struct PluginBridgeState {
     seq: Arc<AtomicU64>,
     semaphore: Arc<Semaphore>,
     active: Option<ActiveViewSession>,
-    url_limiter: UrlLimiter,
+    url_limiter: Arc<Mutex<UrlLimiter>>,
 }
 
 struct UrlLimiter {
@@ -85,31 +104,42 @@ impl PluginBridgeState {
             seq: Arc::new(AtomicU64::new(0)),
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_VIEW_CALLS)),
             active: None,
-            url_limiter: UrlLimiter::new(),
+            url_limiter: Arc::new(Mutex::new(UrlLimiter::new())),
         }
     }
 }
 
-/// Drops the active session slot when the platform View drops, unless a newer
-/// View session for the same plugin has already replaced it.
+#[cfg(test)]
+type CloseSessionFn = Box<dyn FnOnce(&str) + Send>;
+
+#[cfg(test)]
 pub(crate) struct ViewSessionGuard {
-    registry: Arc<PluginViewRegistry>,
-    plugin_id: String,
-    instance_id: String,
+    session_id: String,
+    close: Option<CloseSessionFn>,
 }
 
-impl Drop for ViewSessionGuard {
-    fn drop(&mut self) {
-        self.registry
-            .close_instance(&self.plugin_id, &self.instance_id);
+#[cfg(test)]
+impl ViewSessionGuard {
+    pub(crate) fn session_id(&self) -> &str {
+        &self.session_id
     }
 }
 
-/// Owns the per-plugin `HostChannel` registry, monotonic notification sequence,
-/// single active View slot, concurrency semaphore, and URL opener policy.
+#[cfg(test)]
+impl Drop for ViewSessionGuard {
+    fn drop(&mut self) {
+        if let Some(close) = self.close.take() {
+            close(&self.session_id);
+        }
+    }
+}
+
+/// Owns active `QuickJS` UI VM sessions, monotonic notification sequence,
+/// single active View slot per plugin, concurrency semaphore, and URL policy.
 pub(crate) struct PluginViewRegistry {
     handle: OnceLock<Handle>,
     states: Mutex<HashMap<String, PluginBridgeState>>,
+    session_index: Mutex<HashMap<String, String>>,
     manifests: RwLock<HashMap<String, Arc<PluginManifest>>>,
     runner: ViewCommandFn,
     url_opener: RwLock<UrlOpenerFn>,
@@ -140,6 +170,7 @@ impl PluginViewRegistry {
         Self {
             handle,
             states: Mutex::new(HashMap::new()),
+            session_index: Mutex::new(HashMap::new()),
             manifests: RwLock::new(HashMap::new()),
             runner,
             url_opener: RwLock::new(system_open),
@@ -154,83 +185,220 @@ impl PluginViewRegistry {
         self.manifests.write().remove(plugin_id);
     }
 
-    pub(crate) fn configure_registered_channel(
+    pub(crate) fn open_session(
         self: &Arc<Self>,
         plugin_id: &str,
         view_id: &str,
-        channel: &HostChannel,
-    ) -> Option<ViewSessionGuard> {
-        let manifest = self.manifests.read().get(plugin_id).cloned()?;
+        code: String,
+        appearance: &str,
+        locale: &str,
+    ) -> Result<String> {
+        let manifest = self
+            .manifests
+            .read()
+            .get(plugin_id)
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("plugin manifest {plugin_id}")))?;
         if !manifest.ui_views().iter().any(|view| view.id == view_id) {
-            return None;
+            return Err(Error::NotFound(format!(
+                "plugin view {plugin_id}/{view_id}"
+            )));
         }
-        Some(self.configure_channel(manifest, view_id, channel))
+        self.start_session(manifest, view_id, code, appearance, locale)
     }
 
-    fn runtime_handle(&self) -> Handle {
-        self.handle
-            .get_or_init(|| {
-                Handle::try_current().unwrap_or_else(|_| fallback_bridge_runtime().handle().clone())
-            })
-            .clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_url_opener(&self, opener: UrlOpenerFn) {
-        *self.url_opener.write() = opener;
-    }
-
-    /// Binds one platform `HostChannel` as the plugin's sole active View,
-    /// replacing and cancelling any previously open View for the same plugin.
-    pub(crate) fn configure_channel(
+    pub(crate) fn start_session(
         self: &Arc<Self>,
         manifest: Arc<PluginManifest>,
         view_id: &str,
-        channel: &HostChannel,
-    ) -> ViewSessionGuard {
+        code: String,
+        appearance: &str,
+        locale: &str,
+    ) -> Result<String> {
         let plugin_id = manifest.id.clone();
-        let instance_id = Uuid::new_v4().to_string();
+        let session_id = Uuid::new_v4().to_string();
         let cancel = CancellationToken::new();
         let subscriptions = Arc::new(Mutex::new(HashSet::new()));
+        let (tx, rx) = tokio_mpsc::unbounded_channel();
+        let to_host = Arc::new(Mutex::new(Some(tx)));
+        let host_rx = Arc::new(AsyncMutex::new(rx));
+        let validated = Arc::new(Mutex::new(ValidatedViewState::new(view_id.to_owned())));
 
-        let (seq, semaphore) = {
+        let mut previous_to_drop: Option<ActiveViewSession> = None;
+        let (seq, semaphore, url_limiter) = {
             let mut states = self.states.lock();
             let state = states
                 .entry(plugin_id.clone())
                 .or_insert_with(PluginBridgeState::new);
-            if let Some(previous) = state.active.replace(ActiveViewSession {
-                instance_id: instance_id.clone(),
-                channel: channel.clone(),
-                subscriptions: Arc::clone(&subscriptions),
-                cancel: cancel.clone(),
-            }) {
-                previous.cancel.cancel();
+            if let Some(mut previous) = state.active.take() {
+                self.session_index.lock().remove(&previous.session_id);
+                previous.close();
+                previous_to_drop = Some(previous);
             }
-            (Arc::clone(&state.seq), Arc::clone(&state.semaphore))
+            (
+                Arc::clone(&state.seq),
+                Arc::clone(&state.semaphore),
+                Arc::clone(&state.url_limiter),
+            )
         };
+        drop(previous_to_drop);
 
-        let mut params = channel.params();
-        params.insert("pluginId".into(), JsonValue::String(plugin_id.clone()));
-        params.insert("viewId".into(), JsonValue::String(view_id.to_owned()));
-        params.insert("instanceId".into(), JsonValue::String(instance_id.clone()));
-        channel.set_params(params);
-
-        let context = ChannelContext {
-            registry: Arc::clone(self),
+        let context = BridgeContext {
+            runtime: self.runtime_handle(),
+            runner: self.runner(),
+            url_opener: self.url_opener(),
+            url_limiter,
+            vm_tx: Arc::new(OnceLock::new()),
             manifest,
             view_id: view_id.to_owned(),
             seq,
             semaphore,
+            subscriptions: Arc::clone(&subscriptions),
+            cancel: cancel.clone(),
+            to_host: Arc::clone(&to_host),
+            validated: Arc::clone(&validated),
+        };
+
+        let params_json = json!({
+            "pluginId": plugin_id,
+            "viewId": view_id,
+            "instanceId": session_id,
+            "appearance": appearance,
+            "locale": locale,
+        })
+        .to_string();
+
+        let vm_handle = spawn_ui_vm(code, params_json, make_callbacks(&context))?;
+        let _ = context.vm_tx.set(vm_handle.clone_sender());
+
+        self.session_index
+            .lock()
+            .insert(session_id.clone(), plugin_id.clone());
+        self.states
+            .lock()
+            .entry(plugin_id)
+            .or_insert_with(PluginBridgeState::new)
+            .active = Some(ActiveViewSession {
+            session_id: session_id.clone(),
+            view_id: view_id.to_owned(),
             subscriptions,
             cancel,
-        };
-        install_channel_handlers(channel, &context);
+            to_host,
+            host_rx,
+            validated,
+            vm: Some(vm_handle),
+        });
 
-        ViewSessionGuard {
-            registry: Arc::clone(self),
-            plugin_id,
-            instance_id,
+        Ok(session_id)
+    }
+
+    pub(crate) async fn poll_session(&self, session_id: &str) -> Vec<String> {
+        let receiver = {
+            let plugin_id = self.session_index.lock().get(session_id).cloned();
+            let Some(plugin_id) = plugin_id else {
+                return Vec::new();
+            };
+            let states = self.states.lock();
+            states
+                .get(&plugin_id)
+                .and_then(|state| state.active.as_ref())
+                .filter(|active| active.session_id == session_id)
+                .map(|active| Arc::clone(&active.host_rx))
+        };
+        let Some(receiver) = receiver else {
+            return Vec::new();
+        };
+
+        let mut rx = receiver.lock().await;
+        let Some(first) = rx.recv().await else {
+            return Vec::new();
+        };
+        let mut batch = vec![first];
+        while let Ok(next) = rx.try_recv() {
+            batch.push(next);
+            if batch.len() >= 64 {
+                break;
+            }
         }
+        batch
+    }
+
+    pub(crate) fn dispatch_view_event(
+        &self,
+        session_id: &str,
+        rev: u64,
+        node_id: &str,
+        event: &str,
+        data: &JsonValue,
+    ) {
+        let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
+            return;
+        };
+        let states = self.states.lock();
+        let Some(active) = states.get(&plugin_id).and_then(|s| s.active.as_ref()) else {
+            return;
+        };
+        if active.session_id != session_id || active.cancel.is_cancelled() {
+            return;
+        }
+        if rev != active.validated.lock().current_rev() {
+            return;
+        }
+        let frame = json!({
+            "type": "ui.event",
+            "viewId": active.view_id,
+            "rev": rev,
+            "nodeId": node_id,
+            "event": event,
+            "data": data,
+        })
+        .to_string();
+        if let Some(vm) = &active.vm {
+            vm.send(VmInbound::Frame(frame));
+        }
+    }
+
+    pub(crate) fn set_view_env(&self, session_id: &str, appearance: &str, locale: &str) {
+        let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
+            return;
+        };
+        let states = self.states.lock();
+        let Some(active) = states.get(&plugin_id).and_then(|s| s.active.as_ref()) else {
+            return;
+        };
+        if active.session_id != session_id || active.cancel.is_cancelled() {
+            return;
+        }
+        let frame = json!({
+            "type": "plugin.env",
+            "appearance": appearance,
+            "locale": locale,
+        })
+        .to_string();
+        if let Some(vm) = &active.vm {
+            vm.send(VmInbound::Frame(frame));
+        }
+    }
+
+    pub(crate) fn close_session(&self, session_id: &str) {
+        let Some(plugin_id) = self.session_index.lock().remove(session_id) else {
+            return;
+        };
+        let mut to_close: Option<ActiveViewSession> = None;
+        {
+            let mut states = self.states.lock();
+            if let Some(state) = states.get_mut(&plugin_id)
+                && state
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.session_id == session_id)
+                && let Some(mut active) = state.active.take()
+            {
+                active.close();
+                to_close = Some(active);
+            }
+        }
+        drop(to_close);
     }
 
     /// Sends one event from the plugin backend worker to the plugin's single
@@ -258,22 +426,32 @@ impl PluginViewRegistry {
         }
         let next_seq = state.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let frame = json!({
+            "type": "plugin.event",
             "event": event,
             "seq": next_seq,
             "payload": payload,
-        });
-        let _ = active.channel.send("plugin.event", frame);
+        })
+        .to_string();
+        if let Some(vm) = &active.vm {
+            vm.send(VmInbound::Frame(frame));
+        }
         Ok(())
     }
 
     /// Cancels and closes any active View for `plugin_id` (e.g. during uninstall or update).
     pub(crate) fn close_plugin(&self, plugin_id: &str) {
-        let mut states = self.states.lock();
-        if let Some(state) = states.get_mut(plugin_id)
-            && let Some(active) = state.active.take()
+        let mut to_close: Option<ActiveViewSession> = None;
         {
-            active.cancel.cancel();
+            let mut states = self.states.lock();
+            if let Some(state) = states.get_mut(plugin_id)
+                && let Some(mut active) = state.active.take()
+            {
+                self.session_index.lock().remove(&active.session_id);
+                active.close();
+                to_close = Some(active);
+            }
         }
+        drop(to_close);
     }
 
     #[cfg(test)]
@@ -284,19 +462,45 @@ impl PluginViewRegistry {
             .map_or(0, |state| state.seq.load(Ordering::SeqCst))
     }
 
-    fn close_instance(&self, plugin_id: &str, instance_id: &str) {
-        let mut states = self.states.lock();
-        let Some(state) = states.get_mut(plugin_id) else {
-            return;
+    #[cfg(test)]
+    pub(crate) fn current_rev(&self, session_id: &str) -> u64 {
+        let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
+            return 0;
         };
-        if state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.instance_id == instance_id)
-            && let Some(active) = state.active.take()
-        {
-            active.cancel.cancel();
-        }
+        let states = self.states.lock();
+        states
+            .get(&plugin_id)
+            .and_then(|s| s.active.as_ref())
+            .filter(|a| a.session_id == session_id)
+            .map_or(0, |a| a.validated.lock().current_rev())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_session_guard(
+        self: &Arc<Self>,
+        manifest: Arc<PluginManifest>,
+        view_id: &str,
+        code: String,
+    ) -> Result<ViewSessionGuard> {
+        let session_id = self.start_session(manifest, view_id, code, "light", "en-US")?;
+        let registry = Arc::clone(self);
+        Ok(ViewSessionGuard {
+            session_id,
+            close: Some(Box::new(move |id| registry.close_session(id))),
+        })
+    }
+
+    fn runtime_handle(&self) -> Handle {
+        self.handle
+            .get_or_init(|| {
+                Handle::try_current().unwrap_or_else(|_| fallback_bridge_runtime().handle().clone())
+            })
+            .clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_url_opener(&self, opener: UrlOpenerFn) {
+        *self.url_opener.write() = opener;
     }
 
     fn runner(&self) -> ViewCommandFn {
@@ -306,72 +510,212 @@ impl PluginViewRegistry {
     fn url_opener(&self) -> UrlOpenerFn {
         Arc::clone(&self.url_opener.read())
     }
-
-    fn allow_open_url(&self, plugin_id: &str) -> bool {
-        let mut states = self.states.lock();
-        states
-            .entry(plugin_id.to_owned())
-            .or_insert_with(PluginBridgeState::new)
-            .url_limiter
-            .allow()
-    }
 }
 
 #[derive(Clone)]
-struct ChannelContext {
-    registry: Arc<PluginViewRegistry>,
+struct BridgeContext {
+    runtime: Handle,
+    runner: ViewCommandFn,
+    url_opener: UrlOpenerFn,
+    url_limiter: Arc<Mutex<UrlLimiter>>,
+    vm_tx: Arc<OnceLock<std_mpsc::Sender<VmInbound>>>,
     manifest: Arc<PluginManifest>,
     view_id: String,
     seq: Arc<AtomicU64>,
     semaphore: Arc<Semaphore>,
     subscriptions: Arc<Mutex<HashSet<String>>>,
     cancel: CancellationToken,
+    to_host: Arc<Mutex<Option<tokio_mpsc::UnboundedSender<String>>>>,
+    validated: Arc<Mutex<ValidatedViewState>>,
 }
 
-fn install_channel_handlers(channel: &HostChannel, ctx: &ChannelContext) {
-    let call_ctx = ctx.clone();
-    channel.handle("plugin.call", move |call| {
-        handle_plugin_call(&call_ctx, call);
+impl BridgeContext {
+    fn push_host(&self, frame: String) {
+        if self.cancel.is_cancelled() {
+            return;
+        }
+        if let Some(tx) = self.to_host.lock().as_ref() {
+            let _ = tx.send(frame);
+        }
+    }
+}
+
+fn make_callbacks(ctx: &BridgeContext) -> VmCallbacks {
+    let ready_ctx = ctx.clone();
+    let on_ready = Arc::new(move || {
+        ready_ctx.push_host(json!({ "type": "ready" }).to_string());
     });
 
-    let sub_ctx = ctx.clone();
-    channel.handle("plugin.sub", move |call| {
-        handle_plugin_sub(&sub_ctx, call);
+    let err_ctx = ctx.clone();
+    let on_error = Arc::new(move |message: String, fatal: bool| {
+        err_ctx.push_host(
+            json!({
+                "type": "error",
+                "message": sanitize_bridge_message(&message),
+                "fatal": fatal,
+            })
+            .to_string(),
+        );
     });
 
-    let url_ctx = ctx.clone();
-    channel.handle("plugin.openUrl", move |call| {
-        handle_open_url(&url_ctx, call);
+    let ui_ctx = ctx.clone();
+    let send_ui = Arc::new(move |raw_json: String| {
+        let outcome = ui_ctx.validated.lock().validate_and_apply(&raw_json);
+        match outcome {
+            FrameOutcome::Forward(frame) => {
+                ui_ctx.push_host(frame);
+            }
+            FrameOutcome::Resync {
+                expected_rev,
+                message,
+                fatal,
+            } => {
+                tracing::warn!(
+                    target: "plugin_bridge",
+                    plugin_id = %ui_ctx.manifest.id,
+                    view_id = %ui_ctx.view_id,
+                    expected_rev,
+                    reason = %message,
+                    "plugin view frame rejected; requesting resync"
+                );
+                let resync_frame = json!({
+                    "type": "ui.resync",
+                    "viewId": ui_ctx.view_id,
+                    "expectedRev": expected_rev,
+                })
+                .to_string();
+                if !ui_ctx.cancel.is_cancelled()
+                    && let Some(vm_tx) = ui_ctx.vm_tx.get()
+                {
+                    let _ = vm_tx.send(VmInbound::Frame(resync_frame));
+                }
+                if fatal {
+                    ui_ctx.push_host(
+                        json!({
+                            "type": "error",
+                            "message": message,
+                            "fatal": true,
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+        }
     });
 
-    channel.handle_open_url(|request| {
-        request.handled();
+    let host_ctx = ctx.clone();
+    let call_host = Arc::new(
+        move |id: u64,
+              method: String,
+              payload_json: String,
+              reply_to: std_mpsc::Sender<VmInbound>| {
+            handle_vm_call(&host_ctx, id, &method, &payload_json, &reply_to);
+        },
+    );
+
+    VmCallbacks {
+        on_ready,
+        on_error,
+        send_ui,
+        call_host,
+    }
+}
+
+fn reply_ok(reply_to: &std_mpsc::Sender<VmInbound>, id: u64, value: &JsonValue) {
+    let payload = match serde_json::to_string(value) {
+        Ok(json) => Ok(json),
+        Err(error) => Err(format!("protocol: invalid plugin result: {error}")),
+    };
+    let _ = reply_to.send(VmInbound::CallReply {
+        id,
+        result: payload,
     });
 }
 
-fn handle_plugin_call(ctx: &ChannelContext, mut call: nsh_engine::HostCall) {
+fn reply_err(reply_to: &std_mpsc::Sender<VmInbound>, id: u64, message: impl Into<String>) {
+    let _ = reply_to.send(VmInbound::CallReply {
+        id,
+        result: Err(message.into()),
+    });
+}
+
+fn handle_vm_call(
+    ctx: &BridgeContext,
+    id: u64,
+    method: &str,
+    payload_json: &str,
+    reply_to: &std_mpsc::Sender<VmInbound>,
+) {
     if ctx.cancel.is_cancelled() {
-        call.reject("closed: plugin view is no longer active");
+        reply_err(reply_to, id, "closed: plugin view is no longer active");
         return;
     }
-    if payload_exceeds_limit(call.data()) {
-        call.reject("payload_too_large: request exceeds 1 MiB limit");
+    if payload_json.len() > MAX_BRIDGE_PAYLOAD_BYTES {
+        reply_err(
+            reply_to,
+            id,
+            "payload_too_large: request exceeds 1 MiB limit",
+        );
         return;
     }
-    let payload = call.take_data();
+    let payload: JsonValue = match serde_json::from_str(payload_json) {
+        Ok(value) => value,
+        Err(error) => {
+            reply_err(
+                reply_to,
+                id,
+                format!("invalid_params: invalid bridge JSON: {error}"),
+            );
+            return;
+        }
+    };
+    if payload_exceeds_limit(&payload) {
+        reply_err(
+            reply_to,
+            id,
+            "payload_too_large: request exceeds 1 MiB limit",
+        );
+        return;
+    }
+
+    match method {
+        "plugin.call" => handle_plugin_call(ctx, id, &payload, reply_to),
+        "plugin.sub" => handle_plugin_sub(ctx, id, &payload, reply_to),
+        "plugin.openUrl" => handle_open_url(ctx, id, &payload, reply_to),
+        _ => reply_err(
+            reply_to,
+            id,
+            format!("denied: bridge method '{method}' is not permitted"),
+        ),
+    }
+}
+
+fn handle_plugin_call(
+    ctx: &BridgeContext,
+    id: u64,
+    payload: &JsonValue,
+    reply_to: &std_mpsc::Sender<VmInbound>,
+) {
     let Some(obj) = payload.as_object() else {
-        call.reject("invalid_params: plugin.call payload must be a JSON object");
+        reply_err(
+            reply_to,
+            id,
+            "invalid_params: plugin.call payload must be a JSON object",
+        );
         return;
     };
     for key in obj.keys() {
         if key != "method" && key != "params" {
-            let reason = format!("invalid_params: unexpected plugin.call field '{key}'");
-            call.reject(reason);
+            reply_err(
+                reply_to,
+                id,
+                format!("invalid_params: unexpected plugin.call field '{key}'"),
+            );
             return;
         }
     }
     let Some(method) = obj.get("method").and_then(JsonValue::as_str) else {
-        call.reject("invalid_params: missing string 'method'");
+        reply_err(reply_to, id, "invalid_params: missing string 'method'");
         return;
     };
     let params = obj.get("params").cloned().unwrap_or(JsonValue::Null);
@@ -379,41 +723,35 @@ fn handle_plugin_call(ctx: &ChannelContext, mut call: nsh_engine::HostCall) {
     let validated = match ctx.manifest.validate_method_call(method, &params) {
         Ok(validated) => validated,
         Err(error) => {
-            call.reject(format_bridge_error(&error));
+            reply_err(reply_to, id, format_bridge_error(&error));
             return;
         }
     };
 
     let Ok(permit) = Arc::clone(&ctx.semaphore).try_acquire_owned() else {
-        call.reject("busy: concurrent plugin call limit reached");
+        reply_err(reply_to, id, "busy: concurrent plugin call limit reached");
         return;
     };
 
-    let runner = ctx.registry.runner();
-    let seq0 = ctx.seq.load(Ordering::SeqCst);
-    let plugin_id = ctx.manifest.id.clone();
-    let view_id = ctx.view_id.clone();
-    let method_name = method.to_owned();
-    let session_cancel = ctx.cancel.clone();
-
-    ctx.registry
-        .runtime_handle()
-        .spawn(execute_call_task(CallTask {
-            call,
-            permit,
-            runner,
-            plugin_id,
-            view_id,
-            method_name,
-            params,
-            seq0,
-            timeout: validated.timeout,
-            session_cancel,
-        }));
+    let task = CallTask {
+        id,
+        reply_to: reply_to.clone(),
+        permit,
+        runner: Arc::clone(&ctx.runner),
+        plugin_id: ctx.manifest.id.clone(),
+        view_id: ctx.view_id.clone(),
+        method_name: method.to_owned(),
+        params,
+        seq0: ctx.seq.load(Ordering::SeqCst),
+        timeout: validated.timeout,
+        session_cancel: ctx.cancel.clone(),
+    };
+    ctx.runtime.spawn(execute_call_task(task));
 }
 
 struct CallTask {
-    call: nsh_engine::HostCall,
+    id: u64,
+    reply_to: std_mpsc::Sender<VmInbound>,
     permit: OwnedSemaphorePermit,
     runner: ViewCommandFn,
     plugin_id: String,
@@ -427,7 +765,8 @@ struct CallTask {
 
 async fn execute_call_task(task: CallTask) {
     let CallTask {
-        call,
+        id,
+        reply_to,
         permit,
         runner,
         plugin_id,
@@ -454,28 +793,28 @@ async fn execute_call_task(task: CallTask) {
             call_cancel.cancel();
             drop(permit);
             status = "closed";
-            call.reject("closed: plugin view was closed or replaced");
+            reply_err(&reply_to, id, "closed: plugin view was closed or replaced");
         }
         outcome = tokio::time::timeout(timeout, future) => {
             drop(permit);
             if session_cancel.is_cancelled() {
                 status = "closed";
-                call.reject("closed: plugin view was closed or replaced");
+                reply_err(&reply_to, id, "closed: plugin view was closed or replaced");
             } else {
                 match outcome {
                     Ok(Ok(result)) => {
                         match serde_json::to_vec(&result) {
                             Ok(bytes) if bytes.len() <= MAX_BRIDGE_PAYLOAD_BYTES => {
                                 status = "ok";
-                                call.resolve(json!({ "ok": true, "result": result, "seq": seq0 }));
+                                reply_ok(&reply_to, id, &json!({ "ok": true, "result": result, "seq": seq0 }));
                             }
                             Ok(_) => {
                                 status = "payload_too_large";
-                                call.reject("payload_too_large: plugin response exceeds 1 MiB limit");
+                                reply_err(&reply_to, id, "payload_too_large: plugin response exceeds 1 MiB limit");
                             }
                             Err(error) => {
                                 status = "error";
-                                call.reject(format!("protocol: invalid plugin result: {error}"));
+                                reply_err(&reply_to, id, format!("protocol: invalid plugin result: {error}"));
                             }
                         }
                     }
@@ -486,12 +825,12 @@ async fn execute_call_task(task: CallTask) {
                             Error::Cancelled => "closed",
                             _ => "error",
                         };
-                        call.reject(format_bridge_error(&error));
+                        reply_err(&reply_to, id, format_bridge_error(&error));
                     }
                     Err(_) => {
                         call_cancel.cancel();
                         status = "timeout";
-                        call.reject("timeout: plugin method call timed out");
+                        reply_err(&reply_to, id, "timeout: plugin method call timed out");
                     }
                 }
             }
@@ -509,72 +848,78 @@ async fn execute_call_task(task: CallTask) {
     );
 }
 
-fn handle_plugin_sub(ctx: &ChannelContext, call: nsh_engine::HostCall) {
-    if ctx.cancel.is_cancelled() {
-        call.reject("closed: plugin view is no longer active");
-        return;
-    }
-    if payload_exceeds_limit(call.data()) {
-        call.reject("payload_too_large: subscription exceeds 1 MiB limit");
-        return;
-    }
-    let Some(events_raw) = call.data().get("events").and_then(JsonValue::as_array) else {
-        call.reject("invalid_params: missing 'events' array");
+fn handle_plugin_sub(
+    ctx: &BridgeContext,
+    id: u64,
+    payload: &JsonValue,
+    reply_to: &std_mpsc::Sender<VmInbound>,
+) {
+    let Some(events_raw) = payload.get("events").and_then(JsonValue::as_array) else {
+        reply_err(reply_to, id, "invalid_params: missing 'events' array");
         return;
     };
     if events_raw.len() > MAX_SUBSCRIPTIONS {
-        call.reject("invalid_params: subscription limit is 64 events");
+        reply_err(
+            reply_to,
+            id,
+            "invalid_params: subscription limit is 64 events",
+        );
         return;
     }
     let mut events = HashSet::with_capacity(events_raw.len());
     let mut list = Vec::with_capacity(events_raw.len());
     for item in events_raw {
         let Some(name) = item.as_str().filter(|value| !value.is_empty()) else {
-            call.reject("invalid_params: subscription event names must be non-empty strings");
+            reply_err(
+                reply_to,
+                id,
+                "invalid_params: subscription event names must be non-empty strings",
+            );
             return;
         };
         if events.insert(name.to_owned()) {
             list.push(name.to_owned());
         }
     }
-    if events.len() > MAX_SUBSCRIPTIONS {
-        call.reject("invalid_params: subscription limit is 64 events");
-        return;
-    }
     *ctx.subscriptions.lock() = events;
-    call.resolve(json!({ "ok": true, "events": list }));
+    reply_ok(reply_to, id, &json!({ "ok": true, "events": list }));
 }
 
-fn handle_open_url(ctx: &ChannelContext, call: nsh_engine::HostCall) {
-    if ctx.cancel.is_cancelled() {
-        call.reject("closed: plugin view is no longer active");
-        return;
-    }
-    if payload_exceeds_limit(call.data()) {
-        call.reject("payload_too_large: request exceeds 1 MiB limit");
-        return;
-    }
-    let Some(raw_url) = call.data().get("url").and_then(JsonValue::as_str) else {
-        call.reject("invalid_params: missing string 'url'");
+fn handle_open_url(
+    ctx: &BridgeContext,
+    id: u64,
+    payload: &JsonValue,
+    reply_to: &std_mpsc::Sender<VmInbound>,
+) {
+    let Some(raw_url) = payload.get("url").and_then(JsonValue::as_str) else {
+        reply_err(reply_to, id, "invalid_params: missing string 'url'");
         return;
     };
     let parsed = match url::Url::parse(raw_url) {
         Ok(url) => url,
         Err(error) => {
-            call.reject(format!("invalid_params: invalid url: {error}"));
+            reply_err(
+                reply_to,
+                id,
+                format!("invalid_params: invalid url: {error}"),
+            );
             return;
         }
     };
     if parsed.scheme() != "https" && parsed.scheme() != "http" {
-        call.reject("denied: only http and https URLs may be opened");
+        reply_err(
+            reply_to,
+            id,
+            "denied: only http and https URLs may be opened",
+        );
         return;
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        call.reject("denied: URL must not contain credentials");
+        reply_err(reply_to, id, "denied: URL must not contain credentials");
         return;
     }
     let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
-        call.reject("denied: URL has no host");
+        reply_err(reply_to, id, "denied: URL has no host");
         return;
     };
     let allowed: HashSet<String> = ctx
@@ -584,25 +929,32 @@ fn handle_open_url(ctx: &ChannelContext, call: nsh_engine::HostCall) {
         .map(|entry| entry.to_ascii_lowercase())
         .collect();
     if !allowed.contains(&host) {
-        call.reject(format!(
-            "denied: host '{host}' is not allowed in permissions.network"
-        ));
+        reply_err(
+            reply_to,
+            id,
+            format!("denied: host '{host}' is not allowed in permissions.network"),
+        );
         return;
     }
 
-    if !ctx.registry.allow_open_url(&ctx.manifest.id) {
-        call.reject("busy: openUrl rate limited");
+    if !ctx.url_limiter.lock().allow() {
+        reply_err(reply_to, id, "busy: openUrl rate limited");
         return;
     }
 
-    let opener = ctx.registry.url_opener();
+    let opener = Arc::clone(&ctx.url_opener);
     let owned_url = parsed.as_str().to_owned();
-    ctx.registry.runtime_handle().spawn(async move {
+    let tx = reply_to.clone();
+    ctx.runtime.spawn(async move {
         let outcome = tokio::task::spawn_blocking(move || opener(&owned_url)).await;
         match outcome {
-            Ok(Ok(())) => call.resolve(json!({ "ok": true })),
-            Ok(Err(error)) => call.reject(format_bridge_error(&error)),
-            Err(error) => call.reject(format!("runtime: failed to join URL opener task: {error}")),
+            Ok(Ok(())) => reply_ok(&tx, id, &json!({ "ok": true })),
+            Ok(Err(error)) => reply_err(&tx, id, format_bridge_error(&error)),
+            Err(error) => reply_err(
+                &tx,
+                id,
+                format!("runtime: failed to join URL opener task: {error}"),
+            ),
         }
     });
 }
@@ -635,397 +987,4 @@ fn sanitize_bridge_message(message: &str) -> String {
         );
     }
     first.to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nsh_core::{ApproxTextEngine, MountBatch, platform::Os};
-    use nsh_engine::{Bundle, Capabilities, Engine, EngineConfig, MountSink, Policy};
-    use std::sync::atomic::AtomicBool;
-    use tokio::sync::{Notify, mpsc};
-
-    #[derive(Default)]
-    struct TestSink;
-
-    impl MountSink for TestSink {
-        fn submit(&self, _batch: MountBatch) {}
-        fn report_error(&self, _message: &str) {}
-    }
-
-    fn test_manifest(methods: &JsonValue, network: &[&str]) -> Arc<PluginManifest> {
-        Arc::new(
-            serde_json::from_value(json!({
-                "apiVersion": 1,
-                "id": "dev.example.bridge",
-                "name": "Bridge",
-                "version": "1.0.0",
-                "icon": "assets/icon.svg",
-                "entry": "main.js",
-                "ui": {
-                    "entry": "ui/bundle.js",
-                    "views": [{ "id": "main", "displayName": "Main" }]
-                },
-                "methods": methods,
-                "permissions": {
-                    "network": network,
-                    "resourceOrigin": false
-                }
-            }))
-            .expect("manifest should parse"),
-        )
-    }
-
-    fn start_test_engine(
-        code: &str,
-        channel: &HostChannel,
-    ) -> (Engine, mpsc::UnboundedReceiver<JsonValue>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        channel.handle("test.report", move |call| {
-            let _ = tx.send(call.data().clone());
-            call.resolve(json!({ "ok": true }));
-        });
-        let caps = Capabilities::from_json(&json!({ "host": ["plugin.*", "test.*"] }))
-            .expect("test capabilities parse");
-        let bundle = Bundle::source(code.to_owned()).with_policy(Policy {
-            harden: true,
-            declared: Some(caps.clone()),
-            granted: Some(caps),
-        });
-        let mut config = EngineConfig::new(bundle);
-        config.host = channel.clone();
-        config.environment.os = Os::MacOs;
-        let engine =
-            Engine::start(config, || ApproxTextEngine, TestSink).expect("test engine should start");
-        (engine, rx)
-    }
-
-    #[tokio::test]
-    async fn call_validation_runs_five_step_checks_in_order() {
-        let invoked = Arc::new(AtomicBool::new(false));
-        let invoked_flag = Arc::clone(&invoked);
-        let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
-            move |_plugin, _method, params, _cancel| {
-                invoked_flag.store(true, Ordering::SeqCst);
-                Box::pin(async move { Ok(json!({ "echo": params })) })
-            },
-        )));
-
-        let manifest = test_manifest(
-            &json!([
-                {
-                    "id": "echo",
-                    "params": {
-                        "count": { "type": "number", "required": true }
-                    }
-                },
-                {
-                    "id": "unlisted.net",
-                    "network": ["evil.example.com"]
-                }
-            ]),
-            &["api.example.com"],
-        );
-        let channel = HostChannel::new();
-        let guard = registry.configure_channel(manifest, "main", &channel);
-
-        let (_engine, mut rx) = start_test_engine(
-            r#"
-            import { host } from "nsh";
-            async function run() {
-              const out = [];
-              for (const call of [
-                { method: "missing" },
-                { method: "echo", params: {} },
-                { method: "echo", params: { count: 1, extra: true } },
-                { method: "unlisted.net", params: {} },
-                { method: "echo", params: { count: 42 } },
-              ]) {
-                try {
-                  out.push({ ok: true, data: await host.call("plugin.call", call) });
-                } catch (e) {
-                  out.push({ ok: false, err: String(e?.message ?? e) });
-                }
-              }
-              await host.call("test.report", { params: host.params, out });
-            }
-            run();
-            "#,
-            &channel,
-        );
-
-        let report = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-            .await
-            .expect("report timeout")
-            .expect("report payload");
-        assert_eq!(report["params"]["pluginId"], "dev.example.bridge");
-        assert_eq!(report["params"]["viewId"], "main");
-        assert!(
-            report["params"]["instanceId"]
-                .as_str()
-                .is_some_and(|s| !s.is_empty())
-        );
-        assert!(
-            report["out"][0]["err"]
-                .as_str()
-                .unwrap()
-                .contains("unknown_method")
-        );
-        assert!(
-            report["out"][1]["err"]
-                .as_str()
-                .unwrap()
-                .contains("invalid_params")
-        );
-        assert!(
-            report["out"][2]["err"]
-                .as_str()
-                .unwrap()
-                .contains("invalid_params")
-        );
-        assert!(report["out"][3]["err"].as_str().unwrap().contains("denied"));
-        assert_eq!(report["out"][4]["ok"], true);
-        assert_eq!(report["out"][4]["data"]["seq"], 0);
-        assert_eq!(report["out"][4]["data"]["result"]["echo"]["count"], 42);
-        assert!(invoked.load(Ordering::SeqCst));
-
-        // Closing the view makes subsequent calls fail step 1 (`closed`) without reaching the worker.
-        drop(guard);
-        let (_engine2, mut rx2) = start_test_engine(
-            r#"
-            import { host } from "nsh";
-            host.call("plugin.call", { method: "echo", params: { count: 1 } })
-              .then(v => host.call("test.report", { ok: true, v }))
-              .catch(e => host.call("test.report", { ok: false, err: String(e?.message ?? e) }));
-            "#,
-            &channel,
-        );
-        let after_close = tokio::time::timeout(std::time::Duration::from_secs(5), rx2.recv())
-            .await
-            .expect("closed report timeout")
-            .expect("closed report payload");
-        assert_eq!(after_close["ok"], false);
-        assert!(after_close["err"].as_str().unwrap().contains("closed"));
-    }
-
-    async fn recv_json(rx: &mut mpsc::UnboundedReceiver<JsonValue>) -> JsonValue {
-        tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-            .await
-            .expect("bridge test message timeout")
-            .expect("bridge test message")
-    }
-
-    #[tokio::test]
-    async fn concurrency_limit_and_view_close_cancels_in_flight_calls() {
-        let gate = Arc::new(Notify::new());
-        let gate_clone = Arc::clone(&gate);
-        let cancelled_count = Arc::new(AtomicU64::new(0));
-        let cancelled_counter = Arc::clone(&cancelled_count);
-        let started_count = Arc::new(AtomicU64::new(0));
-        let started_notify = Arc::new(Notify::new());
-        let started_clone = Arc::clone(&started_count);
-        let started_notify_clone = Arc::clone(&started_notify);
-
-        let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
-            move |_plugin, _method, _params, cancel| {
-                let gate = Arc::clone(&gate_clone);
-                let counter = Arc::clone(&cancelled_counter);
-                let started = Arc::clone(&started_clone);
-                let notify = Arc::clone(&started_notify_clone);
-                Box::pin(async move {
-                    let limit = u64::try_from(MAX_CONCURRENT_VIEW_CALLS).unwrap_or(16);
-                    if started.fetch_add(1, Ordering::SeqCst) + 1 == limit {
-                        notify.notify_waiters();
-                    }
-                    let watch = cancel.clone();
-                    let watch_counter = Arc::clone(&counter);
-                    tokio::spawn(async move {
-                        watch.cancelled().await;
-                        watch_counter.fetch_add(1, Ordering::SeqCst);
-                    });
-                    tokio::select! {
-                        () = cancel.cancelled() => Err(Error::Cancelled),
-                        () = gate.notified() => Ok(json!({ "done": true })),
-                    }
-                })
-            },
-        )));
-
-        let manifest = test_manifest(&json!([{ "id": "slow" }]), &[]);
-        let channel = HostChannel::new();
-        let guard = registry.configure_channel(Arc::clone(&manifest), "main", &channel);
-
-        let (_engine, mut rx) = start_test_engine(
-            r#"
-            import { host } from "nsh";
-            const inflight = [];
-            for (let i = 0; i < 16; i += 1) {
-              inflight.push(
-                host.call("plugin.call", { method: "slow" })
-                  .then(() => ({ ok: true }))
-                  .catch(e => ({ ok: false, err: String(e?.message ?? e) }))
-              );
-            }
-            host.on("test.probe17", async () => {
-              try {
-                await host.call("plugin.call", { method: "slow" });
-                await host.call("test.report", { stage: "17", ok: true });
-              } catch (e) {
-                await host.call("test.report", { stage: "17", ok: false, err: String(e?.message ?? e) });
-              }
-              const settled = await Promise.all(inflight);
-              await host.call("test.report", { stage: "inflight", settled });
-            });
-            "#,
-            &channel,
-        );
-
-        tokio::time::timeout(std::time::Duration::from_secs(5), started_notify.notified())
-            .await
-            .expect("16 calls should start");
-        channel.send("test.probe17", json!({})).unwrap();
-
-        let probe17 = recv_json(&mut rx).await;
-        assert_eq!(probe17["stage"], "17");
-        assert!(probe17["err"].as_str().unwrap().contains("busy"));
-
-        drop(guard);
-        let settled = recv_json(&mut rx).await;
-        assert_eq!(settled["stage"], "inflight");
-        let list = settled["settled"].as_array().unwrap();
-        assert_eq!(list.len(), 16);
-        assert!(
-            list.iter()
-                .all(|item| item["err"].as_str().is_some_and(|e| e.contains("closed")))
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        assert_eq!(cancelled_count.load(Ordering::SeqCst), 16);
-
-        // Next View opening reuses freed concurrency permits cleanly.
-        let next_channel = HostChannel::new();
-        let _next_guard = registry.configure_channel(manifest, "main", &next_channel);
-        let (_engine2, mut rx2) = start_test_engine(
-            r#"
-            import { host } from "nsh";
-            host.call("plugin.call", { method: "slow" })
-              .then(v => host.call("test.report", { ok: true, v }))
-              .catch(e => host.call("test.report", { ok: false, err: String(e?.message ?? e) }));
-            "#,
-            &next_channel,
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        gate.notify_waiters();
-        let recovered = recv_json(&mut rx2).await;
-        assert_eq!(
-            recovered["ok"], true,
-            "permits must be freed after close: {recovered:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn sub_filters_events_advances_seq_and_enforces_open_url_and_payload_limits() {
-        let big = "x".repeat(MAX_BRIDGE_PAYLOAD_BYTES + 32);
-        let big_clone = big.clone();
-        let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
-            move |_plugin, method, _params, _cancel| {
-                let huge = big_clone.clone();
-                Box::pin(async move {
-                    if method == "huge" {
-                        Ok(json!({ "blob": huge }))
-                    } else {
-                        Ok(json!({ "ok": true }))
-                    }
-                })
-            },
-        )));
-
-        let opened_urls = Arc::new(Mutex::new(Vec::<String>::new()));
-        let opened_clone = Arc::clone(&opened_urls);
-        registry.set_url_opener(Arc::new(move |url| {
-            opened_clone.lock().push(url.to_owned());
-            Ok(())
-        }));
-
-        let manifest = test_manifest(
-            &json!([{ "id": "small" }, { "id": "huge" }]),
-            &["allowed.example.com"],
-        );
-        let channel = HostChannel::new();
-        let _guard = registry.configure_channel(manifest, "main", &channel);
-
-        let (_engine, mut rx) = start_test_engine(
-            r#"
-            import { host } from "nsh";
-            const seen = [];
-            host.on("plugin.event", ev => seen.push(ev));
-            host.on("test.triggerEmit", async () => {
-              const small = await host.call("plugin.call", { method: "small" });
-              let hugeErr = "";
-              try {
-                await host.call("plugin.call", { method: "huge" });
-              } catch (e) {
-                hugeErr = String(e?.message ?? e);
-              }
-              let schemeErr = "";
-              try {
-                await host.call("plugin.openUrl", { url: "file:///etc/passwd" });
-              } catch (e) {
-                schemeErr = String(e?.message ?? e);
-              }
-              let hostErr = "";
-              try {
-                await host.call("plugin.openUrl", { url: "https://other.example.com" });
-              } catch (e) {
-                hostErr = String(e?.message ?? e);
-              }
-              await host.call("plugin.openUrl", { url: "https://allowed.example.com/auth" });
-              await host.call("test.report", { seen, small, hugeErr, schemeErr, hostErr });
-            });
-            (async () => {
-              await host.call("plugin.sub", { events: ["accounts.changed"] });
-              await host.call("test.report", { subReady: true });
-            })();
-            "#,
-            &channel,
-        );
-
-        let sub_ready = recv_json(&mut rx).await;
-        assert_eq!(sub_ready["subReady"], true);
-
-        registry
-            .emit(
-                "dev.example.bridge",
-                "unsubscribed.event",
-                &json!({ "n": 0 }),
-            )
-            .unwrap();
-        assert_eq!(registry.current_seq("dev.example.bridge"), 0);
-
-        registry
-            .emit("dev.example.bridge", "accounts.changed", &json!({ "n": 2 }))
-            .unwrap();
-        assert_eq!(registry.current_seq("dev.example.bridge"), 1);
-
-        channel.send("test.triggerEmit", json!({})).unwrap();
-        let report = recv_json(&mut rx).await;
-
-        let seen = report["seen"].as_array().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0]["event"], "accounts.changed");
-        assert_eq!(seen[0]["seq"], 1);
-        assert_eq!(seen[0]["payload"]["n"], 2);
-        assert_eq!(report["small"]["seq"], 1);
-        assert!(
-            report["hugeErr"]
-                .as_str()
-                .unwrap()
-                .contains("payload_too_large")
-        );
-        assert!(report["schemeErr"].as_str().unwrap().contains("denied"));
-        assert!(report["hostErr"].as_str().unwrap().contains("denied"));
-        assert_eq!(
-            opened_urls.lock().as_slice(),
-            &["https://allowed.example.com/auth"]
-        );
-    }
 }

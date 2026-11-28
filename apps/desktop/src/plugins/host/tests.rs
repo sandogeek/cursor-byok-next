@@ -1009,12 +1009,31 @@ async fn manifest_card_actions_when_command_methods_and_network_scope() {
     );
 }
 
-#[derive(Default)]
-struct TestViewSink;
-
-impl nsh_engine::MountSink for TestViewSink {
-    fn submit(&self, _batch: nsh_core::MountBatch) {}
-    fn report_error(&self, _message: &str) {}
+async fn poll_view_until<F>(
+    registry: &PluginViewRegistry,
+    session_id: &str,
+    mut predicate: F,
+) -> serde_json::Value
+where
+    F: FnMut(&serde_json::Value) -> bool,
+{
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frames = registry.poll_session(session_id).await;
+            assert!(
+                !frames.is_empty(),
+                "plugin view session closed before expected frame"
+            );
+            for raw in frames {
+                let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid UI JSON");
+                if predicate(&parsed) {
+                    return parsed;
+                }
+            }
+        }
+    })
+    .await
+    .expect("plugin view frame timeout")
 }
 
 #[tokio::test]
@@ -1037,57 +1056,53 @@ async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
         }
     );
 
-    let launch = host.view_bundle(MAGPIE, "overview").await.unwrap();
-    assert!(!launch.code.is_empty());
-
     let registry = host.view_registry();
-    let channel = nsh_engine::HostChannel::new();
+    let manifest = Arc::new(
+        host.find_entry(MAGPIE)
+            .await
+            .expect("magpie entry")
+            .manifest
+            .clone(),
+    );
     let guard = registry
-        .configure_registered_channel(MAGPIE, "overview", &channel)
-        .expect("magpie overview channel configures");
+        .open_session_guard(
+            manifest,
+            "overview",
+            r#"
+            const bridge = globalThis.__byokViewHost;
+            const events = [];
+            bridge.onHostMessage(raw => {
+              const msg = JSON.parse(raw);
+              if (msg.type === "plugin.event") events.push(msg);
+            });
+            (async () => {
+              await bridge.callHost("plugin.sub", JSON.stringify({ events: ["notes.changed"] }));
+              const initial = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "notes.list", params: {} })));
+              const saved = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({
+                method: "notes.save",
+                params: { title: "Primary gateway", body: "Ready for traffic" },
+              })));
+              await new Promise(resolve => setTimeout(resolve, 40));
+              bridge.sendUi(JSON.stringify({
+                type: "ui.render",
+                version: 1,
+                viewId: "overview",
+                rev: 1,
+                tree: {
+                  type: "Text",
+                  props: { report: JSON.stringify({ initial, saved, events }) },
+                  children: ["done"],
+                },
+              }));
+            })();
+            "#
+            .into(),
+        )
+        .unwrap();
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-    channel.handle("test.report", move |call| {
-        let _ = tx.send(call.data().clone());
-        call.resolve(serde_json::json!({ "ok": true }));
-    });
-    let caps = nsh_engine::Capabilities::from_json(&serde_json::json!({
-        "host": ["plugin.*", "test.*"]
-    }))
-    .unwrap();
-    let bundle = nsh_engine::Bundle::source(
-        r#"
-        import { host } from "nsh";
-        const events = [];
-        host.on("plugin.event", ev => events.push(ev));
-        (async () => {
-          await host.call("plugin.sub", { events: ["notes.changed"] });
-          const initial = await host.call("plugin.call", { method: "notes.list", params: {} });
-          const saved = await host.call("plugin.call", {
-            method: "notes.save",
-            params: { title: "Primary gateway", body: "Ready for traffic" },
-          });
-          await new Promise(resolve => setTimeout(resolve, 40));
-          await host.call("test.report", { initial, saved, events });
-        })();
-        "#
-        .to_owned(),
-    )
-    .with_policy(nsh_engine::Policy {
-        harden: true,
-        declared: Some(caps.clone()),
-        granted: Some(caps.clone()),
-    });
-    let mut config = nsh_engine::EngineConfig::new(bundle);
-    config.host = channel;
-    config.environment.os = nsh_core::platform::Os::MacOs;
-    let _engine =
-        nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, TestViewSink).unwrap();
-
-    let report = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-        .await
-        .expect("magpie view report timeout")
-        .expect("magpie view report payload");
+    let render = poll_view_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
+    let report: serde_json::Value =
+        serde_json::from_str(render["tree"]["props"]["report"].as_str().unwrap()).unwrap();
     assert_eq!(report["initial"]["result"]["notes"], serde_json::json!([]));
     assert_eq!(
         report["saved"]["result"]["notes"][0]["title"],
@@ -1109,105 +1124,96 @@ async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
             .unwrap()
             .contains("Primary gateway")
     );
-    drop(guard);
-}
-
-#[derive(Default)]
-struct RecordingViewSink {
-    submits: Arc<AtomicUsize>,
-    errors: Arc<std::sync::Mutex<Vec<String>>>,
-    notified: Arc<Notify>,
-}
-
-impl nsh_engine::MountSink for RecordingViewSink {
-    fn submit(&self, _batch: nsh_core::MountBatch) {
-        self.submits.fetch_add(1, Ordering::Relaxed);
-        self.notified.notify_waiters();
-    }
-
-    fn report_error(&self, message: &str) {
-        self.errors.lock().unwrap().push(message.to_owned());
-    }
 }
 
 #[tokio::test]
-async fn magpie_bundled_release_ui_renders_under_hardened_policy() {
+async fn magpie_bundled_release_ui_renders_under_declarative_vm() {
     let temp = tempfile::tempdir().unwrap();
     let host = PluginHost::for_test(temp.path()).unwrap();
-    let launch = host.view_bundle(MAGPIE, "overview").await.unwrap();
-    assert!(launch.code.contains("\"development\":false"));
-    assert!(!launch.code.contains("\"development\":true"));
-
-    let channel = nsh_engine::HostChannel::new();
-    let mut params = serde_json::Map::new();
-    params.insert("pluginId".into(), serde_json::Value::from(MAGPIE));
-    params.insert("viewId".into(), serde_json::Value::from("overview"));
-    params.insert("locale".into(), serde_json::Value::from("en-US"));
-    params.insert("appearance".into(), serde_json::Value::from("light"));
-    channel.set_params(params);
-    let guard = host
-        .view_registry()
-        .configure_registered_channel(MAGPIE, "overview", &channel)
-        .expect("magpie overview channel configures");
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, serde_json::Value)>();
-    let emit: super::super::view_host::ViewEventFn = Arc::new(move |name, payload| {
-        let _ = tx.send((name.to_owned(), payload));
-    });
-    let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
-    let trial = super::super::view_host::ViewTrial::new(1, generation, emit);
-    let bundle = super::super::view_host::build_plugin_bundle(launch.code, trial);
-    assert!(bundle.policy.harden);
-
-    let sink = RecordingViewSink::default();
-    let submits = Arc::clone(&sink.submits);
-    let errors = Arc::clone(&sink.errors);
-    let notified = Arc::clone(&sink.notified);
-
-    let mut config = nsh_engine::EngineConfig::new(bundle);
-    config.limits = super::super::view_host::plugin_view_limits();
-    config.ui_sets = vec![nsh_base::registry()];
-    config.host = channel;
-    config.environment.os = nsh_core::platform::Os::MacOs;
-    let engine = nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, sink).unwrap();
-
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while submits.load(Ordering::Relaxed) == 0 {
-            if let Ok((event, payload)) = rx.try_recv() {
-                panic!("unexpected trial event before first mount: {event} {payload:?}");
-            }
-            notified.notified().await;
-        }
+    let session_id = host
+        .open_view(MAGPIE, "overview", "light", "zh-CN")
+        .await
+        .unwrap();
+    let frame = poll_view_until(&host.view_registry(), &session_id, |v| {
+        v["type"] == "ui.render"
     })
-    .await
-    .expect("magpie release bundle first mount batch timeout");
+    .await;
+    assert_eq!(frame["viewId"], "overview");
+    assert_eq!(frame["rev"], 1);
+    assert_eq!(frame["tree"]["type"], "Stack");
 
-    assert!(
-        errors.lock().unwrap().is_empty(),
-        "unexpected view render errors: {:?}",
-        errors.lock().unwrap()
+    let overview_stack = &frame["tree"]["children"][0];
+    let title_input = &overview_stack["children"][1]["children"][0];
+    let save_button = &overview_stack["children"][1]["children"][2]["children"][0];
+    assert_eq!(save_button["props"]["label"], "保存备注");
+    assert_eq!(save_button["props"]["disabled"], true);
+    let title_change_handler = title_input["events"]["onChange"]
+        .as_str()
+        .expect("title input has onChange")
+        .to_owned();
+    let save_press_handler = save_button["events"]["onPress"]
+        .as_str()
+        .expect("save button has onPress")
+        .to_owned();
+
+    host.dispatch_view_event(
+        &session_id,
+        1,
+        "root/0/1/0",
+        &title_change_handler,
+        &serde_json::json!({ "value": "主网关备注" }),
+    );
+    let enable_patch = poll_view_until(&host.view_registry(), &session_id, |v| {
+        v["type"] == "ui.patch"
+    })
+    .await;
+    assert_eq!(enable_patch["baseRev"], 1);
+    let enable_rev = enable_patch["rev"].as_u64().unwrap();
+    let button_update = enable_patch["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["op"] == "update" && op["path"] == "root/0/1/2/0")
+        .expect("save button updated when title becomes non-empty");
+    assert_eq!(button_update["props"]["disabled"], false);
+
+    host.dispatch_view_event(
+        &session_id,
+        enable_rev,
+        "root/0/1/2/0",
+        &save_press_handler,
+        &serde_json::json!({}),
     );
 
-    // Stopping the engine after its first frame settles the trial immediately
-    // as healthy rather than waiting for `nsh_engine::TRIAL_PERIOD` (10s).
-    drop(engine);
-    let (event, payload) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .expect("magpie release bundle healthy trial timeout")
-        .expect("magpie release bundle trial event");
-    assert_eq!(event, "ready", "unexpected trial event: {payload:?}");
-    drop(guard);
+    let inserted_note = poll_view_until(&host.view_registry(), &session_id, |v| {
+        v["type"] == "ui.patch"
+            && v["ops"].as_array().is_some_and(|ops| {
+                ops.iter().any(|op| {
+                    op["op"] == "insert"
+                        && op["node"]["type"] == "ListItem"
+                        && op["node"]["props"]["title"] == "主网关备注"
+                })
+            })
+    })
+    .await;
+    assert!(inserted_note["rev"].as_u64().unwrap() > enable_rev);
+
+    let notes_path = temp
+        .path()
+        .join("plugins")
+        .join(MAGPIE)
+        .join("state/notes.json");
+    assert!(notes_path.is_file());
+    assert!(
+        std::fs::read_to_string(notes_path)
+            .unwrap()
+            .contains("主网关备注")
+    );
+
+    host.close_view(&session_id);
 }
 
-fn write_notes_view_archive(archive: &std::path::Path) {
-    use std::io::Write as _;
-    let opts =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    let mut writer = zip::ZipWriter::new(std::fs::File::create(archive).unwrap());
-    writer.start_file("plugin.json", opts).unwrap();
-    writer
-        .write_all(
-            br#"{
+const NOTES_VIEW_MANIFEST: &[u8] = br#"{
   "apiVersion": 1,
   "id": "dev.example.notes",
   "name": "Notes View",
@@ -1225,23 +1231,38 @@ fn write_notes_view_archive(archive: &std::path::Path) {
     { "id": "fs.check", "params": {} }
   ],
   "permissions": { "network": ["docs.example.com"], "resourceOrigin": false }
-}"#,
-        )
-        .unwrap();
-    writer.start_file("assets/icon.svg", opts).unwrap();
-    writer
-        .write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#)
-        .unwrap();
-    writer.start_file("ui/assets/banner.svg", opts).unwrap();
-    writer
-        .write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"/>"#)
-        .unwrap();
-    writer.start_file("ui/bundle.js", opts).unwrap();
-    writer.write_all(b"export default 1;").unwrap();
-    writer.start_file("main.js", opts).unwrap();
-    writer
-        .write_all(
-            br#"
+}"#;
+
+const NOTES_VIEW_UI_BUNDLE: &[u8] = br#"
+const bridge = globalThis.__byokViewHost;
+const events = [];
+bridge.onHostMessage(raw => {
+  const msg = JSON.parse(raw);
+  if (msg.type === "plugin.event") events.push(msg);
+});
+(async () => {
+  await bridge.callHost("plugin.sub", JSON.stringify({ events: ["memo.updated"] }));
+  const check = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "fs.check", params: {} })));
+  let res = null;
+  if (!check.result.exists) {
+    res = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "fs.roundtrip", params: { note: "retained-hello" } })));
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  bridge.sendUi(JSON.stringify({
+    type: "ui.render",
+    version: 1,
+    viewId: "workspace",
+    rev: 1,
+    tree: {
+      type: "Text",
+      props: { report: JSON.stringify({ check: check.result, res, events }) },
+      children: ["workspace"],
+    },
+  }));
+})();
+"#;
+
+const NOTES_VIEW_BACKEND_JS: &[u8] = br#"
 import { defineProviderPlugin } from "cursor-byok-next:plugin";
 export default defineProviderPlugin({
   providers: [],
@@ -1274,48 +1295,25 @@ export default defineProviderPlugin({
     }),
   },
 });
-"#,
-        )
-        .unwrap();
-    writer.finish().unwrap();
-}
+"#;
 
-async fn run_view_script(
-    host: &PluginHost,
-    plugin_id: &str,
-    view_id: &str,
-    script: &str,
-) -> serde_json::Value {
-    let channel = nsh_engine::HostChannel::new();
-    let guard = host
-        .view_registry()
-        .configure_registered_channel(plugin_id, view_id, &channel)
-        .unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-    channel.handle("test.report", move |call| {
-        let _ = tx.send(call.data().clone());
-        call.resolve(serde_json::json!({ "ok": true }));
-    });
-    let caps = nsh_engine::Capabilities::from_json(&serde_json::json!({
-        "host": ["plugin.*", "test.*"]
-    }))
-    .unwrap();
-    let bundle = nsh_engine::Bundle::source(script.to_owned()).with_policy(nsh_engine::Policy {
-        harden: true,
-        declared: Some(caps.clone()),
-        granted: Some(caps),
-    });
-    let mut config = nsh_engine::EngineConfig::new(bundle);
-    config.host = channel;
-    config.environment.os = nsh_core::platform::Os::MacOs;
-    let _engine =
-        nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, TestViewSink).unwrap();
-    let payload = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-        .await
-        .expect("view script timeout")
-        .expect("view script payload");
-    drop(guard);
-    payload
+fn write_notes_view_archive(archive: &std::path::Path) {
+    use std::io::Write as _;
+    let opts =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(archive).unwrap());
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/>"#;
+    for (name, bytes) in [
+        ("plugin.json", NOTES_VIEW_MANIFEST),
+        ("assets/icon.svg", svg.as_slice()),
+        ("ui/assets/banner.svg", svg.as_slice()),
+        ("ui/bundle.js", NOTES_VIEW_UI_BUNDLE),
+        ("main.js", NOTES_VIEW_BACKEND_JS),
+    ] {
+        writer.start_file(name, opts).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
 }
 
 #[tokio::test]
@@ -1336,34 +1334,21 @@ async fn third_party_ui_view_assets_fs_isolation_and_retained_reinstall() {
     )
     .await
     .unwrap();
-    let launch = host
-        .view_bundle("dev.example.notes", "workspace")
+    let session1 = host
+        .open_view("dev.example.notes", "workspace", "light", "en-US")
         .await
         .unwrap();
-    assert_eq!(launch.code, "export default 1;");
-    assert!(launch.asset_dir.unwrap().join("banner.svg").is_file());
-
-    let report = run_view_script(
-        &host,
-        "dev.example.notes",
-        "workspace",
-        r#"
-        import { host } from "nsh";
-        const events = [];
-        host.on("plugin.event", ev => events.push(ev));
-        (async () => {
-          await host.call("plugin.sub", { events: ["memo.updated"] });
-          const res = await host.call("plugin.call", { method: "fs.roundtrip", params: { note: "retained-hello" } });
-          await new Promise(resolve => setTimeout(resolve, 40));
-          await host.call("test.report", { res, events });
-        })();
-        "#,
-    )
+    let first_frame = poll_view_until(&host.view_registry(), &session1, |v| {
+        v["type"] == "ui.render"
+    })
     .await;
-    assert_eq!(report["res"]["result"]["saved"], "retained-hello");
-    assert_eq!(report["res"]["result"]["readonlyDenied"], true);
-    assert_eq!(report["res"]["result"]["traversalDenied"], true);
-    assert_eq!(report["events"][0]["event"], "memo.updated");
+    let first_report: serde_json::Value =
+        serde_json::from_str(first_frame["tree"]["props"]["report"].as_str().unwrap()).unwrap();
+    assert_eq!(first_report["res"]["result"]["saved"], "retained-hello");
+    assert_eq!(first_report["res"]["result"]["readonlyDenied"], true);
+    assert_eq!(first_report["res"]["result"]["traversalDenied"], true);
+    assert_eq!(first_report["events"][0]["event"], "memo.updated");
+    host.close_view(&session1);
 
     host.uninstall_plugin("dev.example.notes", UninstallData::Keep)
         .await
@@ -1375,20 +1360,17 @@ async fn third_party_ui_view_assets_fs_isolation_and_retained_reinstall() {
     host.install_package(&archive, super::super::RestoreRetained::Restore, None)
         .await
         .unwrap();
-    host.view_bundle("dev.example.notes", "workspace")
+    let session2 = host
+        .open_view("dev.example.notes", "workspace", "light", "en-US")
         .await
         .unwrap();
-    let restored = run_view_script(
-        &host,
-        "dev.example.notes",
-        "workspace",
-        r#"
-        import { host } from "nsh";
-        host.call("plugin.call", { method: "fs.check", params: {} })
-          .then(res => host.call("test.report", res));
-        "#,
-    )
+    let second_frame = poll_view_until(&host.view_registry(), &session2, |v| {
+        v["type"] == "ui.render"
+    })
     .await;
-    assert_eq!(restored["result"]["exists"], true);
-    assert_eq!(restored["result"]["saved"], "retained-hello");
+    let second_report: serde_json::Value =
+        serde_json::from_str(second_frame["tree"]["props"]["report"].as_str().unwrap()).unwrap();
+    assert_eq!(second_report["check"]["exists"], true);
+    assert_eq!(second_report["check"]["saved"], "retained-hello");
+    host.close_view(&session2);
 }

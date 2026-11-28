@@ -2,7 +2,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::Arc,
 };
 
@@ -41,11 +40,6 @@ use super::{
     view_host::bridge::PluginViewRegistry,
     worker::{PluginWorker, WorkerRequest},
 };
-
-pub(crate) struct PluginViewLaunch {
-    pub code: String,
-    pub asset_dir: Option<PathBuf>,
-}
 
 /// Whether uninstalling a plugin also removes its stored data directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,15 +140,18 @@ impl PluginHost {
         Self { inner }
     }
 
+    #[cfg(test)]
     pub(crate) fn view_registry(&self) -> Arc<PluginViewRegistry> {
         Arc::clone(&self.inner.view_registry)
     }
 
-    pub(crate) async fn view_bundle(
+    pub(crate) async fn open_view(
         &self,
         plugin_id: &str,
         view_id: &str,
-    ) -> Result<PluginViewLaunch> {
+        appearance: &str,
+        locale: &str,
+    ) -> Result<String> {
         let entry = self.find_entry(plugin_id).await?;
         if !entry
             .manifest
@@ -181,11 +178,36 @@ impl PluginHost {
         self.inner
             .view_registry
             .register_manifest(Arc::clone(&manifest));
-        let asset_dir = match entry.manifest.ui_assets_dir() {
-            Some(rel) => Some(sandboxed_asset_dir(&entry.package_dir, rel)?),
-            None => None,
-        };
-        Ok(PluginViewLaunch { code, asset_dir })
+        self.inner
+            .view_registry
+            .open_session(plugin_id, view_id, code, appearance, locale)
+    }
+
+    pub(crate) async fn poll_view(&self, session_id: &str) -> Vec<String> {
+        self.inner.view_registry.poll_session(session_id).await
+    }
+
+    pub(crate) fn dispatch_view_event(
+        &self,
+        session_id: &str,
+        rev: u64,
+        node_id: &str,
+        event: &str,
+        data: &serde_json::Value,
+    ) {
+        self.inner
+            .view_registry
+            .dispatch_view_event(session_id, rev, node_id, event, data);
+    }
+
+    pub(crate) fn set_view_env(&self, session_id: &str, appearance: &str, locale: &str) {
+        self.inner
+            .view_registry
+            .set_view_env(session_id, appearance, locale);
+    }
+
+    pub(crate) fn close_view(&self, session_id: &str) {
+        self.inner.view_registry.close_session(session_id);
     }
 
     #[cfg(test)]
@@ -1248,12 +1270,6 @@ impl PluginHost {
             .find(|record| record.id == resource_id)
             .ok_or_else(|| Error::NotFound(format!("plugin resource {resource_id}")))
     }
-}
-
-fn sandboxed_asset_dir(package_dir: &std::path::Path, rel: &str) -> Result<PathBuf> {
-    let fs = PluginFs::new(package_dir.to_path_buf(), HashSet::new(), Vec::new());
-    let resolved = fs.resolve_existing_dir(rel)?;
-    Ok(resolved)
 }
 
 fn resource_storage_error(plugin_id: &str, error: &Error) -> String {

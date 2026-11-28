@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicUsize, Ordering},
     },
 };
 
@@ -241,12 +241,49 @@ impl Pending {
     }
 }
 
+/// Host-observed transport/policy failure categories recorded without leaking
+/// untrusted URLs, headers, or upstream bodies into `catalogError`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostFailureKind {
+    None,
+    NetworkTimeout,
+    NetworkConnect,
+    NetworkRequest,
+    ResponseTooLarge,
+    AccessDenied,
+}
+
+impl HostFailureKind {
+    const fn into_u8(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::NetworkTimeout => 1,
+            Self::NetworkConnect => 2,
+            Self::NetworkRequest => 3,
+            Self::ResponseTooLarge => 4,
+            Self::AccessDenied => 5,
+        }
+    }
+
+    const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::NetworkTimeout,
+            2 => Self::NetworkConnect,
+            3 => Self::NetworkRequest,
+            4 => Self::ResponseTooLarge,
+            5 => Self::AccessDenied,
+            _ => Self::None,
+        }
+    }
+}
+
 pub(super) struct InvocationState {
     allowed_origins: HashSet<String>,
     static_host_override: Option<HashSet<String>>,
     /// Set only for Magpie's `models.list`, and only its own HTTP status is
     /// recorded: the app reports that status as `catalogError`.
     magpie_catalog_status: Option<AtomicU16>,
+    host_failure: AtomicU8,
     cancellation: CancellationToken,
     recorder: Option<CallRecorder>,
     recorder_claimed: AtomicBool,
@@ -265,12 +302,21 @@ impl InvocationState {
             allowed_origins,
             static_host_override: None,
             magpie_catalog_status: None,
+            host_failure: AtomicU8::new(HostFailureKind::None.into_u8()),
             cancellation,
             recorder,
             recorder_claimed: AtomicBool::new(false),
             model,
             events: parking_lot::Mutex::new(None),
         }
+    }
+
+    pub(super) fn record_host_failure(&self, kind: HostFailureKind) {
+        self.host_failure.store(kind.into_u8(), Ordering::Relaxed);
+    }
+
+    fn host_failure(&self) -> HostFailureKind {
+        HostFailureKind::from_u8(self.host_failure.load(Ordering::Relaxed))
     }
 
     pub(super) fn with_static_host_override(mut self, hosts: HashSet<String>) -> Self {
@@ -388,11 +434,31 @@ impl InvocationState {
             .magpie_catalog_status
             .as_ref()
             .map(|status| status.load(Ordering::Relaxed));
+        let is_magpie_catalog = self.magpie_catalog_status.is_some();
         let message = match status {
             Some(status @ (100..=199 | 300..=599)) => {
                 format!("Magpie model discovery failed (HTTP {status})")
             }
-            _ => "plugin invocation failed".into(),
+            Some(200..=299) => "Magpie model discovery returned an invalid response".into(),
+            _ => match self.host_failure() {
+                HostFailureKind::NetworkTimeout if is_magpie_catalog => {
+                    "Magpie model discovery timed out".into()
+                }
+                HostFailureKind::NetworkTimeout => "plugin network request timed out".into(),
+                HostFailureKind::NetworkConnect if is_magpie_catalog => {
+                    "Magpie model discovery connection failed".into()
+                }
+                HostFailureKind::NetworkConnect => "plugin network connection failed".into(),
+                HostFailureKind::NetworkRequest if is_magpie_catalog => {
+                    "Magpie model discovery request failed".into()
+                }
+                HostFailureKind::NetworkRequest => "plugin network request failed".into(),
+                HostFailureKind::ResponseTooLarge => {
+                    "plugin network response exceeded size limit".into()
+                }
+                HostFailureKind::AccessDenied => "plugin network access denied".into(),
+                HostFailureKind::None => "plugin invocation failed".into(),
+            },
         };
         Error::Provider(message)
     }
@@ -496,5 +562,50 @@ mod tests {
         let overflow = pending.register(empty_invocation());
         assert!(overflow.is_err(), "a burst must be capped");
         drop(guards);
+    }
+
+    #[test]
+    fn host_observed_failures_surface_safe_categories_without_leaking_secrets() {
+        let regular = empty_invocation();
+        assert_eq!(regular.failure().to_string(), "plugin invocation failed");
+
+        regular.record_host_failure(HostFailureKind::NetworkTimeout);
+        assert_eq!(
+            regular.failure().to_string(),
+            "plugin network request timed out"
+        );
+        regular.record_host_failure(HostFailureKind::NetworkConnect);
+        assert_eq!(
+            regular.failure().to_string(),
+            "plugin network connection failed"
+        );
+
+        let catalog = InvocationState::new(
+            HashSet::from(["http://127.0.0.1:3425".into()]),
+            CancellationToken::new(),
+            None,
+            None,
+        )
+        .with_magpie_catalog_tracking();
+        catalog.record_host_failure(HostFailureKind::NetworkTimeout);
+        assert_eq!(
+            catalog.failure().to_string(),
+            "Magpie model discovery timed out"
+        );
+        catalog.record_host_failure(HostFailureKind::NetworkConnect);
+        assert_eq!(
+            catalog.failure().to_string(),
+            "Magpie model discovery connection failed"
+        );
+        assert!(catalog.observe_catalog_response(
+            "http://127.0.0.1:3425",
+            &reqwest::Method::GET,
+            "/v1/models",
+            200,
+        ));
+        assert_eq!(
+            catalog.failure().to_string(),
+            "Magpie model discovery returned an invalid response"
+        );
     }
 }

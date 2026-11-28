@@ -296,7 +296,7 @@ fn vm_error(_error: rquickjs::Error) -> Error {
     Error::Runtime("plugin VM evaluation failed".into())
 }
 #[cfg(unix)]
-fn charged_now() -> Duration {
+pub(in crate::plugins) fn charged_now() -> Duration {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -312,7 +312,7 @@ fn charged_now() -> Duration {
     )
 }
 #[cfg(windows)]
-fn charged_now() -> Duration {
+pub(in crate::plugins) fn charged_now() -> Duration {
     use windows_sys::Win32::{
         Foundation::FILETIME,
         System::Threading::{GetCurrentThread, GetThreadTimes},

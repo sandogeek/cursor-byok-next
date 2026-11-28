@@ -35,24 +35,21 @@ P2/P3 见 §5、§6。
 
 ## 3. P0：安全边界
 
-### 3.1 子引擎隔离（P0-1）
+### 3.1 子引擎隔离（P0-1 — 已闭环）
 
-现状：`IsolationGuard::enter` 在 `AppView::new` 与 `child.load()` 期间把进程级 `ui_sets`/`components` 换成 `nsh_base::registry()` + 空组件表。NSH 0.6.1 的 `AppView::load` 在返回前把当时的 `ui_sets()` **按值**克隆进 `EngineConfig`，再 `move` 进子引擎线程；`state::install` 用这份快照建私有 `ModuleTable`，之后静态 `import`、动态 `import()`、`nativeModule(...)` 都只查该表。因此 `load()` 返回后恢复全局表，**不会**让插件在 `setTimeout` / 事件回调里看到 `cursor-byok-next/native`。headless 测试 `isolated_vm_blocks_host_native_import_and_native_module` 与 `isolated_vm_blocks_async_native_module_and_dynamic_import` 覆盖这条链；平台 `IsolationGuard` 路径仍未在真实 `AppView` 上自动化。
+终态方案已按 [PLUGIN_DECLARATIVE_UI.md](PLUGIN_DECLARATIVE_UI.md) 落地：
 
-按调用方 `EngineContext` 拒绝宿主 `#[class]` **不是**纵深防御：0.7.2 三端 `AppView::load` 仍把 `context` 写成默认值，除非宿主走本次 vendor 的 `AppOptions::context` / `inline_root`。模块不在子 `ModuleTable` 里时构造器根本不会被调到；Guard 失效时门禁也放行。该门禁已从 `lib.rs` / `view_host` 删除，不再为「以后加自由函数」预留空壳。第三方 View 在 §11.2 异步验收通过前不开放。
+- **采用方案**：**声明式 UI + 独立 QuickJS UI VM**。插件 UI 通过 React + `@cursor-byok/plugin-ui` 编译并输出受白名单与配额约束的 `ui.render` / `ui.patch` 帧，宿主以 `PluginViewTree`（`src/ui/` 原生控件）渲染，交互事件经 `ui.event` 回传。
+- **已清理**：`IsolationGuard`、`view_host/{macos,linux,windows}.rs`、`#[native_components(...)]` (`plugin-nsh-view`)、以及三端 `vendor/nsh/` `inline_root` 补丁已全部移除；插件 UI 无法访问 NSH、`import`、`nativeModule`、`fetch` 或任何宿主模块。
+- **P1-6 同步闭环**：因不再存在原生子窗口，窗口遮挡与截图兜底已不再需要，`PluginViewPrototype.*` 及 `occluded` 子窗口逻辑已移除。
 
-0.7 窗口模型让嵌入式 plain `mount()` 另开窗口：`plugin-nsh-view` 现在对子 `AppView` 设 `inline_root: true`（见 `vendor/nsh/` 与 `NSH_UPGRADE_0_7.md` §8）。
+历史候选对比：
 
-`IsolationGuard` 仍只是过渡：它改的是进程级全局，依赖 `AppView::new` / `load()` 在主线程同步完成且期间不发生主窗口重建。终态仍是 NSH 在 `AppOptions` 上支持 per-`AppView` 的 `ui_sets` / `components`（设计稿 §12 方案 ①）。
-
-子引擎 `plugin_view_policy()` 额外授予 `statusBar`（macOS/Linux/Windows 桌面端 `Command::StatusBar` 是空操作），用来消掉 NSH 每轮 commit 的 housekeeping deny。不授予 `application`：嵌入式 `AppView` 的 `SetMenu` 会 `NSApplication.setMainMenu`，插件就能换掉宿主菜单。NSH 0.6.1 在首次 `set_environment` 时仍会发 `SetMenuLabels`，因此打开 View 还会剩一条 `application` 未授予的 warn；宿主 `nsh.json` 已经有 `"application": true`，改宿主清单无效。启动参数改为一次 `source` prop，避免 `code`/`params`/`assetDir` 拆成三次 `load` 把同一对 warn 打三遍。
-
-候选方案（需作者拍板，对应设计稿 §12）：
-
-| 方案 | 做法 | 代价 |
+| 方案 | 做法 | 结果 |
 | --- | --- | --- |
-| ① NSH 补丁 | `AppOptions` 支持 per-`AppView` `ui_sets`/`components`，去掉进程级切换 | 维护 NSH fork 或推上游 |
-| 退回 | 进程外视图或 WebView | 推翻当前设计 |
+| ① NSH 补丁 | `AppOptions` 支持 per-`AppView` `ui_sets`/`components`，去掉进程级切换 | 弃用（仍受三端 `inline_root` 与遮挡限制） |
+| ② 声明式 UI | QuickJS UI VM 输出 `ViewNode` 树，宿主 TSX 渲染 | **已采用**（零原生子窗口，彻底隔离） |
+| ③ 受限 WebView | 进程外或嵌入式 `wry` | 仅作未来 §8 逃生口备选 |
 
 推荐 ①。构造器身份门禁（原方案 ③）在 NSH 0.6.1 的 `AppView` 上接不上，不保留。
 
@@ -129,11 +126,10 @@ P2/P3 见 §5、§6。
 
 修复：抽出 `PluginCard`，按 `providers`/`resources` 声明统一渲染表单、资源列表、模型列表；所有插件共用。Magpie 专属交互迁入其 View。验收：`grep -n "plugins.magpie" src/` 在宿主 TSX 中无结果。
 
-### 4.6 原型代码拆分与遮挡（P1-6）
+### 4.6 原型代码拆分与遮挡（P1-6 — 已闭环）
 
-- 场景按钮、「测试遮挡」按钮、`plugins.prototype.*` 文案移入开发路由（如 `PluginViewPrototype.tsx`），正式 `PluginView` 只保留返回、标题、加载/错误/重新加载；
-- `occluded` 改为订阅宿主全局浮层计数（`Dialog` / `Menu` / `Select` 打开时递增），不由页面内按钮驱动；Button tooltip 是短暂 hint，不计入；
-- 新增 `plugins.view.*` 文案替换正式路径中的 `plugins.prototype.*`。
+- 迁移至声明式 UI 后已彻底移除 `PluginViewPrototype.tsx`、`pluginViewPrototype.ts`、`plugin-view-prototype` feature 与 `plugins.prototype.*` 文案，不再存在嵌入式原生子窗口及其遮挡兜底需求。
+- 正式 `PluginView` 保留返回、标题、状态徽章、`ui.render`/`ui.patch` 会话流、`PluginViewTree` 渲染与重新加载。
 
 ## 5. P2：健壮性
 

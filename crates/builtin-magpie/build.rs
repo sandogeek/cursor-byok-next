@@ -26,15 +26,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
 
-    let desktop_cargo = manifest_dir.join("../../apps/desktop/Cargo.toml");
-    println!("cargo:rerun-if-changed={}", desktop_cargo.display());
-    println!("cargo:rerun-if-env-changed=BUILTIN_MAGPIE_VERIFY_RELEASE");
-    let expected_nsh = read_expected_nsh_version(&desktop_cargo)?;
-
     let plugin_json_path = manifest_dir.join("plugin.json");
     let hashes_json_path = manifest_dir.join("hashes.json");
     println!("cargo:rerun-if-changed={}", plugin_json_path.display());
     println!("cargo:rerun-if-changed={}", hashes_json_path.display());
+    println!("cargo:rerun-if-env-changed=BUILTIN_MAGPIE_VERIFY_RELEASE");
 
     let plugin_bytes = fs::read(&plugin_json_path)?;
     let manifest: Value = serde_json::from_slice(&plugin_bytes)?;
@@ -45,17 +41,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let icon = required_string(&manifest, "/icon", "plugin.json icon")?;
 
     let ui_dir = manifest_dir.join("ui");
-    let ui_nsh_bytes = fs::read(ui_dir.join("nsh.json"))?;
-    let ui_nsh: Value = serde_json::from_slice(&ui_nsh_bytes)?;
-    let ui_version = required_string(&ui_nsh, "/version", "ui/nsh.json version")?;
-    if ui_version != version {
-        return Err(format!(
-            "plugin.json version ({version}) does not match ui/nsh.json version ({ui_version})"
-        )
-        .into());
-    }
-
-    let bundle_bytes = validate_ui_build(&ui_dir, &expected_nsh)?;
+    let sdk_src_dir = manifest_dir.join("../../packages/plugin-ui/src");
+    let bundle_bytes = validate_ui_build(&ui_dir, &sdk_src_dir)?;
 
     let mut package_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     package_files.insert("plugin.json".into(), plugin_bytes);
@@ -142,35 +129,20 @@ fn required_string<'a>(
         .ok_or_else(|| format!("builtin-magpie missing non-empty string {label}").into())
 }
 
-fn read_expected_nsh_version(desktop_cargo: &Path) -> Result<String, Box<dyn Error>> {
-    let text = fs::read_to_string(desktop_cargo)?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("nsh-core")
-            && let Some((_, quoted)) = rest.split_once('"')
-            && let Some((raw_ver, _)) = quoted.split_once('"')
-        {
-            let version = raw_ver.trim().trim_start_matches('=');
-            if !version.is_empty() {
-                return Ok(version.to_owned());
-            }
-        }
-    }
-    Err(format!(
-        "could not read nsh-core version from {}",
-        desktop_cargo.display()
-    )
-    .into())
-}
-
-fn validate_ui_build(ui_dir: &Path, expected_nsh: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let receipt_path = ui_dir.join(".nsh/build-receipt.json");
-    let bundle_path = ui_dir.join(".nsh/out/bundle.js");
+fn validate_ui_build(ui_dir: &Path, sdk_src_dir: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+    let receipt_path = ui_dir.join("dist/build-receipt.json");
+    let bundle_path = ui_dir.join("dist/bundle.js");
     println!("cargo:rerun-if-changed={}", receipt_path.display());
     println!("cargo:rerun-if-changed={}", bundle_path.display());
 
     let mut actual_inputs = BTreeMap::new();
-    collect_ui_inputs(ui_dir, ui_dir, &mut actual_inputs)?;
+    collect_inputs(ui_dir, ui_dir, None, &mut actual_inputs)?;
+    collect_inputs(
+        sdk_src_dir,
+        sdk_src_dir,
+        Some("plugin-ui"),
+        &mut actual_inputs,
+    )?;
 
     let receipt_bytes = fs::read(&receipt_path).map_err(|error| {
         format!(
@@ -188,20 +160,13 @@ fn validate_ui_build(ui_dir: &Path, expected_nsh: &str) -> Result<Vec<u8>, Box<d
     if receipt.get("schema").and_then(Value::as_u64) != Some(1) {
         return Err(format!("unsupported UI build receipt schema; {REBUILD_HINT}").into());
     }
+    if receipt.get("bundler").and_then(Value::as_str) != Some("esbuild") {
+        return Err(format!("UI build receipt has unexpected bundler; {REBUILD_HINT}").into());
+    }
     if receipt.get("release").and_then(Value::as_bool) != Some(true) {
         return Err(format!("UI build receipt is not release mode; {REBUILD_HINT}").into());
     }
-    let receipt_nsh = receipt
-        .get("nshVersion")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if receipt_nsh != expected_nsh {
-        return Err(format!(
-            "UI build receipt nshVersion '{receipt_nsh}' != expected '{expected_nsh}'; {REBUILD_HINT}"
-        )
-        .into());
-    }
-    if receipt.get("bundlePath").and_then(Value::as_str) != Some(".nsh/out/bundle.js") {
+    if receipt.get("bundlePath").and_then(Value::as_str) != Some("dist/bundle.js") {
         return Err(format!("UI build receipt has unexpected bundlePath; {REBUILD_HINT}").into());
     }
     let expected_inputs: BTreeMap<String, String> = receipt
@@ -219,7 +184,7 @@ fn validate_ui_build(ui_dir: &Path, expected_nsh: &str) -> Result<Vec<u8>, Box<d
 
     if expected_inputs != actual_inputs {
         return Err(format!(
-            "UI inputs changed since the last build (receipt inputs no longer match files under crates/builtin-magpie/ui); {REBUILD_HINT}"
+            "UI inputs changed since the last build (receipt inputs no longer match files under crates/builtin-magpie/ui or packages/plugin-ui/src); {REBUILD_HINT}"
         )
         .into());
     }
@@ -247,20 +212,19 @@ fn validate_ui_build(ui_dir: &Path, expected_nsh: &str) -> Result<Vec<u8>, Box<d
         )
         .into());
     }
-    if !bundle_text.contains("\"development\":false")
-        || bundle_text.contains("\"development\":true")
-    {
+    if bundle_text.contains("jsxDEV") {
         return Err(format!(
-            "UI bundle is not a release build (expected development:false); {REBUILD_HINT}"
+            "UI bundle appears to be a dev build (contains jsxDEV); {REBUILD_HINT}"
         )
         .into());
     }
     Ok(bundle_bytes)
 }
 
-fn collect_ui_inputs(
+fn collect_inputs(
     root: &Path,
     current: &Path,
+    prefix: Option<&str>,
     out: &mut BTreeMap<String, String>,
 ) -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed={}", current.display());
@@ -268,17 +232,21 @@ fn collect_ui_inputs(
     entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name();
-        if name == ".nsh" || name == ".DS_Store" {
+        if name == "dist" || name == ".nsh" || name == ".DS_Store" || name == "node_modules" {
             continue;
         }
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
         if meta.file_type().is_dir() {
-            collect_ui_inputs(root, &path, out)?;
+            collect_inputs(root, &path, prefix, out)?;
         } else if meta.file_type().is_file() {
             println!("cargo:rerun-if-changed={}", path.display());
             let rel = relative_unix_path(root, &path)?;
-            out.insert(rel, sha256_hex(&fs::read(&path)?));
+            let key = match prefix {
+                Some(prefix) => format!("{prefix}/{rel}"),
+                None => rel,
+            };
+            out.insert(key, sha256_hex(&fs::read(&path)?));
         }
     }
     Ok(())

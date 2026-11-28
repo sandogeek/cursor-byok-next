@@ -67,72 +67,6 @@ fn native(registry: &mut Registry) {
         .class::<Desktop>();
 }
 
-#[cfg(target_os = "macos")]
-fn restore_macos_ui_sets() {
-    nsh_platform_macos::set_ui_sets(vec![nsh_base::registry(), __nsh_native_module()]);
-}
-
-#[cfg(target_os = "macos")]
-fn restore_macos_components() {
-    nsh_platform_macos::set_components(__nsh_native_components_macos);
-}
-
-#[native_components(macos)]
-fn register_macos_components(components: &nsh_platform_macos::Components) {
-    plugins::view_host::macos::register(
-        components,
-        plugins::view_host::HostHooks {
-            restore_ui_sets: restore_macos_ui_sets,
-            restore_components: restore_macos_components,
-            _marker: std::marker::PhantomData,
-        },
-    );
-}
-
-#[cfg(target_os = "linux")]
-fn restore_linux_ui_sets() {
-    nsh_platform_linux::set_ui_sets(vec![nsh_base::registry(), __nsh_native_module()]);
-}
-
-#[cfg(target_os = "linux")]
-fn restore_linux_components() {
-    nsh_platform_linux::set_components(__nsh_native_components_linux);
-}
-
-#[native_components(linux)]
-fn register_linux_components(components: &nsh_platform_linux::Components) {
-    plugins::view_host::linux::register(
-        components,
-        plugins::view_host::HostHooks {
-            restore_ui_sets: restore_linux_ui_sets,
-            restore_components: restore_linux_components,
-            _marker: std::marker::PhantomData,
-        },
-    );
-}
-
-#[cfg(target_os = "windows")]
-fn restore_windows_ui_sets() {
-    nsh_platform_windows::set_ui_sets(vec![nsh_base::registry(), __nsh_native_module()]);
-}
-
-#[cfg(target_os = "windows")]
-fn restore_windows_components() {
-    nsh_platform_windows::set_components(__nsh_native_components_windows);
-}
-
-#[native_components(windows)]
-fn register_windows_components(components: &nsh_platform_windows::Components) {
-    plugins::view_host::windows::register(
-        components,
-        plugins::view_host::HostHooks {
-            restore_ui_sets: restore_windows_ui_sets,
-            restore_components: restore_windows_components,
-            _marker: std::marker::PhantomData,
-        },
-    );
-}
-
 /// Desktop shell settings shared with TSX.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
 pub struct DesktopState {
@@ -1016,15 +950,6 @@ pub struct PluginPackagePreview {
     pub archive_sha256: String,
 }
 
-/// Resolved JS bundle and asset directory for opening one declared plugin View.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct PluginViewBundle {
-    pub plugin_id: String,
-    pub view_id: String,
-    pub code: String,
-    pub asset_dir: Option<String>,
-}
-
 /// One form field value.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct PluginFormValue {
@@ -1151,22 +1076,74 @@ impl Plugins {
         Ok(host.snapshot().await.into())
     }
 
-    /// Loads one declared plugin UI View bundle and its optional asset base path.
-    pub async fn load_view_bundle(
+    /// Starts an isolated declarative UI VM session for one plugin view and returns its `sessionId`.
+    pub async fn open_view(
         this: Instance<Self>,
         plugin_id: String,
         view_id: String,
-    ) -> Result<PluginViewBundle, plugins::Error> {
+        appearance: String,
+        locale: String,
+    ) -> Result<String, plugins::Error> {
         let host = this.with(|plugins| Arc::clone(&plugins.inner));
-        let launch = host.view_bundle(&plugin_id, &view_id).await?;
-        Ok(PluginViewBundle {
-            plugin_id,
-            view_id,
-            code: launch.code,
-            asset_dir: launch
-                .asset_dir
-                .map(|path| path.to_string_lossy().into_owned()),
-        })
+        host.open_view(&plugin_id, &view_id, &appearance, &locale)
+            .await
+    }
+
+    /// Waits for and returns the next batch of validated JSON UI frames for `session_id`
+    /// (`[]` once closed).
+    pub async fn poll_view(
+        this: Instance<Self>,
+        session_id: String,
+    ) -> Result<Vec<String>, plugins::Error> {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        Ok(host.poll_view(&session_id).await)
+    }
+
+    /// Dispatches one UI event back into the plugin's UI VM (stale `rev` dropped cleanly).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "nsh #[methods] receives owned Instance and String arguments from JS"
+    )]
+    pub fn dispatch_view_event(
+        this: Instance<Self>,
+        session_id: String,
+        rev: u32,
+        node_id: String,
+        event: String,
+        data_json: Option<String>,
+    ) -> Result<(), plugins::Error> {
+        let data: serde_json::Value = match data_json {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)?,
+            _ => serde_json::json!({}),
+        };
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        host.dispatch_view_event(&session_id, u64::from(rev), &node_id, &event, &data);
+        Ok(())
+    }
+
+    /// Notifies a live plugin view VM of appearance or locale changes.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "nsh #[methods] receives owned Instance and String arguments from JS"
+    )]
+    pub fn set_view_env(
+        this: Instance<Self>,
+        session_id: String,
+        appearance: String,
+        locale: String,
+    ) {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        host.set_view_env(&session_id, &appearance, &locale);
+    }
+
+    /// Closes an active declarative UI VM session.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "nsh #[methods] receives owned Instance and String arguments from JS"
+    )]
+    pub fn close_view(this: Instance<Self>, session_id: String) {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        host.close_view(&session_id);
     }
 
     /// Applies the app's newer bundled version for an installed bundled plugin.
@@ -1591,7 +1568,6 @@ fn shared_plugin_host() -> std::result::Result<PluginHost, plugins::Error> {
     }
     let host = PluginHost::managed()?;
     let installed = PLUGIN_HOST.get_or_init(|| host.clone()).clone();
-    plugins::view_host::install_registry(installed.view_registry());
     Ok(installed)
 }
 

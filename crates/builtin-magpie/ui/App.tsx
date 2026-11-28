@@ -1,5 +1,15 @@
-import { host, mount, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { useEffect, useState } from "react";
+import {
+  Button,
+  Input,
+  List,
+  ListItem,
+  Stack,
+  Text,
+  createRoot,
+  plugin,
+  useHostParams,
+} from "@cursor-byok/plugin-ui";
 
 interface GatewayNote {
   id: string;
@@ -7,159 +17,156 @@ interface GatewayNote {
   body: string;
 }
 
-interface EventFrame {
-  event: string;
-  seq: number;
-  payload: { notes?: GatewayNote[] };
-}
-
-interface CallReply<T> {
-  ok: boolean;
-  seq: number;
-  result: T;
-}
-
-const params = host.params as { locale?: string; pluginId?: string; viewId?: string };
-const isZh = (params.locale ?? "").toLowerCase().startsWith("zh");
-
-const notes = signal<GatewayNote[]>([]);
-const titleDraft = signal("");
-const bodyDraft = signal("");
-const status = signal("");
-const saving = signal(false);
-
-const queuedEvents: EventFrame[] = [];
-let hydratedSeq: number | null = null;
-
-host.on("plugin.event", (raw) => {
-  const frame = raw as unknown as EventFrame;
-  if (frame.event !== "notes.changed") return;
-  if (hydratedSeq === null) {
-    queuedEvents.push(frame);
-    return;
-  }
-  if (frame.seq > hydratedSeq && Array.isArray(frame.payload?.notes)) {
-    hydratedSeq = frame.seq;
-    notes.set(frame.payload.notes);
-  }
-});
-
-async function hydrate() {
-  try {
-    await host.call("plugin.sub", { events: ["notes.changed"] });
-    const reply = await host.call<CallReply<{ notes: GatewayNote[] }>>("plugin.call", {
-      method: "notes.list",
-      params: {},
-    });
-    let latestSeq = reply.seq ?? 0;
-    let current = reply.result?.notes ?? [];
-    for (const queued of queuedEvents.splice(0, queuedEvents.length)) {
-      if (queued.seq > latestSeq && Array.isArray(queued.payload?.notes)) {
-        latestSeq = queued.seq;
-        current = queued.payload.notes;
-      }
-    }
-    hydratedSeq = latestSeq;
-    notes.set(current);
-  } catch (error) {
-    status.set(error instanceof Error ? error.message : String(error));
-  }
-}
-
-async function addNote() {
-  const title = titleDraft().trim();
-  if (!title || saving()) return;
-  saving.set(true);
-  status.set("");
-  try {
-    await host.call("plugin.call", {
-      method: "notes.save",
-      params: { title, body: bodyDraft().trim() },
-    });
-    titleDraft.set("");
-    bodyDraft.set("");
-  } catch (error) {
-    status.set(error instanceof Error ? error.message : String(error));
-  } finally {
-    saving.set(false);
-  }
-}
-
-async function clearNotes() {
-  if (saving()) return;
-  saving.set(true);
-  status.set("");
-  try {
-    await host.call("plugin.call", { method: "notes.clear", params: {} });
-  } catch (error) {
-    status.set(error instanceof Error ? error.message : String(error));
-  } finally {
-    saving.set(false);
-  }
+interface NotesChangedPayload {
+  notes?: GatewayNote[];
 }
 
 function MagpieOverview() {
+  const hostParams = useHostParams();
+  const isZh = (hostParams.locale ?? "").toLowerCase().startsWith("zh");
+
+  const [notes, setNotes] = useState<GatewayNote[]>([]);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [bodyDraft, setBodyDraft] = useState("");
+  const [status, setStatus] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const queued: Array<{ seq: number; notes?: GatewayNote[] }> = [];
+    let hydratedSeq: number | null = null;
+
+    const unsubscribe = plugin.on("notes.changed", (frame) => {
+      const payload = frame.payload as NotesChangedPayload | null | undefined;
+      if (hydratedSeq === null) {
+        queued.push({ seq: frame.seq, notes: payload?.notes });
+        return;
+      }
+      if (frame.seq > hydratedSeq && Array.isArray(payload?.notes)) {
+        hydratedSeq = frame.seq;
+        setNotes(payload.notes);
+      }
+    });
+
+    void (async () => {
+      try {
+        await plugin.sub(["notes.changed"]);
+        const reply = await plugin.callWithSeq<{ notes: GatewayNote[] }>("notes.list", {});
+        if (!active) return;
+        let latestSeq = reply.seq ?? 0;
+        let current = reply.result?.notes ?? [];
+        for (const item of queued) {
+          if (item.seq > latestSeq && Array.isArray(item.notes)) {
+            latestSeq = item.seq;
+            current = item.notes;
+          }
+        }
+        hydratedSeq = latestSeq;
+        setNotes(current);
+      } catch (error) {
+        if (active) {
+          setStatus(error instanceof Error ? error.message : String(error));
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  async function addNote() {
+    const title = titleDraft.trim();
+    if (!title || saving) return;
+    setSaving(true);
+    setStatus("");
+    try {
+      await plugin.call("notes.save", { title, body: bodyDraft.trim() });
+      setTitleDraft("");
+      setBodyDraft("");
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function clearNotes() {
+    if (saving) return;
+    setSaving(true);
+    setStatus("");
+    try {
+      await plugin.call("notes.clear", {});
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
-    <Scroll class="flex-1 bg-background p-4" contentClass="gap-3">
-      <View class="gap-1 rounded-(--radius) border border-border bg-card p-3">
-        <Text role="header" class="text-sm font-semibold text-foreground">
+    <Stack gap="md">
+      <Stack surface="card" padding="md" gap="xs">
+        <Text variant="title" role="header">
           {isZh ? "Magpie 工作区备注" : "Magpie Workspace Notes"}
         </Text>
-        <Text class="text-xs text-muted-foreground">
+        <Text variant="caption" tone="muted">
           {isZh
-            ? "保存在插件沙箱文件系统（context.fs）中，并通过原生通信桥实时同步。"
-            : "Stored in the isolated plugin filesystem (context.fs) and synced over HostChannel."}
+            ? "保存在插件沙箱文件系统（context.fs）中，并通过声明式协议同步。"
+            : "Stored in the isolated plugin filesystem (context.fs) and synced over the declarative UI bridge."}
         </Text>
-      </View>
+      </Stack>
 
-      <View class="gap-2 rounded-(--radius) border border-border bg-card p-3">
+      <Stack surface="card" padding="md" gap="sm">
         <Input
-          value={titleDraft()}
+          value={titleDraft}
           placeholder={isZh ? "标题（例如：主网关维护窗口）" : "Title (e.g. Primary gateway note)"}
-          onChange={({ value }) => titleDraft.set(value)}
-          class="rounded-(--radius) border border-border px-2.5 py-1.5 text-sm text-foreground"
+          onChange={setTitleDraft}
         />
         <Input
-          value={bodyDraft()}
+          value={bodyDraft}
           placeholder={isZh ? "备注详情（可选）" : "Details (optional)"}
-          onChange={({ value }) => bodyDraft.set(value)}
-          class="rounded-(--radius) border border-border px-2.5 py-1.5 text-sm text-foreground"
+          onChange={setBodyDraft}
         />
-        <View class="flex-row gap-2">
+        <Stack direction="row" gap="sm">
           <Button
-            disabled={saving() || !titleDraft().trim()}
-            onPress={() => { void addNote(); }}
-            class="rounded-(--radius) bg-primary px-3 py-1.5"
-          >
-            <Text class="text-sm text-primary-foreground">{isZh ? "保存备注" : "Save note"}</Text>
-          </Button>
+            variant="primary"
+            label={isZh ? "保存备注" : "Save note"}
+            disabled={saving || !titleDraft.trim()}
+            loading={saving}
+            onPress={() => {
+              void addNote();
+            }}
+          />
           <Button
-            disabled={saving() || notes().length === 0}
-            onPress={() => { void clearNotes(); }}
-            class="rounded-(--radius) border border-border px-3 py-1.5"
-          >
-            <Text class="text-sm text-foreground">{isZh ? "清空" : "Clear"}</Text>
-          </Button>
-        </View>
-      </View>
+            variant="secondary"
+            label={isZh ? "清空" : "Clear"}
+            disabled={saving || notes.length === 0}
+            onPress={() => {
+              void clearNotes();
+            }}
+          />
+        </Stack>
+      </Stack>
 
-      <If when={status()}>
-        <Text class="text-xs text-destructive">{status()}</Text>
-      </If>
+      {status ? (
+        <Text variant="caption" tone="destructive" role="alert">
+          {status}
+        </Text>
+      ) : null}
 
-      <Each of={notes()} key={(item) => item.id}>
-        {(item) => (
-          <View class="gap-1 rounded-(--radius) border border-border bg-card p-3">
-            <Text class="text-sm font-semibold text-foreground">{item().title}</Text>
-            <If when={item().body}>
-              <Text class="text-xs text-muted-foreground">{item().body}</Text>
-            </If>
-          </View>
-        )}
-      </Each>
-    </Scroll>
+      <List emptyText={isZh ? "暂无备注" : "No notes yet"}>
+        {notes.map((item) => (
+          <ListItem
+            key={item.id}
+            title={item.title}
+            subtitle={item.body || undefined}
+          />
+        ))}
+      </List>
+    </Stack>
   );
 }
 
-void hydrate();
-mount(() => <MagpieOverview />);
+createRoot("overview").render(<MagpieOverview />);

@@ -11,7 +11,7 @@ struct Timer<'js> {
     interval: Option<Duration>,
     callback: Function<'js>,
 }
-pub(super) struct Timers<'js> {
+pub(in crate::plugins) struct Timers<'js> {
     entries: RefCell<BTreeMap<u64, Timer<'js>>>,
     sequence: Cell<u64>,
 }

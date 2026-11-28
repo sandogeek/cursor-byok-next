@@ -1,6 +1,7 @@
 //! Minimal globals. No NSH, Node, filesystem, process or ambient networking.
 use rquickjs::{Ctx, Exception, Function};
-pub(super) fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+use std::time::Instant;
+pub(in crate::plugins) fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     let parse_url = Function::new(
         ctx.clone(),
         |ctx: Ctx<'_>, input: String| -> rquickjs::Result<String> {
@@ -23,10 +24,16 @@ pub(super) fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
         tracing::info!(target: "plugin", level, message, "plugin console");
     })?;
     ctx.globals().set("__log", log)?;
+    let started = Instant::now();
+    let perf_now = Function::new(ctx.clone(), move || -> f64 {
+        started.elapsed().as_secs_f64() * 1000.0
+    })?;
+    ctx.globals().set("__perfNow", perf_now)?;
     ctx.eval::<(), _>(r"
 (() => {
- const parse = globalThis.__url, log = globalThis.__log;
- delete globalThis.__url; delete globalThis.__log;
+ const parse = globalThis.__url, log = globalThis.__log, perfNow = globalThis.__perfNow;
+ delete globalThis.__url; delete globalThis.__log; delete globalThis.__perfNow;
+ globalThis.performance = { now: () => perfNow() };
  globalThis.URL = class URL {
    constructor(value) { Object.assign(this, JSON.parse(parse(String(value)))); }
    toString() { return this.href; }

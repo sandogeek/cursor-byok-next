@@ -49,7 +49,11 @@ const plugins = {
   submitForm: async (): Promise<PluginFormResult> => ({ added: 0, updated: 0 }),
   deleteResource: async (): Promise<PluginSnapshot> => ({ runtimeReady: false, plugins: [] }),
   refreshCatalog: async (): Promise<PluginSnapshot> => ({ runtimeReady: false, plugins: [] }),
-  loadViewBundle: async () => ({ pluginId: "dev.cursorbyoknext.plugins.magpie", viewId: "overview", code: "export default 1;" }),
+  openView: async () => "visual-session-1",
+  pollView: async () => [],
+  dispatchViewEvent: async () => undefined,
+  setViewEnv: async () => undefined,
+  closeView: async () => undefined,
 };
 const sampleCall: CallRecord = {
   callId: "call-1",

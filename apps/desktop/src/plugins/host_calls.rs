@@ -18,8 +18,12 @@ use tokio::sync::{Mutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Error, Result, invocation::InvocationState, manifest::ResourceOriginPolicy, origin,
-    plugin_fs::PluginFs, wire,
+    Error, Result,
+    invocation::{HostFailureKind, InvocationState},
+    manifest::ResourceOriginPolicy,
+    origin,
+    plugin_fs::PluginFs,
+    wire,
 };
 use crate::calls::CallRecorder;
 
@@ -70,9 +74,24 @@ pub(super) struct NetworkRequest {
     pub(super) recorder: Option<CallRecorder>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProxyMode {
+    Env,
+    Direct,
+}
+
 /// Wraps a failed plugin network request, keeping reqwest's own error (and
-/// therefore its whole source chain) instead of flattening it into a string.
-fn provider_error(error: reqwest::Error) -> Error {
+/// therefore its whole source chain) instead of flattening it into a string,
+/// while recording a safe host-observed category on `invocation`.
+fn provider_error(invocation: &InvocationState, error: reqwest::Error) -> Error {
+    let kind = if error.is_timeout() {
+        HostFailureKind::NetworkTimeout
+    } else if error.is_connect() {
+        HostFailureKind::NetworkConnect
+    } else {
+        HostFailureKind::NetworkRequest
+    };
+    invocation.record_host_failure(kind);
     Error::context("plugin network request failed".to_owned(), error)
 }
 
@@ -90,6 +109,9 @@ pub(super) struct HostContext {
     streams: Arc<Mutex<HashMap<String, OpenStream>>>,
     /// Built on the first network call so a plugin with none never pays for it.
     http: OnceLock<reqwest::Client>,
+    /// Separate client with proxies disabled so loopback gateways never route
+    /// through environment proxy variables.
+    http_direct: OnceLock<reqwest::Client>,
     fs: Option<PluginFs>,
     view_emitter: Option<ViewEmitter>,
     #[cfg(test)]
@@ -150,6 +172,7 @@ impl HostContext {
             resource_origin: resource_origin.is_allowed(),
             streams: Arc::new(Mutex::new(HashMap::new())),
             http: OnceLock::new(),
+            http_direct: OnceLock::new(),
             fs: None,
             view_emitter: None,
             #[cfg(test)]
@@ -281,6 +304,7 @@ impl HostContext {
         let allowed_static_host = url.scheme() == "https"
             && invocation.is_static_host_allowed(&self.network_hosts, &host);
         if !(allowed_static_host || (self.resource_origin && allowed_origin)) {
+            invocation.record_host_failure(HostFailureKind::AccessDenied);
             if url.scheme() != "https" && !self.resource_origin {
                 return Err(Error::Config(
                     "plugin network URL must be HTTPS without credentials".into(),
@@ -291,7 +315,12 @@ impl HostContext {
                 self.plugin_id
             )));
         }
-        let client = self.http_client()?;
+        let proxy_mode = if is_loopback_host(&url) {
+            ProxyMode::Direct
+        } else {
+            ProxyMode::Env
+        };
+        let client = self.http_client(proxy_mode)?;
         let mut request = client.request(method, url);
         for (name, value) in headers {
             request = request.header(name, value);
@@ -308,17 +337,25 @@ impl HostContext {
         Ok((request, recorder))
     }
 
-    fn http_client(&self) -> Result<&reqwest::Client> {
-        if let Some(client) = self.http.get() {
+    fn http_client(&self, proxy_mode: ProxyMode) -> Result<&reqwest::Client> {
+        let slot = match proxy_mode {
+            ProxyMode::Direct => &self.http_direct,
+            ProxyMode::Env => &self.http,
+        };
+        if let Some(client) = slot.get() {
             return Ok(client);
         }
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(HTTP_CONNECT_TIMEOUT)
-            .pool_idle_timeout(HTTP_POOL_IDLE_TIMEOUT)
+            .pool_idle_timeout(HTTP_POOL_IDLE_TIMEOUT);
+        if proxy_mode == ProxyMode::Direct {
+            builder = builder.no_proxy();
+        }
+        let client = builder
             .build()
             .map_err(|error| Error::context("cannot build plugin HTTP client".to_owned(), error))?;
-        Ok(self.http.get_or_init(|| client))
+        Ok(slot.get_or_init(|| client))
     }
 
     pub(super) async fn request(
@@ -375,7 +412,7 @@ impl HostContext {
         let request = request.timeout(timeout);
         let mut response = tokio::select! {
             () = invocation.cancelled() => return Err(Error::Cancelled),
-            response = request.send() => response.map_err(provider_error)?,
+            response = request.send() => response.map_err(|error| provider_error(invocation, error))?,
         };
         let status = response.status().as_u16();
         if let Some(recorder) = &recorder {
@@ -391,6 +428,7 @@ impl HostContext {
             .zip(u64::try_from(MAX_NETWORK_RESPONSE_BYTES).ok())
             .is_some_and(|(size, max)| size > max)
         {
+            invocation.record_host_failure(HostFailureKind::ResponseTooLarge);
             return Err(response_too_large());
         }
         let headers = header_map(&response);
@@ -398,10 +436,11 @@ impl HostContext {
         loop {
             let chunk = tokio::select! {
                 () = invocation.cancelled() => return Err(Error::Cancelled),
-                chunk = response.chunk() => chunk.map_err(provider_error)?,
+                chunk = response.chunk() => chunk.map_err(|error| provider_error(invocation, error))?,
             };
             let Some(chunk) = chunk else { break };
             if chunk.len() > MAX_NETWORK_RESPONSE_BYTES.saturating_sub(body.len()) {
+                invocation.record_host_failure(HostFailureKind::ResponseTooLarge);
                 return Err(response_too_large());
             }
             body.extend_from_slice(&chunk);
@@ -434,12 +473,13 @@ impl HostContext {
         let response = tokio::select! {
             () = cancellation.cancelled() => return Err(Error::Cancelled),
             () = tokio::time::sleep(timeout) => {
+                invocation.record_host_failure(HostFailureKind::NetworkTimeout);
                 return Err(Error::Provider(format!(
                     "plugin network stream request timed out after {} milliseconds",
                     timeout.as_millis()
                 )));
             }
-            response = request.send() => response.map_err(provider_error)?,
+            response = request.send() => response.map_err(|error| provider_error(invocation, error))?,
         };
         let status = response.status().as_u16();
         if let Some(recorder) = &recorder {
@@ -772,10 +812,44 @@ fn dispatch_fs(fs: &PluginFs, method: &str, params: &Value) -> Result<Value> {
     }
 }
 
+fn is_loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 fn required_param_str<'a>(params: &'a Value, field: &str) -> Result<&'a str> {
     params.get(field).and_then(Value::as_str).ok_or_else(|| {
         Error::Config(format!(
             "missing or invalid plugin host parameter '{field}'"
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn loopback_detection_matches_local_hosts_and_ignores_remote_hosts() {
+        for raw in [
+            "http://127.0.0.1:3425/v1/models",
+            "http://localhost:3425/v1/models",
+            "http://LOCALHOST/v1/models",
+            "http://[::1]:3425/v1/models",
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert!(is_loopback_host(&url), "expected loopback for {raw}");
+        }
+        for raw in [
+            "https://api.example.com/v1/models",
+            "http://192.168.1.2:3425/v1/models",
+        ] {
+            let url = url::Url::parse(raw).unwrap();
+            assert!(!is_loopback_host(&url), "expected non-loopback for {raw}");
+        }
+    }
 }

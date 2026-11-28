@@ -294,17 +294,6 @@ impl PluginFs {
                 .any(|ro_prefix| ro_prefix.starts_with(&prefix) || prefix.starts_with(ro_prefix))
     }
 
-    pub(crate) fn resolve_existing_dir(&self, rel: &str) -> Result<PathBuf> {
-        let canonical = self.resolve_existing_path(rel)?;
-        let meta = fs::symlink_metadata(&canonical)?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err(Error::Config(format!(
-                "plugin path '{rel}' is not a directory"
-            )));
-        }
-        Ok(canonical)
-    }
-
     fn canonical_root(&self) -> Result<PathBuf> {
         let meta = fs::symlink_metadata(&self.package_dir)?;
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {

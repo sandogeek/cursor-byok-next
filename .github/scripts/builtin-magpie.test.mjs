@@ -5,30 +5,18 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   buildReceipt,
+  collectSdkInputs,
   collectUiInputs,
   mergeRecordedHashes,
-  parseExpectedNshVersion,
-  parseNshVersion,
   sha256Hex,
 } from "./builtin-magpie.mjs";
 
-test("parseNshVersion and parseExpectedNshVersion extract pinned SemVer", () => {
-  assert.equal(parseNshVersion("nsh 0.7.2 (0c29b5e)\n"), "0.7.2");
-  assert.throws(() => parseNshVersion("unknown"), /unexpected `nsh --version` output/);
-
-  assert.equal(
-    parseExpectedNshVersion('nsh-core = "=0.7.2"\nnsh-engine = { version = "=0.7.2" }\n'),
-    "0.7.2",
-  );
-  assert.throws(() => parseExpectedNshVersion("[dependencies]\n"), /nsh-core/);
-});
-
-test("collectUiInputs skips .nsh and .DS_Store and hashes UI sources deterministically", () => {
+test("collectUiInputs skips dist, .nsh, and .DS_Store and hashes UI sources deterministically", () => {
   const dir = mkdtempSync(join(tmpdir(), "magpie-ui-inputs-"));
   try {
-    mkdirSync(join(dir, ".nsh/out"), { recursive: true });
+    mkdirSync(join(dir, "dist"), { recursive: true });
     mkdirSync(join(dir, "assets"), { recursive: true });
-    writeFileSync(join(dir, ".nsh/out/bundle.js"), "ignored");
+    writeFileSync(join(dir, "dist/bundle.js"), "ignored");
     writeFileSync(join(dir, ".DS_Store"), "ignored");
     writeFileSync(join(dir, "App.tsx"), "export const app = 1;");
     writeFileSync(join(dir, "assets/bg.svg"), "<svg/>");
@@ -39,13 +27,25 @@ test("collectUiInputs skips .nsh and .DS_Store and hashes UI sources determinist
     assert.equal(inputs["assets/bg.svg"], sha256Hex(Buffer.from("<svg/>")));
 
     const receipt = buildReceipt({
-      nshVersion: "0.7.2",
       bundleSha256: sha256Hex(Buffer.from("bundle")),
       inputs,
     });
     assert.equal(receipt.schema, 1);
+    assert.equal(receipt.bundler, "esbuild");
     assert.equal(receipt.release, true);
-    assert.equal(receipt.bundlePath, ".nsh/out/bundle.js");
+    assert.equal(receipt.bundlePath, "dist/bundle.js");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("collectSdkInputs keys SDK source files under plugin-ui/ prefix", () => {
+  const dir = mkdtempSync(join(tmpdir(), "magpie-sdk-inputs-"));
+  try {
+    writeFileSync(join(dir, "index.ts"), "export {};\n");
+    const inputs = collectSdkInputs(dir);
+    assert.deepEqual(Object.keys(inputs), ["plugin-ui/index.ts"]);
+    assert.equal(inputs["plugin-ui/index.ts"], sha256Hex(Buffer.from("export {};\n")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

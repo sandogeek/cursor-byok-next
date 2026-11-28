@@ -466,7 +466,7 @@ apps/desktop/
 
 | 问题 | 说明 |
 | --- | --- |
-| 子引擎如何隔离 `cursor-byok-next/native` | **当前方案（过渡）**：`IsolationGuard` 在 `AppView::new` 与 `load()` 期间把进程级 `ui_sets`/`components` 换成 `nsh_base::registry()` + 空组件表。`AppView::load` 把当时的 `ui_sets()` 按值克隆进 `EngineConfig`，子 VM 用这份快照建私有 `ModuleTable`，之后同步与异步的 `import` / `nativeModule` 都查该表，看不到宿主模块。NSH 0.6.1 的 `AppOptions` 不能按实例覆盖 `ui_sets`，也不能转发 `EngineConfig.context`，所以活的 `plugin-nsh-view` 仍依赖这段进程级切换；按调用方引擎身份拒绝 `#[class]` 在真实窗口里接不上，不作为纵深防御。正式开放第三方 View 前须覆盖 §11.2 的异步 `nativeModule` / 动态 import / `plugin-nsh-view` 嵌套验收。终态仍是 NSH 补丁支持 per-view `ui_sets`。 |
+| 子引擎如何隔离 `cursor-byok-next/native` | **最终方案（已实施）**：采用声明式 UI 方案（见 [PLUGIN_DECLARATIVE_UI.md](PLUGIN_DECLARATIVE_UI.md)）。插件 View 不再启动原生 `AppView` 或嵌入 NSH 子引擎，而是在独立的 QuickJS UI VM（`64 MiB` heap / `512 KiB` stack / `10s` loadBudget / `2s` callBudget，无模块加载器及 `fetch`/`fs`/原生模块）中运行 React + `@cursor-byok/plugin-ui`，通过 `ui.render` / `ui.patch` 发送 13 类白名单声明式节点树给宿主 `PluginViewTree` 渲染，并经宿主 Rust 校验后通过 `plugin.*` 通道调用后台方法与订阅事件。已彻底移除 `IsolationGuard`、`view_host/{macos,linux,windows}.rs` 与 `vendor/nsh/`。 |
 | 应用升级携带新版 Magpie 时怎么办 | 自动替换会绕过 §8.2 的更新确认；不替换则用户可能长期停在旧版。可选：仅提示、仅对随应用分发来源自动更新、或把 Magpie 的权限视为应用自身的延伸 |
 | `~/.cursor-byok-next/plugins/` 中被篡改的 Magpie | 已由 §5.1 的内嵌哈希校验处理：哈希不符即降级为「用户安装」并提示未验证。剩余待定：降级后是否还需阻止加载 |
 | 现有测试的迁移 | `catalog::tests::embedded_magpie_ignores_installed_manifests_and_source` 等用例断言的正是「只读内嵌、不读盘」，与统一加载相反，需要重写而非保留 |

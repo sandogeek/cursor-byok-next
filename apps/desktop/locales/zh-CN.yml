@@ -142,6 +142,7 @@ plugins:
     statusError: 已停止
     reload: 重新加载
     errorTitle: 插件视图已停止
+    actionTimeout: 操作响应超时，已重置状态。
   resources:
     retry: 重试读取已保存项
     empty: 还没有保存项。填写表单后保存。
@@ -165,20 +166,6 @@ plugins:
     remove:
       title: 移除这项保存的内容？
       body: 只会删除本应用为该插件保存的凭证和目录缓存，不影响 Cursor 官方配置。
-  prototype:
-    open: 预览 NSH 子视图…
-    title: 嵌入式 NSH 视图原型
-    statusLoading: 加载中
-    statusReady: 运行中
-    statusError: 已停止
-    scenarioNormal: 正常视图
-    scenarioLoop: 死循环测试
-    scenarioOom: 内存超限测试
-    testOverlay: 遮挡弹窗测试
-    reload: 重新加载
-    errorTitle: 插件子视图已终止
-    overlayTitle: 宿主遮挡弹窗
-    overlayBody: 弹窗打开期间，原生子视图会切换为兜底占位/截图，避免遮挡宿主浮层；关闭后恢复实时视图。
 
 plugin:
   error:

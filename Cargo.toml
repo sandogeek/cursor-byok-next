@@ -7,14 +7,6 @@ members = [
 ]
 resolver = "3"
 
-# Desktop AppView in 0.7.2 opens an implicit window for a plain JS `mount()`.
-# Plugin views must stay inside the host; these crates add AppOptions.inline_root
-# (same as nsh-platform-gpui). Drop when NSH ships that field on macOS/Linux/Windows.
-[patch.crates-io]
-nsh-platform-macos = { path = "vendor/nsh/nsh-platform-macos" }
-nsh-platform-linux = { path = "vendor/nsh/nsh-platform-linux" }
-nsh-platform-windows = { path = "vendor/nsh/nsh-platform-windows" }
-
 [workspace.package]
 # nsh-core / nsh-base 0.6 need 1.97.
 rust-version = "1.97"

@@ -6,8 +6,8 @@ import type {
   HarnessState,
   PluginPackagePreview,
   PluginSnapshot,
-  PluginViewBundle,
 } from "cursor-byok-next/native";
+import { applyPatch, sanitizeEvents, sanitizeProps, type ViewNode } from "./src/ui/pluginViewProtocol";
 
 const missing: HarnessState = {
   platform: "macos",
@@ -244,13 +244,51 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
           };
           return catalog;
         },
-        "plugins.loadViewBundle": ({ pluginId, viewId }: { pluginId: string; viewId: string }): PluginViewBundle => {
+        "plugins.openView": ({ pluginId, viewId }: { pluginId: string; viewId: string }) => {
           calls.push(`view:${pluginId}:${viewId}`);
-          return {
-            pluginId,
-            viewId,
-            code: "export default 1;",
-          };
+          return `${pluginId}:${viewId}:session-1`;
+        },
+        "plugins.pollView": async ({ sessionId }: { sessionId: string }): Promise<string[]> => {
+          const seenKey = `polled:${sessionId}`;
+          if (calls.includes(seenKey)) return [];
+          calls.push(seenKey);
+          const viewId = sessionId.split(":")[1] ?? "overview";
+          return [
+            JSON.stringify({
+              type: "ui.render",
+              version: 1,
+              viewId,
+              rev: 1,
+              tree: {
+                type: "Stack",
+                props: { gap: "sm" },
+                children: [
+                  { type: "Text", key: "heading", children: [`Declarative:${viewId}:0`] },
+                  {
+                    type: "Button",
+                    key: "inc",
+                    props: { label: "触发增量更新" },
+                    events: { onPress: "h_inc" },
+                  },
+                ],
+              },
+            }),
+          ];
+        },
+        "plugins.dispatchViewEvent": ({
+          sessionId,
+          rev,
+          event,
+        }: {
+          sessionId: string;
+          rev: number;
+          event: string;
+        }) => {
+          calls.push(`viewEvent:${sessionId}:${rev}:${event}`);
+        },
+        "plugins.setViewEnv": () => undefined,
+        "plugins.closeView": ({ sessionId }: { sessionId: string }) => {
+          calls.push(`viewClose:${sessionId}`);
         },
         "calls.snapshot": () => log,
         "calls.detail": ({ callId }: { callId: string }) => {
@@ -349,6 +387,36 @@ test("插件页显示 Magpie 目录且不含密钥", async () => {
   expect(app.texts().join("\n")).not.toContain("privateData");
   await app.press("刷新目录");
   expect(calls).toEqual(["refreshCatalog"]);
+});
+
+test("插件页刷新目录进行中时仅刷新按钮显示加载且禁用保存与视图入口", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls, magpieReady);
+  let finishRefresh: ((snapshot: PluginSnapshot) => void) | undefined;
+  (setup.host.handlers as Record<string, unknown>)["plugins.refreshCatalog"] = () => {
+    calls.push("refreshCatalog");
+    return new Promise<PluginSnapshot>((resolve) => {
+      finishRefresh = resolve;
+    });
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("插件配置");
+  const pressing = app.press("刷新目录");
+  try {
+    await app.waitUntil(() => app.texts().includes("处理中…"));
+    expect(calls).toEqual(["refreshCatalog"]);
+    expect(app.enabled("保存连接")).toBe(false);
+    expect(app.enabled("工作区视图…")).toBe(false);
+    expect(app.texts()).toContain("保存连接");
+    expect(app.texts()).toContain("处理中…");
+  } finally {
+    finishRefresh?.(magpieReady);
+    await pressing;
+  }
+  await app.waitUntil(() => app.enabled("保存连接"));
+  expect(app.enabled("工作区视图…")).toBe(true);
+  expect(app.texts()).toContain("刷新目录");
+  expect(app.texts()).not.toContain("操作响应超时，已重置状态。");
 });
 
 test("插件虚拟机加载失败可重试", async () => {
@@ -664,12 +732,57 @@ test("Windows 与 Linux 关闭窗口隐藏到托盘且可重新打开", async ()
   }
 });
 
-test("插件页可打开声明的 NSH 视图并返回卡片", async () => {
-  const app = await open("./test-fixtures/App.tsx", options(ready, [], magpieReady));
+test("插件页可打开声明式视图、交互并安全返回卡片", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls, magpieReady);
+  const batches: string[][] = [
+    [
+      JSON.stringify({
+        type: "ui.render",
+        version: 1,
+        viewId: "overview",
+        rev: 1,
+        tree: {
+          type: "Stack",
+          props: { gap: "sm" },
+          children: [
+            { type: "Text", key: "heading", children: ["Declarative:0"] },
+            {
+              type: "Button",
+              key: "inc",
+              props: { label: "增量更新", disabled: true },
+              events: { onPress: "h_inc" },
+            },
+          ],
+        },
+      }),
+    ],
+    [
+      JSON.stringify({
+        type: "ui.patch",
+        version: 1,
+        viewId: "overview",
+        baseRev: 1,
+        rev: 2,
+        ops: [
+          { op: "text", path: "root/heading/0", value: "Declarative:1" },
+          { op: "update", path: "root/inc", props: { label: "增量更新", disabled: false } },
+        ],
+      }),
+    ],
+  ];
+  setup.host.handlers["plugins.pollView"] = async () => batches.shift() ?? [];
+
+  const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("插件配置");
   await app.press("工作区视图…");
   expect(app.texts()).toContain("工作区视图…");
+  expect(app.texts()).toContain("Declarative:1");
+  expect(app.texts()).not.toContain("Declarative:0");
+  await app.press("增量更新");
+  expect(calls).toContain("viewEvent:dev.cursorbyoknext.plugins.magpie:overview:session-1:2:h_inc");
   await app.press("返回");
+  expect(calls).toContain("viewClose:dev.cursorbyoknext.plugins.magpie:overview:session-1");
   expect(app.texts()).toContain("Magpie");
 });
 
@@ -789,4 +902,67 @@ test("卸载运行中插件时显示任务警告并尊重保留或删除数据�
   await app.press("id:plugins-remove-data");
   await app.press("确认卸载");
   expect(calls).toContain("uninstall:dev.example.busy:true");
+});
+
+test("pluginViewProtocol 过滤未知属性并正确应用增量补丁", () => {
+  const cleanButton = sanitizeProps("Button", {
+    label: "Save",
+    variant: "primary",
+    maliciousProp: "drop-me",
+    class: "bg-red-500",
+  });
+  expect(cleanButton).toEqual({ label: "Save", variant: "primary" });
+
+  const clamped = sanitizeProps("Progress", { value: 2.5, label: "x".repeat(5000) });
+  expect(clamped.value).toBe(1);
+  expect((clamped.label as string).length).toBe(4096);
+
+  expect(sanitizeProps("UnknownWidget", { foo: "bar" })).toEqual({});
+  expect(sanitizeEvents({ onPress: "h_1", onHover: "h_2" })).toEqual({ onPress: "h_1" });
+
+  const initial: ViewNode = {
+    type: "Stack",
+    children: [
+      { type: "Text", key: "heading", children: ["Count:0"] },
+      {
+        type: "Button",
+        key: "save",
+        props: { label: "Save", disabled: true },
+        events: { onPress: "h_save" },
+      },
+      {
+        type: "List",
+        key: "list",
+        children: [
+          { type: "ListItem", key: "a", props: { title: "a" } },
+          { type: "ListItem", key: "b", props: { title: "b" } },
+        ],
+      },
+    ],
+  };
+  const patched = applyPatch(initial, [
+    { op: "text", path: "root/heading/0", value: "Count:1" },
+    { op: "move", path: "root/list/b", toParentPath: "root/list", toIndex: 0 },
+    {
+      op: "insert",
+      parentPath: "root/list",
+      index: 2,
+      node: { type: "ListItem", key: "c", props: { title: "c" } },
+    },
+    { op: "update", path: "root/heading", props: { tone: "success" } },
+    { op: "update", path: "root/save", props: { label: "Save", disabled: false } },
+    { op: "remove", path: "root/list/a" },
+  ]);
+  expect((patched.children![0] as ViewNode).children![0]).toBe("Count:1");
+  expect((patched.children![0] as ViewNode).props?.tone).toBe("success");
+  const saveButton = patched.children![1] as ViewNode;
+  expect(saveButton.props).toEqual({ label: "Save", disabled: false });
+  expect(saveButton.events).toEqual({ onPress: "h_save" });
+  const eventsOnly = applyPatch(patched, [
+    { op: "update", path: "root/save", events: { onPress: "h_save_2" } },
+  ]);
+  expect((eventsOnly.children![1] as ViewNode).props).toEqual({ label: "Save", disabled: false });
+  expect((eventsOnly.children![1] as ViewNode).events).toEqual({ onPress: "h_save_2" });
+  const listChildren = (patched.children![2] as ViewNode).children as ViewNode[];
+  expect(listChildren.map((c) => c.key)).toEqual(["b", "c"]);
 });

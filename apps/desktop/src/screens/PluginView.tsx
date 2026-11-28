@@ -1,69 +1,47 @@
-import {
-  colorScheme,
-  createMotion,
-  locale,
-  nativeComponent,
-  resource,
-  signal,
-  Text,
-  View,
-  type NativeComponentRef,
-} from "nsh";
+import { cleanup, colorScheme, createMotion, effect, locale, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import type { PluginViewBundle } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
 import { motion } from "../ui/motion";
-import { hostOverlayOpen } from "../ui/overlay";
+import { applyPatch, type JsonValue, type PatchOp, type ViewNode } from "../ui/pluginViewProtocol";
+import { PluginViewTree } from "../ui/PluginViewTree";
 import { StatusBadge, Surface } from "../ui/Surface";
 
-interface PluginNshViewSource {
-  code: string;
-  assetDir?: string;
-  params: Record<string, unknown>;
+export interface PluginViewSessionClient {
+  openView(pluginId: string, viewId: string, appearance: string, locale: string): Promise<string>;
+  pollView(sessionId: string): Promise<string[]>;
+  dispatchViewEvent(
+    sessionId: string,
+    rev: number,
+    nodeId: string,
+    event: string,
+    dataJson?: string | null,
+  ): Promise<void> | void;
+  setViewEnv(sessionId: string, appearance: string, locale: string): Promise<void> | void;
+  closeView(sessionId: string): Promise<void> | void;
 }
 
-interface PluginNshViewProps {
-  source: PluginNshViewSource;
-  appearance?: "system" | "light" | "dark";
-  locale?: string;
-  occluded?: boolean;
-}
-
-interface PluginNshViewEvents {
-  ready: { generation: number };
-  error: { message: string; fatal: boolean };
-  call: { method: string; seq: number };
-}
-
-const NativePluginView = nativeComponent<PluginNshViewProps, PluginNshViewEvents>(
-  "plugin-nsh-view",
-  {
-    props: ["source", "appearance", "locale", "occluded"],
-    events: ["ready", "error", "call"],
-  },
-);
+type InboundFrame =
+  | { type: "ready" }
+  | { type: "error"; message?: string }
+  | { type: "ui.render"; rev: number; tree: ViewNode }
+  | { type: "ui.patch"; baseRev: number; rev: number; ops: PatchOp[] };
 
 export function PluginView(props: {
   pluginId: string;
   viewId: string;
   title: string;
   appearance?: "system" | "light" | "dark";
-  loadViewBundle?: (pluginId: string, viewId: string) => Promise<PluginViewBundle>;
+  client?: PluginViewSessionClient;
   onBack: () => void;
 }) {
   const status = signal<"loading" | "ready" | "error">("loading");
   const errorMessage = signal("");
-  let viewRef: NativeComponentRef | undefined;
+  const tree = signal<ViewNode | null>(null);
+  const rev = signal(0);
+  const sessionId = signal<string | null>(null);
+  const reloadToken = signal(0);
 
-  const bundleState = resource(
-    () => `${props.pluginId}:${props.viewId}`,
-    async () => {
-      if (!props.loadViewBundle) {
-        throw new Error(t("plugins.view.loadFailed"));
-      }
-      return props.loadViewBundle(props.pluginId, props.viewId);
-    },
-  );
+  const resolvedAppearance = () => props.appearance ?? colorScheme();
 
   const reveal = createMotion({
     enter: {
@@ -73,39 +51,132 @@ export function PluginView(props: {
     },
   });
 
-  const reload = () => {
-    errorMessage.set("");
+  const startSession = () => {
+    reloadToken.set(reloadToken() + 1);
+  };
+
+  effect(() => {
+    const _reload = reloadToken();
+    const pluginId = props.pluginId;
+    const viewId = props.viewId;
+    const client = props.client;
+
+    let cancelled = false;
+    let activeSession: string | null = null;
     status.set("loading");
-    if (bundleState.error()) {
-      bundleState.refetch();
+    errorMessage.set("");
+    tree.set(null);
+    rev.set(0);
+    sessionId.set(null);
+
+    if (!client) {
+      errorMessage.set(t("plugins.view.loadFailed"));
+      status.set("error");
       return;
     }
-    viewRef?.command("reload", {});
-  };
 
-  const effectiveError = () => {
-    if (errorMessage()) return errorMessage();
-    const loadError = bundleState.error();
-    if (!loadError) return "";
-    return loadError instanceof Error ? loadError.message : String(loadError);
-  };
+    void (async () => {
+      try {
+        const opened = await client.openView(
+          pluginId,
+          viewId,
+          resolvedAppearance(),
+          locale(),
+        );
+        if (cancelled) {
+          void client.closeView(opened);
+          return;
+        }
+        activeSession = opened;
+        sessionId.set(opened);
 
-  const effectiveStatus = () => {
-    if (bundleState.error()) return "error" as const;
-    return status();
+        while (!cancelled) {
+          const frames = await client.pollView(opened);
+          if (cancelled || frames.length === 0) break;
+          for (const raw of frames) {
+            let parsed: InboundFrame;
+            try {
+              parsed = JSON.parse(raw) as InboundFrame;
+            } catch {
+              continue;
+            }
+            if (parsed.type === "ready") {
+              if (status() === "loading") status.set("ready");
+            } else if (parsed.type === "error") {
+              errorMessage.set(parsed.message ?? t("plugins.view.errorTitle"));
+              status.set("error");
+            } else if (parsed.type === "ui.render") {
+              rev.set(parsed.rev);
+              tree.set(parsed.tree);
+              status.set("ready");
+            } else if (parsed.type === "ui.patch") {
+              const current = tree();
+              if (current && parsed.baseRev === rev()) {
+                rev.set(parsed.rev);
+                tree.set(applyPatch(current, parsed.ops));
+                status.set("ready");
+              }
+            }
+          }
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          errorMessage.set(cause instanceof Error ? cause.message : String(cause));
+          status.set("error");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (activeSession && client) {
+        sessionId.set(null);
+        void client.closeView(activeSession);
+      }
+    };
+  });
+
+  effect(() => {
+    const active = sessionId();
+    const client = props.client;
+    const appearance = resolvedAppearance();
+    const loc = locale();
+    if (!active || !client) return;
+    void client.setViewEnv(active, appearance, loc);
+  });
+
+  cleanup(() => {
+    const active = sessionId();
+    if (active && props.client) {
+      void props.client.closeView(active);
+    }
+  });
+
+  const handleEvent = (
+    nodeId: string,
+    event: string,
+    data?: Record<string, JsonValue>,
+  ) => {
+    const active = sessionId();
+    if (!active || !props.client) return;
+    void props.client.dispatchViewEvent(
+      active,
+      rev(),
+      nodeId,
+      event,
+      JSON.stringify(data ?? {}),
+    );
   };
 
   const statusLabel = () =>
-    effectiveStatus() === "ready"
+    status() === "ready"
       ? t("plugins.view.statusReady")
-      : effectiveStatus() === "error"
+      : status() === "error"
         ? t("plugins.view.statusError")
         : t("plugins.view.statusLoading");
 
   const statusTone = () =>
-    effectiveStatus() === "ready" ? "success" : effectiveStatus() === "error" ? "warning" : "neutral";
-
-  const activeCode = () => bundleState()?.code ?? "";
+    status() === "ready" ? "success" : status() === "error" ? "warning" : "neutral";
 
   return (
     <View class="min-h-0 flex-1 gap-3" style={reveal.style}>
@@ -115,47 +186,28 @@ export function PluginView(props: {
           <Text role="header" class="text-sm font-semibold text-foreground">{props.title}</Text>
           <StatusBadge label={statusLabel()} tone={statusTone()} />
         </View>
-        <Button label={t("plugins.view.reload")} size="sm" onPress={reload} />
+        <Button label={t("plugins.view.reload")} size="sm" onPress={startSession} />
       </Surface>
 
-      <If when={effectiveStatus() === "error"}>
+      <If when={status() === "error"}>
         <Surface class="gap-2 p-4">
           <Text role="header" class="text-sm font-semibold text-warning">{t("plugins.view.errorTitle")}</Text>
-          <Text class="select-text font-mono text-xs text-muted-foreground">{effectiveError()}</Text>
-          <Button label={t("plugins.view.reload")} variant="primary" size="sm" onPress={reload} />
+          <Text class="select-text font-mono text-xs text-muted-foreground">{errorMessage()}</Text>
+          <Button label={t("plugins.view.reload")} variant="primary" size="sm" onPress={startSession} />
         </Surface>
       </If>
 
-      <If when={bundleState.loading() && !activeCode()}>
+      <If when={status() === "loading" && !tree()}>
         <Surface class="items-center justify-center p-8">
           <Text class="text-sm text-muted-foreground">{t("plugins.view.loading")}</Text>
         </Surface>
       </If>
 
-      <If when={Boolean(activeCode())}>
-        <Surface class="min-h-80 flex-1 overflow-hidden p-0">
-          <NativePluginView
-            ref={(ref) => { viewRef = ref; }}
-            class="flex-1"
-            source={{
-              code: activeCode(),
-              assetDir: bundleState()?.assetDir ?? undefined,
-              params: {
-                pluginId: props.pluginId,
-                viewId: props.viewId,
-                locale: locale(),
-                appearance: props.appearance ?? colorScheme(),
-              },
-            }}
-            appearance={props.appearance ?? colorScheme()}
-            locale={locale()}
-            occluded={hostOverlayOpen()}
-            onReady={() => status.set("ready")}
-            onError={({ message }) => {
-              errorMessage.set(message);
-              status.set("error");
-            }}
-          />
+      <If when={Boolean(tree())}>
+        <Surface class="min-h-0 flex-1 overflow-hidden p-4">
+          <Scroll class="min-h-0 flex-1">
+            <PluginViewTree tree={() => tree()} onEvent={handleEvent} />
+          </Scroll>
         </Surface>
       </If>
     </View>
