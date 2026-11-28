@@ -132,4 +132,13 @@ if ((await Clipboard.writeText(text)) === "failed") {
 | `build.rs` 在构建成功时也会回写 `plugins/build-in/magpie/hashes.json`（`ui/bundle.js` 的 dev 哈希被换成 release 哈希） | 每次跑 `nsh check` / `build` / `test`、`cargo clippy` / `test` 都把源树弄脏 | `BUILTIN_MAGPIE_PACKAGING.md`（方案 A，未实施） |
 | `nsh check` 要求目录有 `tsconfig.json`，`plugins/build-in/magpie/ui/` 没有 | 该目录下 `nsh check` 报错 | Magpie UI 只走 `nsh build`，见 §5 |
 
-未在本机验证：Linux / Windows 打包、`nsh run` 的真实窗口表现（静默启动不闪窗依赖 §2.2 的时序推断，由 headless 测试覆盖窗口状态，未在真实 AppKit 窗口上目视确认）。
+## 8. 插件 View 在 0.7 窗口模型下另开窗口
+
+0.7 的 `mount()` 对桌面 plain root 无条件发隐式 `OpenWindow`。GPUI 的 `AppView` 用 `AppOptions::inline_root` + `nsh_engine::with_inline_root` 把根画进宿主 surface；macOS / Linux / Windows 的 `AppView::load` 把 `EngineConfig.context` 写死成默认值，所以嵌入式插件 View 会弹出带交通灯的独立窗口。
+
+处理：vendor 三端 0.7.2 平台 crate（`vendor/nsh/`），补上与 GPUI 相同的 `inline_root`；`plugin-nsh-view` 创建子 `AppView` 时打开它。standalone `run_app` 仍清掉该标志。根 `Cargo.toml` 的 `[patch.crates-io]` 覆盖本仓库 workspace；`nsh run` / `nsh package` 生成的 `.nsh/rust` 是独立 workspace，靠 `apps/desktop/.cargo/config.toml` 的 `paths` 覆盖（放在应用目录，避免根 workspace 吃到 `[paths]`）。
+
+证据：`plugin_inline_root_keeps_plain_mount_inside_the_host_surface` 断言 `OpenWindow` 为 0；对照项 `desktop_plain_mount_opens_an_implicit_window_without_inline_root` 为 1。上游桌面 `AppView` 一旦带上 `inline_root`，删掉 vendor 与 `[paths]`。
+
+`nsh run` 已能编到 vendor 的 `AppView`（`Checking nsh-platform-macos …/vendor/nsh/nsh-platform-macos`）。插件 View 是否还弹出独立窗口，打开 Magpie「工作区备注」即可确认。Linux / Windows 打包未在本机验证。
+

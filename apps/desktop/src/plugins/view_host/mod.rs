@@ -1,6 +1,7 @@
 //! Embedded NSH child-view host (`plugin-nsh-view`) for Stage 1 prototype
-//! verification: isolation, VM limits, `HostChannel` bridge, and occlusion
-//! fallback across macOS, Linux, and Windows.
+//! verification: isolation, VM limits, `HostChannel` bridge, occlusion
+//! fallback, and inline-root mounting so a plugin `mount()` stays inside
+//! the host surface instead of opening a desktop window.
 
 pub(crate) mod bridge;
 #[cfg(target_os = "linux")]
@@ -508,7 +509,12 @@ pub(crate) enum PropChange {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nsh_core::{ApproxTextEngine, MountBatch, platform::Os};
+    use nsh_core::{
+        ApproxTextEngine, Command, MountBatch, MountItem,
+        desktop::DesktopCommand,
+        element::EngineContext,
+        platform::{Idiom, Os},
+    };
     use nsh_engine::{Engine, EngineConfig, MountSink};
     use std::sync::{
         Mutex,
@@ -553,6 +559,97 @@ mod tests {
         let engine = Engine::start(config, || ApproxTextEngine, TestSink::default())
             .expect("isolated child engine starts");
         (engine, channel, rx)
+    }
+
+    struct WindowCountSink {
+        opens: Arc<Mutex<usize>>,
+        ready: mpsc::Sender<()>,
+    }
+
+    impl MountSink for WindowCountSink {
+        fn submit(&self, batch: MountBatch) {
+            let added = batch
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        MountItem::Command {
+                            command: Command::Desktop(command),
+                            ..
+                        } if matches!(**command, DesktopCommand::OpenWindow(_))
+                    )
+                })
+                .count();
+            if added > 0 {
+                *self.opens.lock().expect("lock") += added;
+            }
+            if !batch.items.is_empty() {
+                let _ = self.ready.send(());
+            }
+        }
+
+        fn report_error(&self, _message: &str) {}
+    }
+
+    fn open_windows_for_plain_mount(context: Option<EngineContext>) -> usize {
+        let (tx, rx) = mpsc::channel();
+        let opens = Arc::new(Mutex::new(0_usize));
+        let sink = WindowCountSink {
+            opens: Arc::clone(&opens),
+            ready: tx,
+        };
+        let generation = Arc::new(AtomicU64::new(1));
+        let emit: ViewEventFn = Arc::new(|_, _| {});
+        let trial = ViewTrial::new(1, generation, emit);
+        let bundle = build_plugin_bundle(
+            r#"
+            import { mount } from "nsh";
+            import { element } from "nsh:rt";
+            mount(() => element("view"));
+            "#
+            .into(),
+            trial,
+        );
+        let mut config = EngineConfig::new(bundle);
+        config.limits = plugin_view_limits();
+        config.ui_sets = vec![nsh_base::registry()];
+        config.environment.os = Os::MacOs;
+        config.environment.idiom = Idiom::Desktop;
+        if let Some(context) = context {
+            config.context = context;
+        }
+        let _engine =
+            Engine::start(config, || ApproxTextEngine, sink).expect("desktop child engine starts");
+        rx.recv_timeout(Duration::from_secs(3))
+            .expect("first commit arrives");
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        loop {
+            let count = *opens.lock().expect("lock");
+            if count > 0 {
+                return count;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return count;
+            }
+            let _ = rx.recv_timeout(remaining.min(Duration::from_millis(50)));
+        }
+    }
+
+    #[test]
+    fn desktop_plain_mount_opens_an_implicit_window_without_inline_root() {
+        assert_eq!(open_windows_for_plain_mount(None), 1);
+    }
+
+    #[test]
+    fn plugin_inline_root_keeps_plain_mount_inside_the_host_surface() {
+        assert_eq!(
+            open_windows_for_plain_mount(Some(nsh_engine::with_inline_root(
+                EngineContext::default()
+            ))),
+            0
+        );
     }
 
     #[test]

@@ -1,0 +1,6 @@
+{
+  "git": {
+    "sha1": "0c29b5e3351128f489fe53bfb167160801707191"
+  },
+  "path_in_vcs": "crates/nsh-platform-windows"
+}

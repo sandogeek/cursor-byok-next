@@ -39,7 +39,9 @@ P2/P3 见 §5、§6。
 
 现状：`IsolationGuard::enter` 在 `AppView::new` 与 `child.load()` 期间把进程级 `ui_sets`/`components` 换成 `nsh_base::registry()` + 空组件表。NSH 0.6.1 的 `AppView::load` 在返回前把当时的 `ui_sets()` **按值**克隆进 `EngineConfig`，再 `move` 进子引擎线程；`state::install` 用这份快照建私有 `ModuleTable`，之后静态 `import`、动态 `import()`、`nativeModule(...)` 都只查该表。因此 `load()` 返回后恢复全局表，**不会**让插件在 `setTimeout` / 事件回调里看到 `cursor-byok-next/native`。headless 测试 `isolated_vm_blocks_host_native_import_and_native_module` 与 `isolated_vm_blocks_async_native_module_and_dynamic_import` 覆盖这条链；平台 `IsolationGuard` 路径仍未在真实 `AppView` 上自动化。
 
-按调用方 `EngineContext` 拒绝宿主 `#[class]` **不是**纵深防御：`AppOptions` 没有 `context` 字段，三端 `AppView::load` 都写死 `context: Default::default()`，活的 `plugin-nsh-view` 打不上 `PluginViewEngine` 标签。模块不在子 `ModuleTable` 里时构造器根本不会被调到；Guard 失效时门禁也放行。该门禁已从 `lib.rs` / `view_host` 删除，不再为「以后加自由函数」预留空壳。第三方 View 在 §11.2 异步验收通过前不开放。
+按调用方 `EngineContext` 拒绝宿主 `#[class]` **不是**纵深防御：0.7.2 三端 `AppView::load` 仍把 `context` 写成默认值，除非宿主走本次 vendor 的 `AppOptions::context` / `inline_root`。模块不在子 `ModuleTable` 里时构造器根本不会被调到；Guard 失效时门禁也放行。该门禁已从 `lib.rs` / `view_host` 删除，不再为「以后加自由函数」预留空壳。第三方 View 在 §11.2 异步验收通过前不开放。
+
+0.7 窗口模型让嵌入式 plain `mount()` 另开窗口：`plugin-nsh-view` 现在对子 `AppView` 设 `inline_root: true`（见 `vendor/nsh/` 与 `NSH_UPGRADE_0_7.md` §8）。
 
 `IsolationGuard` 仍只是过渡：它改的是进程级全局，依赖 `AppView::new` / `load()` 在主线程同步完成且期间不发生主窗口重建。终态仍是 NSH 在 `AppOptions` 上支持 per-`AppView` 的 `ui_sets` / `components`（设计稿 §12 方案 ①）。
 

@@ -79,6 +79,7 @@ impl WindowsPluginView {
                 limits: plugin_view_limits(),
                 appearance: Appearance::System,
                 skip_taskbar: true,
+                inline_root: true,
                 ..AppOptions::default()
             },
         )

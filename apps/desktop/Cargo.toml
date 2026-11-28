@@ -9,6 +9,7 @@ publish = false
 workspace = true
 
 [dependencies]
+builtin-magpie = { path = "../../crates/builtin-magpie" }
 libc = "0.2"
 rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = false, features = ["std", "loader"] }
 async-stream = "0.3"
@@ -51,21 +52,15 @@ x509-parser = "0.18"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [build-dependencies]
-hex = "0.4"
-open = "5"
 oxc = { version = "0.159", features = ["semantic", "transformer", "codegen", "ast_visit"] }
 prost-build = "0.14"
 protoc-bin-vendored = "3"
-serde_json = "1"
-sha2 = "0.10"
-zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [features]
 default = []
 plugin-view-prototype = []
 
 [dev-dependencies]
-oxc = { version = "0.159", features = ["semantic", "transformer", "codegen", "ast_visit"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

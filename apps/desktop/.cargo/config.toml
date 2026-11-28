@@ -1,0 +1,13 @@
+# `nsh run` / `nsh package` generate `.nsh/rust`, a workspace of their own.
+# These path overrides redirect that workspace to the vendored AppView hosts
+# that implement `inline_root`. Paths are relative to this file's directory
+# (`apps/desktop`). Keep in lockstep with the repo-root `[patch.crates-io]`.
+#
+# Cargo may warn that the `log` dependency graph changed; that is a `[paths]`
+# limitation, not a real graph edit. Drop this file when upstream ships
+# `inline_root` on the desktop hosts.
+paths = [
+    "../../vendor/nsh/nsh-platform-macos",
+    "../../vendor/nsh/nsh-platform-linux",
+    "../../vendor/nsh/nsh-platform-windows",
+]

@@ -71,6 +71,7 @@ impl LinuxPluginView {
             app_id: "dev.cursorbyoknext.plugin-view".to_owned(),
             limits: plugin_view_limits(),
             appearance: Appearance::System,
+            inline_root: true,
             ..AppOptions::default()
         });
         let child_widget = child.widget();
