@@ -2,12 +2,12 @@
 //! validated declarative UI frame stream, worker runtime, and monotonic event seq.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     pin::Pin,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as std_mpsc,
     },
     time::Instant,
@@ -17,7 +17,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value as JsonValue, json};
 use tokio::{
     runtime::{Handle, Runtime},
-    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc as tokio_mpsc},
+    sync::{Mutex as AsyncMutex, Notify, OwnedSemaphorePermit, Semaphore},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -29,6 +29,10 @@ use super::{
 use crate::plugins::{Error, Result, manifest::PluginManifest};
 
 pub(crate) const MAX_BRIDGE_PAYLOAD_BYTES: usize = 1024 * 1024;
+/// Per-session outbound UI frame queue byte budget (16x `MAX_TREE_BYTES`).
+/// Bounds unconsumed Rust heap accumulation when the frontend stalls or stops polling.
+pub(crate) const MAX_OUTBOUND_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+const POLL_BATCH_LIMIT: usize = 64;
 const MAX_CONCURRENT_VIEW_CALLS: usize = 16;
 const MAX_SUBSCRIPTIONS: usize = 64;
 const OPEN_URL_RATE: f64 = 1.0;
@@ -41,23 +45,161 @@ pub(crate) type ViewCommandFn = Arc<
         + Sync,
 >;
 pub(crate) type UrlOpenerFn = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
-pub(crate) type FrameReceiver = Arc<AsyncMutex<tokio_mpsc::UnboundedReceiver<String>>>;
+
+enum PushOutcome {
+    Enqueued,
+    Closed,
+    Overflowed,
+}
+
+struct OutboundQueueState {
+    frames: VecDeque<String>,
+    queued_bytes: usize,
+    max_bytes: usize,
+    closed: bool,
+}
+
+struct OutboundQueue {
+    state: Mutex<OutboundQueueState>,
+    poll_lock: AsyncMutex<()>,
+    notify: Notify,
+}
+
+impl OutboundQueue {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            state: Mutex::new(OutboundQueueState {
+                frames: VecDeque::new(),
+                queued_bytes: 0,
+                max_bytes,
+                closed: false,
+            }),
+            poll_lock: AsyncMutex::new(()),
+            notify: Notify::new(),
+        }
+    }
+
+    fn push(&self, frame: String) -> PushOutcome {
+        let outcome = {
+            let mut state = self.state.lock();
+            if state.closed {
+                return PushOutcome::Closed;
+            }
+            if state.queued_bytes.saturating_add(frame.len()) > state.max_bytes {
+                // Drop queued frames instead of evicting the oldest patch so the frontend
+                // never applies subsequent patches against a missing `baseRev` baseline.
+                state.frames.clear();
+                let err_frame = overflow_error_frame();
+                state.queued_bytes = err_frame.len();
+                state.frames.push_back(err_frame);
+                state.closed = true;
+                PushOutcome::Overflowed
+            } else {
+                state.queued_bytes += frame.len();
+                state.frames.push_back(frame);
+                PushOutcome::Enqueued
+            }
+        };
+        self.notify.notify_waiters();
+        outcome
+    }
+
+    fn close(&self) {
+        {
+            let mut state = self.state.lock();
+            state.frames.clear();
+            state.queued_bytes = 0;
+            state.closed = true;
+        }
+        self.notify.notify_waiters();
+    }
+
+    async fn pop_batch(&self) -> Vec<String> {
+        let _poll_guard = self.poll_lock.lock().await;
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            {
+                let mut state = self.state.lock();
+                if !state.frames.is_empty() {
+                    let count = state.frames.len().min(POLL_BATCH_LIMIT);
+                    let mut batch = Vec::with_capacity(count);
+                    let mut drained_bytes = 0_usize;
+                    for frame in state.frames.drain(..count) {
+                        drained_bytes += frame.len();
+                        batch.push(frame);
+                    }
+                    state.queued_bytes = state.queued_bytes.saturating_sub(drained_bytes);
+                    return batch;
+                }
+                if state.closed {
+                    return Vec::new();
+                }
+                // Register before releasing `state` so no concurrent `push`/`close` wakeup is missed.
+                notified.as_mut().enable();
+            }
+            notified.await;
+        }
+    }
+
+    #[cfg(test)]
+    fn queued_bytes(&self) -> usize {
+        self.state.lock().queued_bytes
+    }
+
+    #[cfg(test)]
+    fn is_closed(&self) -> bool {
+        self.state.lock().closed
+    }
+}
+
+fn overflow_error_frame() -> String {
+    json!({
+        "type": "error",
+        "message": "outbound_overflow: plugin view frame queue exceeded 4 MiB budget",
+        "fatal": true,
+    })
+    .to_string()
+}
+
+fn abort_session_on_overflow(
+    plugin_id: &str,
+    view_id: &str,
+    cancel: &CancellationToken,
+    vm_force_stop: &AtomicBool,
+    vm_tx: Option<&std_mpsc::Sender<VmInbound>>,
+) {
+    tracing::warn!(
+        target: "plugin_bridge",
+        plugin_id = %plugin_id,
+        view_id = %view_id,
+        budget_bytes = MAX_OUTBOUND_QUEUE_BYTES,
+        "plugin view outbound queue exceeded byte budget; closing session"
+    );
+    cancel.cancel();
+    vm_force_stop.store(true, Ordering::Release);
+    if let Some(tx) = vm_tx {
+        let _ = tx.send(VmInbound::Close {
+            view_id: view_id.to_owned(),
+        });
+    }
+}
 
 struct ActiveViewSession {
     session_id: String,
     view_id: String,
     subscriptions: Arc<Mutex<HashSet<String>>>,
     cancel: CancellationToken,
-    to_host: Arc<Mutex<Option<tokio_mpsc::UnboundedSender<String>>>>,
-    host_rx: FrameReceiver,
+    outbound: Arc<OutboundQueue>,
     validated: Arc<Mutex<ValidatedViewState>>,
     vm: Option<UiVmHandle>,
+    vm_force_stop: Arc<AtomicBool>,
 }
 
 impl ActiveViewSession {
     fn close(&mut self) {
         self.cancel.cancel();
-        let _ = self.to_host.lock().take();
+        self.outbound.close();
         if let Some(vm) = &self.vm {
             vm.close(&self.view_id);
         }
@@ -218,10 +360,9 @@ impl PluginViewRegistry {
         let plugin_id = manifest.id.clone();
         let session_id = Uuid::new_v4().to_string();
         let cancel = CancellationToken::new();
+        let vm_force_stop = Arc::new(AtomicBool::new(false));
         let subscriptions = Arc::new(Mutex::new(HashSet::new()));
-        let (tx, rx) = tokio_mpsc::unbounded_channel();
-        let to_host = Arc::new(Mutex::new(Some(tx)));
-        let host_rx = Arc::new(AsyncMutex::new(rx));
+        let outbound = Arc::new(OutboundQueue::new(MAX_OUTBOUND_QUEUE_BYTES));
         let validated = Arc::new(Mutex::new(ValidatedViewState::new(view_id.to_owned())));
 
         let mut previous_to_drop: Option<ActiveViewSession> = None;
@@ -249,13 +390,14 @@ impl PluginViewRegistry {
             url_opener: self.url_opener(),
             url_limiter,
             vm_tx: Arc::new(OnceLock::new()),
+            vm_force_stop: Arc::clone(&vm_force_stop),
             manifest,
             view_id: view_id.to_owned(),
             seq,
             semaphore,
             subscriptions: Arc::clone(&subscriptions),
             cancel: cancel.clone(),
-            to_host: Arc::clone(&to_host),
+            outbound: Arc::clone(&outbound),
             validated: Arc::clone(&validated),
         };
 
@@ -268,7 +410,12 @@ impl PluginViewRegistry {
         })
         .to_string();
 
-        let vm_handle = spawn_ui_vm(code, params_json, make_callbacks(&context))?;
+        let vm_handle = spawn_ui_vm(
+            code,
+            params_json,
+            make_callbacks(&context),
+            Arc::clone(&vm_force_stop),
+        )?;
         let _ = context.vm_tx.set(vm_handle.clone_sender());
 
         self.session_index
@@ -283,17 +430,17 @@ impl PluginViewRegistry {
             view_id: view_id.to_owned(),
             subscriptions,
             cancel,
-            to_host,
-            host_rx,
+            outbound,
             validated,
             vm: Some(vm_handle),
+            vm_force_stop,
         });
 
         Ok(session_id)
     }
 
     pub(crate) async fn poll_session(&self, session_id: &str) -> Vec<String> {
-        let receiver = {
+        let outbound = {
             let plugin_id = self.session_index.lock().get(session_id).cloned();
             let Some(plugin_id) = plugin_id else {
                 return Vec::new();
@@ -303,22 +450,15 @@ impl PluginViewRegistry {
                 .get(&plugin_id)
                 .and_then(|state| state.active.as_ref())
                 .filter(|active| active.session_id == session_id)
-                .map(|active| Arc::clone(&active.host_rx))
+                .map(|active| Arc::clone(&active.outbound))
         };
-        let Some(receiver) = receiver else {
+        let Some(outbound) = outbound else {
             return Vec::new();
         };
 
-        let mut rx = receiver.lock().await;
-        let Some(first) = rx.recv().await else {
-            return Vec::new();
-        };
-        let mut batch = vec![first];
-        while let Ok(next) = rx.try_recv() {
-            batch.push(next);
-            if batch.len() >= 64 {
-                break;
-            }
+        let batch = outbound.pop_batch().await;
+        if batch.is_empty() {
+            self.close_session(session_id);
         }
         batch
     }
@@ -384,14 +524,20 @@ impl PluginViewRegistry {
         } = outcome
         {
             if fatal {
-                if let Some(tx) = active.to_host.lock().as_ref() {
-                    let _ = tx.send(
-                        json!({
-                            "type": "error",
-                            "message": message,
-                            "fatal": true,
-                        })
-                        .to_string(),
+                let err_frame = json!({
+                    "type": "error",
+                    "message": message,
+                    "fatal": true,
+                })
+                .to_string();
+                if matches!(active.outbound.push(err_frame), PushOutcome::Overflowed) {
+                    let vm_tx = active.vm.as_ref().map(UiVmHandle::clone_sender);
+                    abort_session_on_overflow(
+                        &plugin_id,
+                        &active.view_id,
+                        &active.cancel,
+                        &active.vm_force_stop,
+                        vm_tx.as_ref(),
                     );
                 }
                 return;
@@ -526,6 +672,32 @@ impl PluginViewRegistry {
     }
 
     #[cfg(test)]
+    pub(crate) fn outbound_queued_bytes(&self, session_id: &str) -> usize {
+        let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
+            return 0;
+        };
+        let states = self.states.lock();
+        states
+            .get(&plugin_id)
+            .and_then(|s| s.active.as_ref())
+            .filter(|a| a.session_id == session_id)
+            .map_or(0, |a| a.outbound.queued_bytes())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_session_ended(&self, session_id: &str) -> bool {
+        let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
+            return true;
+        };
+        let states = self.states.lock();
+        states
+            .get(&plugin_id)
+            .and_then(|s| s.active.as_ref())
+            .filter(|a| a.session_id == session_id)
+            .is_none_or(|a| a.cancel.is_cancelled() && a.outbound.is_closed())
+    }
+
+    #[cfg(test)]
     pub(crate) fn open_session_guard(
         self: &Arc<Self>,
         manifest: Arc<PluginManifest>,
@@ -580,13 +752,14 @@ struct BridgeContext {
     url_opener: UrlOpenerFn,
     url_limiter: Arc<Mutex<UrlLimiter>>,
     vm_tx: Arc<OnceLock<std_mpsc::Sender<VmInbound>>>,
+    vm_force_stop: Arc<AtomicBool>,
     manifest: Arc<PluginManifest>,
     view_id: String,
     seq: Arc<AtomicU64>,
     semaphore: Arc<Semaphore>,
     subscriptions: Arc<Mutex<HashSet<String>>>,
     cancel: CancellationToken,
-    to_host: Arc<Mutex<Option<tokio_mpsc::UnboundedSender<String>>>>,
+    outbound: Arc<OutboundQueue>,
     validated: Arc<Mutex<ValidatedViewState>>,
 }
 
@@ -595,8 +768,14 @@ impl BridgeContext {
         if self.cancel.is_cancelled() {
             return;
         }
-        if let Some(tx) = self.to_host.lock().as_ref() {
-            let _ = tx.send(frame);
+        if matches!(self.outbound.push(frame), PushOutcome::Overflowed) {
+            abort_session_on_overflow(
+                &self.manifest.id,
+                &self.view_id,
+                &self.cancel,
+                &self.vm_force_stop,
+                self.vm_tx.get(),
+            );
         }
     }
 }
@@ -1048,4 +1227,57 @@ fn sanitize_bridge_message(message: &str) -> String {
         );
     }
     first.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn outbound_queue_bounds_bytes_emits_fatal_error_on_overflow_and_closes() {
+        let queue = OutboundQueue::new(512);
+        assert!(matches!(queue.push("a".repeat(200)), PushOutcome::Enqueued));
+        assert!(matches!(queue.push("b".repeat(200)), PushOutcome::Enqueued));
+        assert_eq!(queue.queued_bytes(), 400);
+        assert!(!queue.is_closed());
+
+        // Pushing past 512 bytes clears stale backlog, closes queue, and emits terminal error.
+        assert!(matches!(
+            queue.push("c".repeat(200)),
+            PushOutcome::Overflowed
+        ));
+        assert!(queue.is_closed());
+        assert_eq!(queue.queued_bytes(), overflow_error_frame().len());
+        assert!(matches!(queue.push("d".repeat(10)), PushOutcome::Closed));
+
+        let batch = queue.pop_batch().await;
+        assert_eq!(batch.len(), 1);
+        let parsed: JsonValue = serde_json::from_str(&batch[0]).expect("valid error JSON");
+        assert_eq!(parsed["type"], "error");
+        assert_eq!(parsed["fatal"], true);
+        assert!(
+            parsed["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("outbound_overflow"))
+        );
+
+        assert_eq!(queue.queued_bytes(), 0);
+        assert!(queue.pop_batch().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn outbound_queue_close_wakes_waiting_consumer_with_empty_batch() {
+        let queue = Arc::new(OutboundQueue::new(1024));
+        let waiter = {
+            let q = Arc::clone(&queue);
+            tokio::spawn(async move { q.pop_batch().await })
+        };
+        tokio::task::yield_now().await;
+        queue.close();
+        let batch = tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("waiter should wake on close")
+            .expect("waiter task should succeed");
+        assert!(batch.is_empty());
+    }
 }

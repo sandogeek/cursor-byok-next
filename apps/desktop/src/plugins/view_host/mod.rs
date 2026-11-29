@@ -10,7 +10,7 @@ pub(crate) mod vm;
 mod tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as std_mpsc,
     };
     use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::{
-        bridge::{MAX_BRIDGE_PAYLOAD_BYTES, PluginViewRegistry},
+        bridge::{MAX_BRIDGE_PAYLOAD_BYTES, MAX_OUTBOUND_QUEUE_BYTES, PluginViewRegistry},
         vm::{
             CLOSE_BUDGET, VIEW_CALL_BUDGET, VIEW_HEAP_BYTES, VIEW_LOAD_BUDGET, VIEW_STACK_BYTES,
             VmCallbacks, VmInbound, spawn_ui_vm,
@@ -677,6 +677,7 @@ bridge.onHostMessage(async raw => {
                 }),
                 call_host: Arc::new(|_, _, _, _| {}),
             },
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
 
@@ -734,6 +735,7 @@ bridge.onHostMessage(async raw => {
                 send_ui: Arc::new(|_| {}),
                 call_host: Arc::new(|_, _, _, _| {}),
             },
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
 
@@ -783,6 +785,7 @@ bridge.onHostMessage(async raw => {
                 }),
                 call_host: Arc::new(|_, _, _, _| {}),
             },
+            Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
 
@@ -807,5 +810,145 @@ bridge.onHostMessage(async raw => {
             "force-stopped VM should not emit error: {:?}",
             *call_errors.lock()
         );
+    }
+
+    const BURST_PATCH_SCRIPT: &str = r#"
+    const bridge = globalThis.__byokViewHost;
+    let rev = 1;
+    const nodes = [];
+    for (let i = 0; i < 15; i += 1) {
+      nodes.push({ type: "Text", key: `t${i}`, children: ["init"] });
+    }
+    bridge.onHostMessage(raw => {
+      const msg = JSON.parse(raw);
+      if (msg.type === "plugin.event" && msg.event === "burst") {
+        const chunk = `${msg.payload.i}:`.padEnd(14000, "x");
+        const ops = [];
+        for (let i = 0; i < 15; i += 1) {
+          ops.push({ op: "text", path: `root/t${i}/0`, value: chunk });
+        }
+        rev += 1;
+        bridge.sendUi(JSON.stringify({
+          type: "ui.patch",
+          version: 1,
+          viewId: "main",
+          baseRev: rev - 1,
+          rev,
+          ops,
+        }));
+      }
+    });
+    (async () => {
+      await bridge.callHost("plugin.sub", JSON.stringify({ events: ["burst"] }));
+      bridge.sendUi(JSON.stringify({
+        type: "ui.render",
+        version: 1,
+        viewId: "main",
+        rev: 1,
+        tree: { type: "Stack", children: nodes }
+      }));
+    })();
+    "#;
+
+    #[tokio::test]
+    async fn outbound_queue_overflow_bounds_backlog_and_ends_session_for_paused_consumer() {
+        let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
+            |_plugin, _method, _params, _cancel| Box::pin(async { Ok(json!({ "ok": true })) }),
+        )));
+        let manifest = test_manifest(&json!([]), &[]);
+        let guard = registry
+            .open_session_guard(Arc::clone(&manifest), "main", BURST_PATCH_SCRIPT.into())
+            .unwrap();
+
+        let _initial =
+            poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
+
+        // Pause consumption and continuously emit legal ~210 KiB ui.patch frames past the 4 MiB budget.
+        let mut max_queued = 0_usize;
+        let ended = tokio::time::timeout(Duration::from_secs(10), async {
+            for i in 0..64 {
+                registry
+                    .emit("dev.example.bridge", "burst", &json!({ "i": i }))
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let queued = registry.outbound_queued_bytes(guard.session_id());
+                assert!(
+                    queued <= MAX_OUTBOUND_QUEUE_BYTES,
+                    "outbound backlog {queued} exceeded budget {MAX_OUTBOUND_QUEUE_BYTES}"
+                );
+                max_queued = max_queued.max(queued);
+                if registry.is_session_ended(guard.session_id()) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .expect("timed out waiting for outbound overflow");
+        assert!(
+            ended,
+            "expected session to end after exceeding 4 MiB budget"
+        );
+        assert!(
+            max_queued > 1024 * 1024 && max_queued <= MAX_OUTBOUND_QUEUE_BYTES,
+            "expected backlog to accumulate within budget before overflow, got {max_queued}"
+        );
+
+        // Further events must be ignored once the session ended.
+        let bytes_after_end = registry.outbound_queued_bytes(guard.session_id());
+        registry
+            .emit("dev.example.bridge", "burst", &json!({ "i": 999 }))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            registry.outbound_queued_bytes(guard.session_id()),
+            bytes_after_end
+        );
+
+        // Consumer resumes and clearly observes fatal session termination, then EOF.
+        let frames = registry.poll_session(guard.session_id()).await;
+        assert_eq!(
+            frames.len(),
+            1,
+            "expected only terminal error frame: {frames:?}"
+        );
+        let err: JsonValue = serde_json::from_str(&frames[0]).expect("valid error JSON");
+        assert_eq!(err["type"], "error");
+        assert_eq!(err["fatal"], true);
+        assert!(
+            err["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("outbound_overflow"))
+        );
+
+        let eof = registry.poll_session(guard.session_id()).await;
+        assert!(
+            eof.is_empty(),
+            "expected closed session EOF after error: {eof:?}"
+        );
+
+        // Session can be reloaded cleanly for the same plugin.
+        drop(guard);
+        let reloaded = registry
+            .open_session_guard(
+                manifest,
+                "main",
+                r#"
+                globalThis.__byokViewHost.sendUi(JSON.stringify({
+                  type: "ui.render",
+                  version: 1,
+                  viewId: "main",
+                  rev: 1,
+                  tree: { type: "Text", children: ["reloaded"] }
+                }));
+                "#
+                .into(),
+            )
+            .unwrap();
+        let render = poll_until(&registry, reloaded.session_id(), |v| {
+            v["type"] == "ui.render"
+        })
+        .await;
+        assert_eq!(render["tree"]["children"][0], "reloaded");
     }
 }

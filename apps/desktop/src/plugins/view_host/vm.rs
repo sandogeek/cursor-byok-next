@@ -205,11 +205,11 @@ pub(crate) fn spawn_ui_vm(
     code: String,
     params_json: String,
     callbacks: VmCallbacks,
+    force_stop: Arc<AtomicBool>,
 ) -> Result<UiVmHandle> {
     let (sender, receiver) = std_mpsc::channel::<VmInbound>();
     let vm_sender = sender.clone();
     let closing = Arc::new(AtomicBool::new(false));
-    let force_stop = Arc::new(AtomicBool::new(false));
     let exited = Arc::new((Mutex::new(false), Condvar::new()));
     let thread_force_stop = Arc::clone(&force_stop);
     let thread_exited = Arc::clone(&exited);

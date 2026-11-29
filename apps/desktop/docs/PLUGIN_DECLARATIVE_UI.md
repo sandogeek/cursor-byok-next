@@ -176,6 +176,7 @@ function applyPatch(tree: ViewNode, ops: PatchOp[]): ViewNode {
 ### 5.2 Rust 侧
 
 - `protocol.rs` 与 `bridge.rs` 在入站边界对 `ui.render` / `ui.patch` 进行原子校验：帧大小、节点数、深度、`ops` 数、`rev`/`baseRev` 单调性、13 类组件白名单、节点字段与各组件 props schema、`Text` 禁止组件子节点、事件白名单、handler ID 格式与全树唯一性、同级 `key` 唯一性及 UTF-8 字节上限，校验通过后原样转发前端。
+- `bridge.rs` 每会话出站队列设 `4 MiB`（`MAX_OUTBOUND_QUEUE_BYTES`）字节预算；前端消费慢导致溢出时，清空未消费积压并发送终态 `error` 帧（`fatal: true`）、关闭会话并停止 UI VM，不丢弃最旧 patch 后继续转发（避免后续 `baseRev` 基线断裂），前端据此进入可重载错误态。
 - `bridge.rs` 校验 `ui.event` 的 `rev`、`nodeId` 与绑定 handler ID，并提供有界的 `request_resync` 通道；`plugin.*` 沿用现有权限与限流控制。
 
   事件授权规则（Rust `validate_event` 与 SDK `handleUiEvent` 两侧一致）：
