@@ -4,9 +4,11 @@ import { t } from "nsh/i18n";
 import { Button } from "./Button";
 import { colorMotion, controlMotion } from "./motion";
 import {
+  encodePathSegment,
   NODE_TYPE_SET,
   sanitizeEvents,
   sanitizeProps,
+  type HandlerId,
   type JsonPrimitive,
   type JsonValue,
   type ViewNode,
@@ -15,13 +17,48 @@ import { SelectField } from "./Select";
 import { StatusBadge } from "./Surface";
 import { Switch } from "./Switch";
 
+/**
+ * Host -> plugin event dispatch.
+ *
+ * `handlerId` is the opaque token stored in `ViewNode.events[eventName]`; it is what the
+ * SDK registered for the closure. It is not the event name (`onPress` etc.) — the event
+ * name only selects the slot on the node.
+ */
 export type PluginViewEventHandler = (
   nodeId: string,
-  event: string,
+  handlerId: string,
   data?: Record<string, JsonValue>,
 ) => void;
 
-type FormStore = Map<string, JsonPrimitive>;
+interface FormFieldEntry {
+  owner: symbol;
+  value: JsonPrimitive;
+}
+
+interface FormContext {
+  set: (owner: symbol, name: string, value: JsonPrimitive) => void;
+  delete: (owner: symbol, name: string) => void;
+  submit: () => void;
+}
+
+function registerFormField(
+  form: FormContext | undefined,
+  getName: () => string | undefined,
+  getValue: () => JsonPrimitive,
+): (value: JsonPrimitive) => void {
+  const owner = Symbol();
+  effect(() => {
+    const name = getName();
+    const value = getValue();
+    if (!form || !name) return;
+    form.set(owner, name, value);
+    return () => form.delete(owner, name);
+  });
+  return (value) => {
+    const name = getName();
+    if (form && name) form.set(owner, name, value);
+  };
+}
 
 function asString(value: JsonValue | undefined): string | undefined {
   return typeof value === "string" ? value : undefined;
@@ -35,10 +72,10 @@ function asNumber(value: JsonValue | undefined): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function childSlotKey(child: ViewNode | string, index: number): string {
+export function childSlotKey(child: ViewNode | string, index: number): string {
   if (typeof child === "string") return `text:${index}`;
-  if (child.key !== undefined) return `node:${child.type}:${child.key}`;
-  return `node:${child.type}:#${index}`;
+  if (child.key !== undefined) return `node:${child.type}:key:${encodePathSegment(child.key)}`;
+  return `node:${child.type}:index:${index}`;
 }
 
 function stackClass(props: Record<string, JsonValue>): string {
@@ -112,6 +149,10 @@ function textClass(props: Record<string, JsonValue>): string {
     .join(" ");
 }
 
+/**
+ * Collects direct text (`string`) children. By protocol constraint, `Text` nodes only
+ * carry string children (component children are rejected at the Rust & SDK boundaries).
+ */
 function collectText(children: Array<ViewNode | string> | undefined): string {
   if (!children) return "";
   let out = "";
@@ -125,7 +166,7 @@ function PluginStackNode(props: {
   node: () => ViewNode;
   path: () => string;
   props: () => Record<string, JsonValue>;
-  form?: FormStore;
+  form?: FormContext;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
@@ -158,7 +199,8 @@ function PluginButtonNode(props: {
   node: () => ViewNode;
   path: () => string;
   props: () => Record<string, JsonValue>;
-  events: () => Record<string, string>;
+  events: () => Record<string, HandlerId>;
+  form?: FormContext;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
@@ -198,8 +240,11 @@ function PluginButtonNode(props: {
         disabled={asBoolean(props.props().disabled) === true || effectiveLoading()}
         testID={asString(props.props().testID)}
         onPress={() => {
-          const target = props.events().onPress;
-          if (target) props.onEvent(props.path(), target, {});
+          const handlerId = props.events().onPress;
+          if (handlerId) props.onEvent(props.path(), handlerId, {});
+          if (asBoolean(props.props().submit) === true) {
+            props.form?.submit();
+          }
         }}
       />
       <If when={loadingTimedOut()}>
@@ -212,21 +257,14 @@ function PluginButtonNode(props: {
 function PluginInputNode(props: {
   path: () => string;
   props: () => Record<string, JsonValue>;
-  events: () => Record<string, string>;
-  form?: FormStore;
+  events: () => Record<string, HandlerId>;
+  form?: FormContext;
   onEvent: PluginViewEventHandler;
 }) {
   const initial = asString(props.props().value) ?? "";
   const localValue = signal(initial);
   let lastPropValue = initial;
   const pendingEchoes: string[] = [];
-
-  effect(() => {
-    const name = asString(props.props().name);
-    if (props.form && name) {
-      props.form.set(name, localValue());
-    }
-  });
 
   effect(() => {
     const incoming = asString(props.props().value) ?? "";
@@ -242,6 +280,12 @@ function PluginInputNode(props: {
       localValue.set(incoming);
     }
   });
+
+  const syncFormValue = registerFormField(
+    props.form,
+    () => asString(props.props().name),
+    localValue,
+  );
 
   const keyboardType = () => (asString(props.props().keyboardType) === "url" ? "url" : "default");
 
@@ -259,14 +303,14 @@ function PluginInputNode(props: {
         pendingEchoes.push(value);
         if (pendingEchoes.length > 32) pendingEchoes.shift();
         localValue.set(value);
-        const name = asString(props.props().name);
-        if (props.form && name) props.form.set(name, value);
-        const target = props.events().onChange;
-        if (target) props.onEvent(props.path(), target, { value });
+        syncFormValue(value);
+        const handlerId = props.events().onChange;
+        if (handlerId) props.onEvent(props.path(), handlerId, { value });
       }}
       onSubmit={() => {
-        const target = props.events().onSubmit;
-        if (target) props.onEvent(props.path(), target, { value: localValue() });
+        const handlerId = props.events().onSubmit;
+        if (handlerId) props.onEvent(props.path(), handlerId, { value: localValue() });
+        props.form?.submit();
       }}
       class={`min-h-8 rounded-(--radius) border border-input bg-background px-2.5 text-sm text-foreground ${colorMotion} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`}
     />
@@ -276,8 +320,8 @@ function PluginInputNode(props: {
 function PluginSelectNode(props: {
   path: () => string;
   props: () => Record<string, JsonValue>;
-  events: () => Record<string, string>;
-  form?: FormStore;
+  events: () => Record<string, HandlerId>;
+  form?: FormContext;
   onEvent: PluginViewEventHandler;
 }) {
   const items = () => {
@@ -296,10 +340,11 @@ function PluginSelectNode(props: {
     return out;
   };
   const selected = () => asString(props.props().value) ?? "";
-  effect(() => {
-    const name = asString(props.props().name);
-    if (props.form && name) props.form.set(name, selected());
-  });
+  const syncFormValue = registerFormField(
+    props.form,
+    () => asString(props.props().name),
+    selected,
+  );
 
   return (
     <SelectField
@@ -310,10 +355,9 @@ function PluginSelectNode(props: {
       items={items()}
       disabled={asBoolean(props.props().disabled) === true}
       onChange={(value) => {
-        const name = asString(props.props().name);
-        if (props.form && name) props.form.set(name, value);
-        const target = props.events().onChange;
-        if (target) props.onEvent(props.path(), target, { value });
+        syncFormValue(value);
+        const handlerId = props.events().onChange;
+        if (handlerId) props.onEvent(props.path(), handlerId, { value });
       }}
     />
   );
@@ -322,15 +366,16 @@ function PluginSelectNode(props: {
 function PluginSwitchNode(props: {
   path: () => string;
   props: () => Record<string, JsonValue>;
-  events: () => Record<string, string>;
-  form?: FormStore;
+  events: () => Record<string, HandlerId>;
+  form?: FormContext;
   onEvent: PluginViewEventHandler;
 }) {
   const checked = () => asBoolean(props.props().value) === true;
-  effect(() => {
-    const name = asString(props.props().name);
-    if (props.form && name) props.form.set(name, checked());
-  });
+  const syncFormValue = registerFormField(
+    props.form,
+    () => asString(props.props().name),
+    checked,
+  );
   const label = () => asString(props.props().label) ?? "";
 
   return (
@@ -341,10 +386,9 @@ function PluginSwitchNode(props: {
         testID={asString(props.props().testID)}
         disabled={asBoolean(props.props().disabled) === true}
         onChange={({ checked: next }) => {
-          const name = asString(props.props().name);
-          if (props.form && name) props.form.set(name, next);
-          const target = props.events().onChange;
-          if (target) props.onEvent(props.path(), target, { value: next });
+          syncFormValue(next);
+          const handlerId = props.events().onChange;
+          if (handlerId) props.onEvent(props.path(), handlerId, { value: next });
         }}
       />
       <If when={Boolean(label())}>
@@ -358,7 +402,7 @@ function PluginListNode(props: {
   node: () => ViewNode;
   path: () => string;
   props: () => Record<string, JsonValue>;
-  form?: FormStore;
+  form?: FormContext;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
@@ -387,15 +431,15 @@ function PluginListItemNode(props: {
   node: () => ViewNode;
   path: () => string;
   props: () => Record<string, JsonValue>;
-  events: () => Record<string, string>;
-  form?: FormStore;
+  events: () => Record<string, HandlerId>;
+  form?: FormContext;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
   const title = () => asString(props.props().title) ?? "";
   const subtitle = () => asString(props.props().subtitle) ?? "";
   const accessory = () => asString(props.props().accessory) ?? "";
-  const pressTarget = () => props.events().onPress;
+  const pressHandlerId = () => props.events().onPress;
 
   const content = (
     <View class="min-w-0 flex-1 flex-row items-center justify-between gap-3">
@@ -424,7 +468,7 @@ function PluginListItemNode(props: {
 
   return (
     <If
-      when={Boolean(pressTarget())}
+      when={Boolean(pressHandlerId())}
       else={
         <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border px-3 py-2">
           {content}
@@ -434,8 +478,8 @@ function PluginListItemNode(props: {
       <BaseButton
         disabled={asBoolean(props.props().disabled) === true}
         onPress={() => {
-          const target = pressTarget();
-          if (target) props.onEvent(props.path(), target, {});
+          const handlerId = pressHandlerId();
+          if (handlerId) props.onEvent(props.path(), handlerId, {});
         }}
         class={`flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-card px-3 py-2 ${controlMotion} hover:bg-muted active:bg-secondary focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`}
       >
@@ -449,11 +493,11 @@ function PluginFormNode(props: {
   node: () => ViewNode;
   path: () => string;
   props: () => Record<string, JsonValue>;
-  events: () => Record<string, string>;
+  events: () => Record<string, HandlerId>;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
-  const formStore: FormStore = new Map();
+  const formStore = new Map<string, FormFieldEntry>();
   const gapMap: Record<string, string> = {
     none: "gap-0",
     xs: "gap-1",
@@ -461,27 +505,33 @@ function PluginFormNode(props: {
     md: "gap-3",
     lg: "gap-4",
   };
-  const submitForm = () => {
-    const target = props.events().onSubmit;
-    if (!target) return;
-    const values: Record<string, JsonValue> = {};
-    for (const [key, value] of formStore.entries()) {
-      values[key] = value;
-    }
-    props.onEvent(props.path(), target, { values });
+  const setField = (owner: symbol, name: string, value: JsonPrimitive) => {
+    formStore.set(name, { owner, value });
   };
+  const deleteField = (owner: symbol, name: string) => {
+    if (formStore.get(name)?.owner === owner) {
+      formStore.delete(name);
+    }
+  };
+  const submitForm = () => {
+    const handlerId = props.events().onSubmit;
+    if (!handlerId) return;
+    const values: Record<string, JsonValue> = {};
+    for (const [key, entry] of formStore.entries()) {
+      values[key] = entry.value;
+    }
+    props.onEvent(props.path(), handlerId, { values });
+  };
+  const formContext: FormContext = { set: setField, delete: deleteField, submit: submitForm };
 
   return (
     <View class={gapMap[asString(props.props().gap) ?? "md"] ?? "gap-3"}>
       <NodeChildren
         children={() => props.node().children ?? []}
         parentPath={props.path}
-        form={formStore}
+        form={formContext}
         loadingTimeoutMs={props.loadingTimeoutMs}
-        onEvent={(nodeId, event, data) => {
-          props.onEvent(nodeId, event, data);
-          if (event === props.events().onSubmit) submitForm();
-        }}
+        onEvent={props.onEvent}
       />
     </View>
   );
@@ -491,7 +541,7 @@ function PluginFieldNode(props: {
   node: () => ViewNode;
   path: () => string;
   props: () => Record<string, JsonValue>;
-  form?: FormStore;
+  form?: FormContext;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
@@ -558,7 +608,7 @@ function PluginDividerNode(props: { props: () => Record<string, JsonValue> }) {
 function NodeChildren(props: {
   children: () => Array<ViewNode | string>;
   parentPath: () => string;
-  form?: FormStore;
+  form?: FormContext;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
@@ -572,7 +622,9 @@ function NodeChildren(props: {
               node={() => child() as ViewNode}
               path={() => {
                 const current = child() as ViewNode;
-                return `${props.parentPath()}/${current.key ?? String(index())}`;
+                const seg =
+                  current.key !== undefined ? encodePathSegment(current.key) : String(index());
+                return `${props.parentPath()}/${seg}`;
               }}
               form={props.form}
               loadingTimeoutMs={props.loadingTimeoutMs}
@@ -590,12 +642,12 @@ function NodeChildren(props: {
 function PluginNodeView(props: {
   node: () => ViewNode;
   path: () => string;
-  form?: FormStore;
+  form?: FormContext;
   loadingTimeoutMs?: number | null;
   onEvent: PluginViewEventHandler;
 }) {
   const cleanProps = () => sanitizeProps(props.node().type, props.node().props);
-  const cleanEvents = () => sanitizeEvents(props.node().events);
+  const cleanEvents = () => sanitizeEvents(props.node().events, props.node().type);
   const nodeType = props.node().type;
 
   if (!NODE_TYPE_SET.has(nodeType)) {
@@ -623,6 +675,7 @@ function PluginNodeView(props: {
           path={props.path}
           props={cleanProps}
           events={cleanEvents}
+          form={props.form}
           loadingTimeoutMs={props.loadingTimeoutMs}
           onEvent={props.onEvent}
         />

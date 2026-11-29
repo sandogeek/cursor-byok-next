@@ -1090,8 +1090,7 @@ async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
                 rev: 1,
                 tree: {
                   type: "Text",
-                  props: { report: JSON.stringify({ initial, saved, events }) },
-                  children: ["done"],
+                  children: [JSON.stringify({ initial, saved, events })],
                 },
               }));
             })();
@@ -1102,7 +1101,7 @@ async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
 
     let render = poll_view_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
     let report: serde_json::Value =
-        serde_json::from_str(render["tree"]["props"]["report"].as_str().unwrap()).unwrap();
+        serde_json::from_str(render["tree"]["children"][0].as_str().unwrap()).unwrap();
     assert_eq!(report["initial"]["result"]["notes"], serde_json::json!([]));
     assert_eq!(
         report["saved"]["result"]["notes"][0]["title"],
@@ -1255,8 +1254,7 @@ bridge.onHostMessage(raw => {
     rev: 1,
     tree: {
       type: "Text",
-      props: { report: JSON.stringify({ check: check.result, res, events }) },
-      children: ["workspace"],
+      children: [JSON.stringify({ check: check.result, res, events })],
     },
   }));
 })();
@@ -1343,7 +1341,7 @@ async fn third_party_ui_view_assets_fs_isolation_and_retained_reinstall() {
     })
     .await;
     let first_report: serde_json::Value =
-        serde_json::from_str(first_frame["tree"]["props"]["report"].as_str().unwrap()).unwrap();
+        serde_json::from_str(first_frame["tree"]["children"][0].as_str().unwrap()).unwrap();
     assert_eq!(first_report["res"]["result"]["saved"], "retained-hello");
     assert_eq!(first_report["res"]["result"]["readonlyDenied"], true);
     assert_eq!(first_report["res"]["result"]["traversalDenied"], true);
@@ -1369,7 +1367,7 @@ async fn third_party_ui_view_assets_fs_isolation_and_retained_reinstall() {
     })
     .await;
     let second_report: serde_json::Value =
-        serde_json::from_str(second_frame["tree"]["props"]["report"].as_str().unwrap()).unwrap();
+        serde_json::from_str(second_frame["tree"]["children"][0].as_str().unwrap()).unwrap();
     assert_eq!(second_report["check"]["exists"], true);
     assert_eq!(second_report["check"]["saved"], "retained-hello");
     host.close_view(&session2);

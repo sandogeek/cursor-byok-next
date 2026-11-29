@@ -328,7 +328,7 @@ impl PluginViewRegistry {
         session_id: &str,
         rev: u64,
         node_id: &str,
-        event: &str,
+        handler_id: &str,
         data: &JsonValue,
     ) {
         let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
@@ -341,20 +341,69 @@ impl PluginViewRegistry {
         if active.session_id != session_id || active.cancel.is_cancelled() {
             return;
         }
-        if rev != active.validated.lock().current_rev() {
+        if !active
+            .validated
+            .lock()
+            .validate_event(rev, node_id, handler_id)
+        {
             return;
         }
+        // `handlerId` is the SDK token from `events`, not the host event name; the SDK
+        // rejects a value that is not bound on `nodeId`.
         let frame = json!({
             "type": "ui.event",
             "viewId": active.view_id,
             "rev": rev,
             "nodeId": node_id,
-            "event": event,
+            "handlerId": handler_id,
             "data": data,
         })
         .to_string();
         if let Some(vm) = &active.vm {
             vm.send(VmInbound::Frame(frame));
+        }
+    }
+
+    pub(crate) fn request_resync(&self, session_id: &str) {
+        let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
+            return;
+        };
+        let states = self.states.lock();
+        let Some(active) = states.get(&plugin_id).and_then(|s| s.active.as_ref()) else {
+            return;
+        };
+        if active.session_id != session_id || active.cancel.is_cancelled() {
+            return;
+        }
+        let outcome = active.validated.lock().request_frontend_resync();
+        if let FrameOutcome::Resync {
+            expected_rev,
+            message,
+            fatal,
+        } = outcome
+        {
+            if fatal {
+                if let Some(tx) = active.to_host.lock().as_ref() {
+                    let _ = tx.send(
+                        json!({
+                            "type": "error",
+                            "message": message,
+                            "fatal": true,
+                        })
+                        .to_string(),
+                    );
+                }
+                return;
+            }
+            let resync_frame = json!({
+                "type": "ui.resync",
+                "viewId": active.view_id,
+                "expectedRev": expected_rev,
+            })
+            .to_string();
+            if let Some(vm) = &active.vm {
+                vm.send(VmInbound::Frame(resync_frame));
+            }
         }
     }
 

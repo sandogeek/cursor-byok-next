@@ -48,9 +48,10 @@ export interface PluginCatalog {
     sessionId: string,
     rev: number,
     nodeId: string,
-    event: string,
+    handlerId: string,
     dataJson?: string | null,
   ): Promise<void> | void;
+  requestViewResync?(sessionId: string): Promise<void> | void;
   setViewEnv?(sessionId: string, appearance: string, locale: string): Promise<void> | void;
   closeView?(sessionId: string): Promise<void> | void;
 }
@@ -194,10 +195,12 @@ function PluginCard(props: {
 
   const handleManifestEvent = (
     _nodeId: string,
-    event: string,
+    handlerId: string,
     data?: Record<string, JsonValue>,
   ) => {
-    const parsed = parseManifestEvent(event, data);
+    // Manifest handlers are action tokens produced by `pluginManifestView.ts`, not
+    // SDK handler IDs from the plugin VM.
+    const parsed = parseManifestEvent(handlerId, data);
     if (!parsed) return;
     switch (parsed.kind) {
       case "change":
@@ -437,8 +440,11 @@ export function Plugins(props: { catalog: PluginCatalog }) {
           openView: (pluginId, viewId, appearance, loc) =>
             props.catalog.openView!(pluginId, viewId, appearance, loc),
           pollView: (sid) => props.catalog.pollView!(sid),
-          dispatchViewEvent: (sid, rev, nodeId, event, dataJson) =>
-            props.catalog.dispatchViewEvent!(sid, rev, nodeId, event, dataJson),
+          dispatchViewEvent: (sid, rev, nodeId, handlerId, dataJson) =>
+            props.catalog.dispatchViewEvent!(sid, rev, nodeId, handlerId, dataJson),
+          requestViewResync: props.catalog.requestViewResync
+            ? (sid) => props.catalog.requestViewResync!(sid)
+            : undefined,
           setViewEnv: (sid, appearance, loc) =>
             props.catalog.setViewEnv!(sid, appearance, loc),
           closeView: (sid) => props.catalog.closeView!(sid),

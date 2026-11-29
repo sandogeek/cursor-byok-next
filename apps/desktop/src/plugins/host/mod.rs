@@ -192,12 +192,16 @@ impl PluginHost {
         session_id: &str,
         rev: u64,
         node_id: &str,
-        event: &str,
+        handler_id: &str,
         data: &serde_json::Value,
     ) {
         self.inner
             .view_registry
-            .dispatch_view_event(session_id, rev, node_id, event, data);
+            .dispatch_view_event(session_id, rev, node_id, handler_id, data);
+    }
+
+    pub(crate) fn request_view_resync(&self, session_id: &str) {
+        self.inner.view_registry.request_resync(session_id);
     }
 
     pub(crate) fn set_view_env(&self, session_id: &str, appearance: &str, locale: &str) {

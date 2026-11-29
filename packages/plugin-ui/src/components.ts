@@ -19,12 +19,16 @@ export interface StackProps {
   children?: ReactNode;
 }
 
+export type TextChild = string | number | boolean | null | undefined;
+export type TextChildren = TextChild | Iterable<TextChildren>;
+
 export interface TextProps {
   variant?: "body" | "caption" | "title" | "mono";
   tone?: "default" | "muted" | "success" | "warning" | "destructive";
   selectable?: boolean;
   role?: "header" | "alert";
-  children?: ReactNode;
+  /** Direct text content only; nested components (including nested `<Text>`) are forbidden by the protocol. */
+  children?: TextChildren;
 }
 
 export interface ButtonProps {
@@ -33,6 +37,7 @@ export interface ButtonProps {
   size?: "sm" | "md";
   disabled?: boolean;
   loading?: boolean;
+  submit?: boolean;
   testID?: string;
   onPress?: () => void;
   children?: ReactNode;

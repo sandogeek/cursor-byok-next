@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, createMotion, effect, locale, Scroll, signal, Text, View } from "nsh";
+import { cleanup, colorScheme, createMotion, effect, locale, Scroll, signal, Text, untracked, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button } from "../ui/Button";
 import { motion } from "../ui/motion";
@@ -9,13 +9,20 @@ import { StatusBadge, Surface } from "../ui/Surface";
 export interface PluginViewSessionClient {
   openView(pluginId: string, viewId: string, appearance: string, locale: string): Promise<string>;
   pollView(sessionId: string): Promise<string[]>;
+  /**
+   * Sends one bound handler back to the plugin VM.
+   *
+   * `handlerId` comes from `ViewNode.events[eventName]`; it is the SDK's handler token,
+   * not the event name.
+   */
   dispatchViewEvent(
     sessionId: string,
     rev: number,
     nodeId: string,
-    event: string,
+    handlerId: string,
     dataJson?: string | null,
   ): Promise<void> | void;
+  requestViewResync?(sessionId: string): Promise<void> | void;
   setViewEnv(sessionId: string, appearance: string, locale: string): Promise<void> | void;
   closeView(sessionId: string): Promise<void> | void;
 }
@@ -26,11 +33,18 @@ type InboundFrame =
   | { type: "ui.render"; rev: number; tree: ViewNode }
   | { type: "ui.patch"; baseRev: number; rev: number; ops: PatchOp[] };
 
+const DEFAULT_RESYNC_TIMEOUT_MS = 5000;
+
+function errorText(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
 export function PluginView(props: {
   pluginId: string;
   viewId: string;
   title: string;
   appearance?: "system" | "light" | "dark";
+  resyncTimeoutMs?: number;
   client?: PluginViewSessionClient;
   onBack: () => void;
 }) {
@@ -51,6 +65,8 @@ export function PluginView(props: {
     },
   });
 
+  let lastSentEnv: { sessionId: string; appearance: string; locale: string } | null = null;
+
   const startSession = () => {
     reloadToken.set(reloadToken() + 1);
   };
@@ -60,14 +76,53 @@ export function PluginView(props: {
     const pluginId = props.pluginId;
     const viewId = props.viewId;
     const client = props.client;
+    const resyncMs =
+      props.resyncTimeoutMs !== undefined && props.resyncTimeoutMs > 0
+        ? props.resyncTimeoutMs
+        : DEFAULT_RESYNC_TIMEOUT_MS;
 
     let cancelled = false;
     let activeSession: string | null = null;
+    let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+    let awaitingResync = false;
+    let resyncEpoch = 0;
+
+    const clearResyncTimer = () => {
+      if (resyncTimer !== null) {
+        clearTimeout(resyncTimer);
+        resyncTimer = null;
+      }
+    };
+
+    const closeActiveSession = () => {
+      sessionId.set(null);
+      if (activeSession && client) {
+        const toClose = activeSession;
+        activeSession = null;
+        void Promise.resolve(client.closeView(toClose)).catch(() => {});
+      }
+    };
+
+    const enterError = (message: string) => {
+      if (cancelled) return;
+      cancelled = true;
+      awaitingResync = false;
+      resyncEpoch += 1;
+      clearResyncTimer();
+      lastSentEnv = null;
+      tree.set(null);
+      rev.set(0);
+      errorMessage.set(message);
+      status.set("error");
+      closeActiveSession();
+    };
+
     status.set("loading");
     errorMessage.set("");
     tree.set(null);
     rev.set(0);
     sessionId.set(null);
+    lastSentEnv = null;
 
     if (!client) {
       errorMessage.set(t("plugins.view.loadFailed"));
@@ -75,25 +130,36 @@ export function PluginView(props: {
       return;
     }
 
+    const initialAppearance = untracked(resolvedAppearance);
+    const initialLocale = untracked(locale);
+
     void (async () => {
       try {
         const opened = await client.openView(
           pluginId,
           viewId,
-          resolvedAppearance(),
-          locale(),
+          initialAppearance,
+          initialLocale,
         );
         if (cancelled) {
-          void client.closeView(opened);
+          void Promise.resolve(client.closeView(opened)).catch(() => {});
           return;
         }
         activeSession = opened;
+        lastSentEnv = {
+          sessionId: opened,
+          appearance: initialAppearance,
+          locale: initialLocale,
+        };
         sessionId.set(opened);
+
+        let patchFailureStreak = 0;
 
         while (!cancelled) {
           const frames = await client.pollView(opened);
           if (cancelled || frames.length === 0) break;
           for (const raw of frames) {
+            if (cancelled) break;
             let parsed: InboundFrame;
             try {
               parsed = JSON.parse(raw) as InboundFrame;
@@ -103,36 +169,74 @@ export function PluginView(props: {
             if (parsed.type === "ready") {
               if (status() === "loading") status.set("ready");
             } else if (parsed.type === "error") {
-              errorMessage.set(parsed.message ?? t("plugins.view.errorTitle"));
-              status.set("error");
+              enterError(parsed.message ?? t("plugins.view.errorTitle"));
+              return;
             } else if (parsed.type === "ui.render") {
+              awaitingResync = false;
+              resyncEpoch += 1;
+              clearResyncTimer();
               rev.set(parsed.rev);
               tree.set(parsed.tree);
               status.set("ready");
             } else if (parsed.type === "ui.patch") {
+              if (awaitingResync) {
+                continue;
+              }
               const current = tree();
-              if (current && parsed.baseRev === rev()) {
-                rev.set(parsed.rev);
-                tree.set(applyPatch(current, parsed.ops));
-                status.set("ready");
+              let patchErr: string | null = null;
+              if (!current || parsed.baseRev !== rev()) {
+                patchErr = "UI patch revision mismatch";
+              } else {
+                try {
+                  const nextTree = applyPatch(current, parsed.ops);
+                  patchFailureStreak = 0;
+                  rev.set(parsed.rev);
+                  tree.set(nextTree);
+                  status.set("ready");
+                } catch (cause) {
+                  patchErr = errorText(cause);
+                }
+              }
+              if (patchErr !== null) {
+                patchFailureStreak += 1;
+                if (patchFailureStreak > 1 || !client.requestViewResync) {
+                  enterError(patchErr);
+                  return;
+                }
+                awaitingResync = true;
+                resyncEpoch += 1;
+                const epoch = resyncEpoch;
+                clearResyncTimer();
+                resyncTimer = setTimeout(() => {
+                  resyncTimer = null;
+                  if (epoch !== resyncEpoch || !awaitingResync) return;
+                  enterError("UI resync timed out");
+                }, resyncMs);
+                try {
+                  void Promise.resolve(client.requestViewResync(opened)).catch((cause) => {
+                    if (epoch !== resyncEpoch || !awaitingResync) return;
+                    enterError(errorText(cause));
+                  });
+                } catch (cause) {
+                  enterError(errorText(cause));
+                  return;
+                }
               }
             }
           }
         }
       } catch (cause) {
-        if (!cancelled) {
-          errorMessage.set(cause instanceof Error ? cause.message : String(cause));
-          status.set("error");
-        }
+        enterError(errorText(cause));
       }
     })();
 
     return () => {
       cancelled = true;
-      if (activeSession && client) {
-        sessionId.set(null);
-        void client.closeView(activeSession);
-      }
+      awaitingResync = false;
+      resyncEpoch += 1;
+      clearResyncTimer();
+      lastSentEnv = null;
+      closeActiveSession();
     };
   });
 
@@ -142,6 +246,15 @@ export function PluginView(props: {
     const appearance = resolvedAppearance();
     const loc = locale();
     if (!active || !client) return;
+    if (
+      lastSentEnv &&
+      lastSentEnv.sessionId === active &&
+      lastSentEnv.appearance === appearance &&
+      lastSentEnv.locale === loc
+    ) {
+      return;
+    }
+    lastSentEnv = { sessionId: active, appearance, locale: loc };
     void client.setViewEnv(active, appearance, loc);
   });
 
@@ -154,16 +267,16 @@ export function PluginView(props: {
 
   const handleEvent = (
     nodeId: string,
-    event: string,
+    handlerId: string,
     data?: Record<string, JsonValue>,
   ) => {
     const active = sessionId();
-    if (!active || !props.client) return;
+    if (status() === "error" || !active || !props.client) return;
     void props.client.dispatchViewEvent(
       active,
       rev(),
       nodeId,
-      event,
+      handlerId,
       JSON.stringify(data ?? {}),
     );
   };
@@ -203,7 +316,7 @@ export function PluginView(props: {
         </Surface>
       </If>
 
-      <If when={Boolean(tree())}>
+      <If when={status() !== "error" && Boolean(tree())}>
         <Surface class="min-h-0 flex-1 overflow-hidden p-4">
           <Scroll class="min-h-0 flex-1">
             <PluginViewTree tree={() => tree()} onEvent={handleEvent} />

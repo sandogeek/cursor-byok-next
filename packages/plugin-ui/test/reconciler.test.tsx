@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import {
+  Badge,
   Button,
   Field,
   Form,
@@ -15,6 +16,7 @@ import {
   Stack,
   Text,
   createRoot,
+  encodePathSegment,
   plugin,
   useHostParams,
   usePluginEvent,
@@ -22,9 +24,11 @@ import {
   type JsonValue,
   type UiInboundMessage,
   type UiOutboundMessage,
+  type ViewNode,
   type ViewTransport,
 } from "../src/index.ts";
 import { __setCoalescingForTest } from "../src/reconciler.ts";
+import { applyPatch } from "../../../apps/desktop/src/ui/pluginViewProtocol.ts";
 
 function createMockTransport(params: HostParams = { pluginId: "dev.example.test", viewId: "main" }) {
   const sent: UiOutboundMessage[] = [];
@@ -144,7 +148,7 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
     viewId: "main",
     rev: 1,
     nodeId: "root/form/inc",
-    event: incHandlerId,
+    handlerId: incHandlerId,
     data: {},
   });
   await flushMicrotasks();
@@ -169,7 +173,7 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
     viewId: "main",
     rev: 2,
     nodeId: "root/form/field/input",
-    event: inputChangeId,
+    handlerId: inputChangeId,
     data: { value: "hello" },
   });
   await flushMicrotasks();
@@ -190,7 +194,7 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
     viewId: "main",
     rev: 3,
     nodeId: "root/form/reorder",
-    event: reorderBtn.events!.onPress!,
+    handlerId: reorderBtn.events!.onPress!,
     data: {},
   });
   await flushMicrotasks();
@@ -208,7 +212,7 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
     viewId: "main",
     rev: 4,
     nodeId: "root/form/trim",
-    event: trimBtn.events!.onPress!,
+    handlerId: trimBtn.events!.onPress!,
     data: {},
   });
   await flushMicrotasks();
@@ -253,6 +257,271 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
   assert.equal(cleanedUp, true);
 });
 
+test("lossless key escaping, moves across slots/parents, unkeyed reorder, and duplicate keys", async () => {
+  __setCoalescingForTest(false);
+  const mock = createMockTransport();
+  const root = createRoot("main", mock.transport);
+  let hostTree: ViewNode | null = null;
+
+  function applyNextFrames(fromIndex: number): void {
+    for (const msg of mock.sent.slice(fromIndex)) {
+      if (msg.type === "ui.render") {
+        hostTree = structuredClone(msg.tree);
+      } else if (msg.type === "ui.patch") {
+        assert.ok(hostTree);
+        hostTree = applyPatch(hostTree, msg.ops);
+      }
+    }
+  }
+
+  function MoveView() {
+    const [phase, setPhase] = useState(0);
+    const [items, setItems] = useState<string[]>(["a/b", "a_b", "a%2Fb", "0"]);
+    const [unkeyedFlipped, setUnkeyedFlipped] = useState(false);
+
+    return (
+      <Stack key="wrap">
+        <Button
+          key="step1"
+          label="Step1"
+          onPress={() => {
+            setItems(["0", "a/b", "a_b", "new/1"]);
+            setPhase(1);
+          }}
+        />
+        <Button
+          key="step2"
+          label="Step2"
+          onPress={() => {
+            setUnkeyedFlipped(true);
+            setPhase(2);
+          }}
+        />
+        <Stack key="source">
+          {items.map((id) => (
+            <Button key={id} label={`${id}:p${phase}`} />
+          ))}
+          {phase === 0 ? <Badge key="cross" label="moving" /> : null}
+        </Stack>
+        <Stack key="dest">
+          {phase >= 1 ? <Badge key="cross" label="moved-cross" /> : null}
+        </Stack>
+        <Stack key="unkeyed">
+          {unkeyedFlipped
+            ? [<Text>second</Text>, <Text>first</Text>]
+            : [<Text>first</Text>, <Text>second</Text>]}
+        </Stack>
+      </Stack>
+    );
+  }
+
+  root.render(<MoveView />);
+  await flushMicrotasks();
+  applyNextFrames(0);
+  assert.ok(hostTree);
+
+  const wrap = hostTree!.children![0] as ViewNode;
+  const step1Btn = wrap.children![0] as ViewNode;
+  const step1Path = `root/${encodePathSegment("wrap")}/${encodePathSegment("step1")}`;
+
+  let sentCursor = mock.sent.length;
+  mock.emit({
+    type: "ui.event",
+    viewId: "main",
+    rev: 1,
+    nodeId: step1Path,
+    handlerId: step1Btn.events!.onPress!,
+    data: {},
+  });
+  await flushMicrotasks();
+  applyNextFrames(sentCursor);
+
+  const wrapAfter1 = hostTree!.children![0] as ViewNode;
+  const sourceAfter1 = wrapAfter1.children![2] as ViewNode;
+  assert.deepEqual(
+    (sourceAfter1.children as ViewNode[]).map((c) => c.key),
+    ["0", "a/b", "a_b", "new/1"],
+  );
+  assert.deepEqual(
+    (sourceAfter1.children as ViewNode[]).map((c) => c.props?.label),
+    ["0:p1", "a/b:p1", "a_b:p1", "new/1:p1"],
+  );
+  const destAfter1 = wrapAfter1.children![3] as ViewNode;
+  assert.equal((destAfter1.children![0] as ViewNode).key, "cross");
+
+  // Unkeyed reorder
+  const step2Btn = wrapAfter1.children![1] as ViewNode;
+  sentCursor = mock.sent.length;
+  mock.emit({
+    type: "ui.event",
+    viewId: "main",
+    rev: mock.sent[mock.sent.length - 1]!.rev,
+    nodeId: "root/wrap/step2",
+    handlerId: step2Btn.events!.onPress!,
+    data: {},
+  });
+  await flushMicrotasks();
+  applyNextFrames(sentCursor);
+
+  const unkeyedBox = (hostTree!.children![0] as ViewNode).children![4] as ViewNode;
+  assert.deepEqual(
+    (unkeyedBox.children as ViewNode[]).map((c) => c.children?.[0]),
+    ["second", "first"],
+  );
+  root.unmount();
+  await flushMicrotasks();
+
+  // Duplicate sibling keys must fail before sending an ambiguous tree
+  const dupMock = createMockTransport();
+  const dupRoot = createRoot("main", dupMock.transport);
+  dupRoot.render(
+    <Stack>
+      <Text key="dup">one</Text>
+      <Text key="dup">two</Text>
+    </Stack>,
+  );
+  await flushMicrotasks();
+  assert.equal(dupMock.sent.length, 0);
+  dupRoot.unmount();
+});
+
+test("handleUiEvent enforces rev, nodeId, and bound handlerId; aborted renders do not mutate handlers", async () => {
+  __setCoalescingForTest(false);
+  const mock = createMockTransport();
+  const root = createRoot("main", mock.transport);
+  const calls: string[] = [];
+
+  class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+    override state = { failed: false };
+    static getDerivedStateFromError() {
+      return { failed: true };
+    }
+    override render() {
+      if (this.state.failed) return <Text key="err">fallback</Text>;
+      return this.props.children;
+    }
+  }
+
+  function Bomb({ shouldThrow }: { shouldThrow: boolean }) {
+    if (shouldThrow) throw new Error("aborted render");
+    return <Text key="ok">ok</Text>;
+  }
+
+  let triggerVersion: ((v: number) => void) | null = null;
+  let triggerPropFreeClosure: (() => void) | null = null;
+  let triggerRemoveHandler: (() => void) | null = null;
+
+  function HarnessView() {
+    const [ver, setVer] = useState(1);
+    const [closureTag, setClosureTag] = useState("c1");
+    const [hasPress, setHasPress] = useState(true);
+    triggerVersion = setVer;
+    triggerPropFreeClosure = () => setClosureTag("c2");
+    triggerRemoveHandler = () => setHasPress(false);
+
+    return (
+      <Boundary>
+        <Stack key="box">
+          <Button
+            key="primary"
+            label={ver === 2 ? "v2" : "v1"}
+            onPress={hasPress ? () => calls.push(`primary:${ver}:${closureTag}`) : undefined}
+          />
+          <Button
+            key="other"
+            label="Other"
+            onPress={() => calls.push("other")}
+          />
+          <Bomb shouldThrow={ver === 2} />
+        </Stack>
+      </Boundary>
+    );
+  }
+
+  root.render(<HarnessView />);
+  await flushMicrotasks();
+
+  const initial = mock.sent[0]!;
+  assert.equal(initial.type, "ui.render");
+  const box = initial.tree.children![0] as ViewNode;
+  const primary = box.children![0] as ViewNode;
+  const other = box.children![1] as ViewNode;
+  const primaryId = primary.events!.onPress!;
+  const otherId = other.events!.onPress!;
+
+  // Stale rev, wrong nodeId, and mismatched handlerId on valid nodeId are all dropped
+  mock.emit({ type: "ui.event", viewId: "main", rev: 0, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
+  mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/missing", handlerId: primaryId, data: {} });
+  mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/primary", handlerId: otherId, data: {} });
+  assert.deepEqual(calls, []);
+
+  // Valid event runs initial closure
+  mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
+  assert.deepEqual(calls, ["primary:1:c1"]);
+
+  // Prop-free closure change updates handler at commit without emitting a redundant patch
+  const sentBeforeClosure = mock.sent.length;
+  triggerPropFreeClosure!();
+  await flushMicrotasks();
+  assert.equal(mock.sent.length, sentBeforeClosure);
+  mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c2"]);
+
+  // Remove event handler cleans up entry so old handlerId no longer fires
+  triggerRemoveHandler!();
+  await flushMicrotasks();
+  const revAfterRemove = mock.sent[mock.sent.length - 1]!.rev;
+  mock.emit({ type: "ui.event", viewId: "main", rev: revAfterRemove, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c2"]);
+
+  // Render-phase abort (ErrorBoundary catches Bomb) does not invoke aborted button handler
+  triggerVersion!(2);
+  await flushMicrotasks();
+  const revAfterError = mock.sent[mock.sent.length - 1]!.rev;
+  mock.emit({ type: "ui.event", viewId: "main", rev: revAfterError, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c2"]);
+
+  root.unmount();
+  await flushMicrotasks();
+});
+
+test("shared protocol-cases fixtures match TSX applyPatch and benchmark 2000 nodes + 500 ops", () => {
+  const pkgRoot = process.env.PLUGIN_UI_PKG_ROOT ?? resolve(process.cwd(), "packages/plugin-ui");
+  const raw = readFileSync(join(pkgRoot, "test/fixtures/protocol-cases.json"), "utf8");
+  const fixtures = JSON.parse(raw) as {
+    patchConsistencyCases: Array<{ name: string; initial: ViewNode; ops: any[]; expected: ViewNode }>;
+    invalidPatches: Array<{ name: string; initial: ViewNode; ops: any[] }>;
+  };
+
+  for (const c of fixtures.patchConsistencyCases) {
+    const out = applyPatch(c.initial, c.ops);
+    assert.deepEqual(out, c.expected, `patchConsistencyCase failed: ${c.name}`);
+  }
+  for (const c of fixtures.invalidPatches) {
+    assert.throws(() => applyPatch(c.initial, c.ops), `invalidPatch should throw: ${c.name}`);
+  }
+
+  // Max-scale benchmark: 2000 nodes + 500 ops
+  const largeTree: ViewNode = {
+    type: "Stack",
+    children: Array.from({ length: 1999 }, (_, i) => ({
+      type: "Text",
+      key: `k${i}`,
+      props: { variant: "body" },
+    })),
+  };
+  const ops = Array.from({ length: 500 }, (_, i) => ({
+    op: "update" as const,
+    path: `root/k${i}`,
+    props: { tone: "success" },
+  }));
+  const t0 = performance.now();
+  const next = applyPatch(largeTree, ops);
+  const dt = performance.now() - t0;
+  assert.equal((next.children![499] as ViewNode).props?.tone, "success");
+  assert.ok(dt < 500, `applyPatch 2000 nodes + 500 ops took too long: ${dt}ms`);
+});
+
 test("tags outside component whitelist fail TypeScript compilation", () => {
   const scratch = mkdtempSync(join(tmpdir(), "plugin-ui-tsc-"));
   const pkgRoot = process.env.PLUGIN_UI_PKG_ROOT ?? resolve(process.cwd(), "packages/plugin-ui");
@@ -295,7 +564,200 @@ test("tags outside component whitelist fail TypeScript compilation", () => {
         return /div/.test(`${output.stdout ?? ""}\n${output.stderr ?? ""}`);
       },
     );
+
+    writeFileSync(
+      join(scratch, "bad.tsx"),
+      `import { Badge, Text } from "@cursor-byok/plugin-ui";\nexport function BadText() { return <Text>hello <Badge label="x" /></Text>; }\n`,
+    );
+    assert.throws(() => {
+      execFileSync(process.execPath, [tscScript, "-p", join(scratch, "tsconfig.json")], {
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+    });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+test("Text rejects component children at runtime in reconciler", async () => {
+  __setCoalescingForTest(false);
+  const mock = createMockTransport();
+  const root = createRoot("main", mock.transport);
+  const errors: unknown[] = [];
+
+  class CatchBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+    override state = { failed: false };
+    static getDerivedStateFromError() {
+      return { failed: true };
+    }
+    override componentDidCatch(error: unknown) {
+      errors.push(error);
+    }
+    override render() {
+      if (this.state.failed) return <Text key="fallback">error</Text>;
+      return this.props.children;
+    }
+  }
+
+  const UnsafeText = Text as unknown as ComponentType<{ children?: ReactNode }>;
+  root.render(
+    <CatchBoundary>
+      <UnsafeText>
+        prefix <Badge label="nested" />
+      </UnsafeText>
+    </CatchBoundary>,
+  );
+  await flushMicrotasks();
+  assert.ok(errors.some((e) => e instanceof Error && /Text node cannot contain component children/.test(e.message)));
+  root.unmount();
+  await flushMicrotasks();
+});
+
+test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush, and closed guards", async () => {
+  // 1. Pre-initial ui.event (rev 0) is dropped, and post-initial duplicate key recovers via ui.render
+  __setCoalescingForTest(false);
+  const dupMock = createMockTransport();
+  const dupRoot = createRoot("main", dupMock.transport);
+  let earlyCalls = 0;
+
+  // Before initial render, rev=0 event must not invoke anything
+  dupMock.emit({ type: "ui.event", viewId: "main", rev: 0, nodeId: "root", handlerId: "h_1", data: {} });
+  assert.equal(dupMock.sent.length, 0);
+
+  let setMode!: (mode: "valid" | "dup" | "fixed") => void;
+  function DupRecoveryView() {
+    const [mode, updateMode] = useState<"valid" | "dup" | "fixed">("valid");
+    setMode = updateMode;
+    return (
+      <Stack key="box">
+        <Button key="btn" label="Go" onPress={() => { earlyCalls += 1; }} />
+        {mode === "dup" ? [<Text key="same">a</Text>, <Text key="same">b</Text>] : <Text key="ok">{mode}</Text>}
+      </Stack>
+    );
+  }
+
+  dupRoot.render(<DupRecoveryView />);
+  await flushMicrotasks();
+  assert.equal(dupMock.sent.length, 1);
+  assert.equal(dupMock.sent[0]!.type, "ui.render");
+  assert.equal(dupMock.sent[0]!.rev, 1);
+
+  // Trigger duplicate sibling keys after initial render -> nothing sent, state moves to resyncing
+  setMode("dup");
+  await flushMicrotasks();
+  assert.equal(dupMock.sent.length, 1);
+
+  // Fixing duplicate keys must emit a full ui.render (rev 2), not a broken ui.patch
+  setMode("fixed");
+  await flushMicrotasks();
+  assert.equal(dupMock.sent.length, 2);
+  const recovered = dupMock.sent[1]!;
+  assert.equal(recovered.type, "ui.render");
+  assert.equal(recovered.rev, 2);
+
+  // 2. Coalescing: initial render flushes immediately; rapid updates coalesce into one patch
+  __setCoalescingForTest(true);
+  try {
+    const coalMock = createMockTransport();
+    const coalRoot = createRoot("main", coalMock.transport);
+    let setVal!: (v: number) => void;
+    let pressCount = 0;
+
+    function CoalesceView() {
+      const [val, updateVal] = useState(0);
+      setVal = updateVal;
+      return (
+        <Stack key="box">
+          <Text key="lbl">{`v:${val}`}</Text>
+          <Button key="btn" label="Tap" onPress={() => { pressCount += 1; }} />
+        </Stack>
+      );
+    }
+
+    const flushSoon = () => new Promise<void>((r) => setTimeout(r, 1));
+
+    coalRoot.render(<CoalesceView />);
+    await flushMicrotasks();
+    assert.equal(coalMock.sent.length, 1);
+    assert.equal(coalMock.sent[0]!.type, "ui.render");
+
+    // Advance past 16ms so setVal(1) resets lastSentAtMs cleanly right before rapid updates
+    await new Promise((r) => setTimeout(r, 25));
+    setVal(1);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 2);
+    assert.equal(coalMock.sent[1]!.type, "ui.patch");
+
+    // Rapid updates within the 16ms window stay buffered until timer fires
+    setVal(2);
+    await flushSoon();
+    setVal(3);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 2);
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(coalMock.sent.length, 3);
+    assert.equal(coalMock.sent[2]!.type, "ui.patch");
+    assert.equal(coalMock.sent[2]!.rev, 3);
+
+    // Manual flush() cancels pending coalescing timer and emits immediately
+    setVal(4);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 4); // elapsed >= 16ms, flushes immediately and resets window
+    setVal(5);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 4); // buffered within 16ms window
+    coalRoot.flush();
+    assert.equal(coalMock.sent.length, 5);
+    assert.equal(coalMock.sent[4]!.type, "ui.patch");
+    assert.equal(coalMock.sent[4]!.rev, 5);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(coalMock.sent.length, 5);
+
+    // ui.resync cancels pending coalescing timer and immediately emits ui.render
+    setVal(6);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 6); // elapsed >= 16ms, flushes immediately and resets window
+    setVal(7);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 6); // buffered within 16ms window
+    coalMock.emit({ type: "ui.resync", viewId: "main", expectedRev: 10 });
+    assert.equal(coalMock.sent.length, 7);
+    const resyncFrame = coalMock.sent[6]!;
+    assert.equal(resyncFrame.type, "ui.render");
+    assert.equal(resyncFrame.rev, 11);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(coalMock.sent.length, 7);
+
+    // unmount() cancels pending coalescing timer and ignores later resync/event/flush/render
+    setVal(8);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 8); // elapsed >= 16ms, flushes immediately and resets window
+    setVal(9);
+    await flushSoon();
+    assert.equal(coalMock.sent.length, 8); // buffered within 16ms window
+    coalRoot.unmount();
+
+    const box = resyncFrame.tree.children![0] as ViewNode;
+    const btn = box.children![1] as ViewNode;
+    coalMock.emit({
+      type: "ui.event",
+      viewId: "main",
+      rev: 11,
+      nodeId: "root/box/btn",
+      handlerId: btn.events!.onPress!,
+      data: {},
+    });
+    coalMock.emit({ type: "ui.resync", viewId: "main", expectedRev: 20 });
+    coalRoot.flush();
+    coalRoot.render(<CoalesceView />);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(coalMock.sent.length, 8);
+    assert.equal(pressCount, 0);
+  } finally {
+    __setCoalescingForTest(false);
+    dupRoot.unmount();
+  }
+  assert.equal(earlyCalls, 0);
 });

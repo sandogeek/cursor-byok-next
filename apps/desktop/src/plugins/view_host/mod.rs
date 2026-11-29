@@ -132,7 +132,7 @@ mod tests {
                     version: 1,
                     viewId: "main",
                     rev: 1,
-                    tree: { type: "Text", props: { testReport: JSON.stringify({ params: bridge.params, out }) }, children: ["ok"] }
+                    tree: { type: "Text", children: [JSON.stringify({ params: bridge.params, out })] }
                   }));
                 }
                 void run();
@@ -143,7 +143,7 @@ mod tests {
 
         let frame = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
         let report: JsonValue =
-            serde_json::from_str(frame["tree"]["props"]["testReport"].as_str().unwrap()).unwrap();
+            serde_json::from_str(frame["tree"]["children"][0].as_str().unwrap()).unwrap();
         assert_eq!(report["params"]["pluginId"], "dev.example.bridge");
         assert_eq!(report["params"]["viewId"], "main");
         assert!(
@@ -186,12 +186,12 @@ bridge.sendUi(JSON.stringify({
   version: 1,
   viewId: "main",
   rev: 1,
-  tree: { type: "Stack", children: [] }
+  tree: { type: "Button", props: { label: "probe" }, events: { onPress: "probe17" } }
 }));
 let rev = 1;
 bridge.onHostMessage(async raw => {
   const msg = JSON.parse(raw);
-  if (msg.type === "ui.event" && msg.event === "probe17") {
+  if (msg.type === "ui.event" && msg.handlerId === "probe17") {
     let err = "";
     try {
       await bridge.callHost("plugin.call", JSON.stringify({ method: "slow" }));
@@ -205,7 +205,7 @@ bridge.onHostMessage(async raw => {
       viewId: "main",
       baseRev: 1,
       rev,
-      ops: [{ op: "update", path: "root", props: { probe17Err: err } }]
+      ops: [{ op: "update", path: "root", props: { label: err } }]
     }));
   }
 });
@@ -228,11 +228,11 @@ bridge.onHostMessage(async raw => {
       version: 1,
       viewId: "main",
       rev,
-      tree: { type: "Text", props: { resynced: true, seen: JSON.stringify(seen) }, children: ["recovered"] }
+      tree: { type: "Text", props: { role: "header" }, children: [JSON.stringify({ resynced: true, seen })] }
     }));
     return;
   }
-  if (msg.type === "ui.event" && msg.event === "trigger") {
+  if (msg.type === "ui.event" && msg.handlerId === "trigger") {
     const small = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "small" })));
     let hugeErr = "";
     try { await bridge.callHost("plugin.call", JSON.stringify({ method: "huge" })); } catch (e) { hugeErr = String(e?.message ?? e); }
@@ -247,7 +247,7 @@ bridge.onHostMessage(async raw => {
       viewId: "main",
       baseRev: rev,
       rev: rev + 1,
-      ops: [{ op: "update", path: "root", props: { report: JSON.stringify({ seen, small, hugeErr, schemeErr, hostErr }) } }]
+      ops: [{ op: "update", path: "root", props: { label: JSON.stringify({ seen, small, hugeErr, schemeErr, hostErr }) } }]
     }));
     rev += 1;
     bridge.sendUi(JSON.stringify({
@@ -267,7 +267,7 @@ bridge.onHostMessage(async raw => {
     version: 1,
     viewId: "main",
     rev: 1,
-    tree: { type: "Text", children: ["subReady"] }
+    tree: { type: "Button", props: { label: "subReady" }, events: { onPress: "trigger" } }
   }));
 })();
 "#;
@@ -324,7 +324,7 @@ bridge.onHostMessage(async raw => {
         registry.dispatch_view_event(guard.session_id(), 1, "root", "probe17", &json!({}));
         let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
         assert!(
-            patch["ops"][0]["props"]["probe17Err"]
+            patch["ops"][0]["props"]["label"]
                 .as_str()
                 .unwrap()
                 .contains("busy")
@@ -346,7 +346,7 @@ bridge.onHostMessage(async raw => {
                     version: 1,
                     viewId: "main",
                     rev: 1,
-                    tree: { type: "Text", props: { recovered: res }, children: ["ok"] }
+                    tree: { type: "Text", children: [res] }
                   }));
                 });
                 "#
@@ -361,7 +361,7 @@ bridge.onHostMessage(async raw => {
         })
         .await;
         assert!(
-            recovered["tree"]["props"]["recovered"]
+            recovered["tree"]["children"][0]
                 .as_str()
                 .unwrap()
                 .contains("done")
@@ -422,7 +422,7 @@ bridge.onHostMessage(async raw => {
 
         let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
         let report: JsonValue =
-            serde_json::from_str(patch["ops"][0]["props"]["report"].as_str().unwrap()).unwrap();
+            serde_json::from_str(patch["ops"][0]["props"]["label"].as_str().unwrap()).unwrap();
         assert_eq!(report["seen"].as_array().unwrap().len(), 1);
         assert_eq!(report["seen"][0]["event"], "accounts.changed");
         assert_eq!(report["seen"][0]["seq"], 1);
@@ -444,7 +444,9 @@ bridge.onHostMessage(async raw => {
             v["type"] == "ui.render" && v["rev"] == 3
         })
         .await;
-        assert_eq!(resynced["tree"]["props"]["resynced"], true);
+        let resynced_payload: JsonValue =
+            serde_json::from_str(resynced["tree"]["children"][0].as_str().unwrap()).unwrap();
+        assert_eq!(resynced_payload["resynced"], true);
         assert_eq!(registry.current_rev(guard.session_id()), 3);
     }
 
@@ -483,10 +485,7 @@ bridge.onHostMessage(async raw => {
                   rev: 1,
                   tree: {
                     type: "Text",
-                    props: {
-                      absences: JSON.stringify([typeof fetch, typeof process, typeof require, typeof WebSocket, typeof performance?.now])
-                    },
-                    children: ["ok"]
+                    children: [JSON.stringify([typeof fetch, typeof process, typeof require, typeof WebSocket, typeof performance?.now])]
                   }
                 }));
                 "#
@@ -498,7 +497,7 @@ bridge.onHostMessage(async raw => {
         })
         .await;
         assert_eq!(
-            render["tree"]["props"]["absences"],
+            render["tree"]["children"][0],
             r#"["undefined","undefined","undefined","undefined","function"]"#
         );
         drop(guard_caps);
@@ -540,5 +539,88 @@ bridge.onHostMessage(async raw => {
         .await
         .expect("infinite loop must trigger load budget failure");
         assert_eq!(loop_err["fatal"], true);
+    }
+
+    #[tokio::test]
+    async fn dispatch_view_event_rejects_stale_unmatched_and_forged_events_and_resync_recovers() {
+        let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
+            |_plugin, _method, _params, _cancel| Box::pin(async { Ok(json!({ "ok": true })) }),
+        )));
+        let manifest = test_manifest(&json!([]), &[]);
+        let guard = registry
+            .open_session_guard(
+                manifest,
+                "main",
+                r#"
+                const bridge = globalThis.__byokViewHost;
+                let rev = 1;
+                bridge.onHostMessage(raw => {
+                  const msg = JSON.parse(raw);
+                  if (msg.type === "ui.resync") {
+                    rev = msg.expectedRev + 1;
+                    bridge.sendUi(JSON.stringify({
+                      type: "ui.render",
+                      version: 1,
+                      viewId: "main",
+                      rev,
+                      tree: { type: "Button", props: { label: "resynced" }, events: { onPress: "h_ok" } }
+                    }));
+                    return;
+                  }
+                  if (msg.type === "ui.event") {
+                    rev += 1;
+                    bridge.sendUi(JSON.stringify({
+                      type: "ui.patch",
+                      version: 1,
+                      viewId: "main",
+                      baseRev: rev - 1,
+                      rev,
+                      ops: [{ op: "update", path: "root/btn", props: { label: `${msg.nodeId}:${msg.handlerId}` } }]
+                    }));
+                  }
+                });
+                bridge.sendUi(JSON.stringify({
+                  type: "ui.render",
+                  version: 1,
+                  viewId: "main",
+                  rev: 1,
+                  tree: {
+                    type: "Stack",
+                    children: [
+                      { type: "Button", key: "btn", props: { label: "Go" }, events: { onPress: "h_go" } },
+                      { type: "Button", key: "other", props: { label: "Other" }, events: { onPress: "h_other" } }
+                    ]
+                  }
+                }));
+                "#
+                .into(),
+            )
+            .unwrap();
+
+        let _initial =
+            poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
+
+        // Stale rev, unknown node, and forged handler id from sibling are all dropped before reaching VM
+        registry.dispatch_view_event(guard.session_id(), 0, "root/btn", "h_go", &json!({}));
+        registry.dispatch_view_event(guard.session_id(), 1, "root/missing", "h_go", &json!({}));
+        registry.dispatch_view_event(guard.session_id(), 1, "root/btn", "h_other", &json!({}));
+        // Valid event arrives first in VM and sets label to "root/btn:h_go"
+        registry.dispatch_view_event(guard.session_id(), 1, "root/btn", "h_go", &json!({}));
+
+        let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
+        assert_eq!(patch["ops"][0]["props"]["label"], "root/btn:h_go");
+
+        // Frontend-initiated resync triggers fresh ui.render
+        registry.request_resync(guard.session_id());
+        let resynced = poll_until(&registry, guard.session_id(), |v| {
+            v["type"] == "ui.render" && v["rev"] == 3
+        })
+        .await;
+        assert_eq!(resynced["tree"]["props"]["label"], "resynced");
+
+        // Second consecutive frontend resync without an intervening successful patch emits fatal error
+        registry.request_resync(guard.session_id());
+        let fatal = poll_until(&registry, guard.session_id(), |v| v["type"] == "error").await;
+        assert_eq!(fatal["fatal"], true);
     }
 }

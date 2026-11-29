@@ -10,7 +10,11 @@ import {
   type ViewTransport,
 } from "./bridge.ts";
 import {
+  decodePathSegment,
+  encodePathSegment,
+  MAX_PATCH_OPS,
   NODE_TYPE_SET,
+  type HandlerId,
   type JsonValue,
   type NodeType,
   type PatchOp,
@@ -18,16 +22,21 @@ import {
   type ViewNode,
 } from "./protocol.ts";
 
-const MAX_PATCH_OPS_PER_BATCH = 500;
+const MAX_PATCH_OPS_PER_BATCH = MAX_PATCH_OPS;
 const FRAME_COALESCE_MS = 16;
+const ALL_DIGITS_RE = /^\d+$/;
 
 interface ShadowNode {
   kind: "node";
   type: NodeType;
   userKey?: string;
   props: Record<string, JsonValue>;
-  events: Record<string, string>;
-  eventIds: Record<string, string>;
+  /** Host event name -> handler ID, serialized into `ui.render` / `ui.patch`. */
+  events: Record<string, HandlerId>;
+  /** Host event name -> handler ID for the currently mounted closure set. */
+  eventIds: Record<string, HandlerId>;
+  /** Host event name -> the live closure kept on this side of the VM. */
+  eventFns: Record<string, (data: unknown) => void>;
   children: Array<ShadowNode | ShadowText>;
   parent: ShadowNode | null;
 }
@@ -38,20 +47,35 @@ interface ShadowText {
   parent: ShadowNode | null;
 }
 
+type TimedFlushState = {
+  rev: number;
+  lastSentAtMs: number;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+};
+
+type LifecycleState =
+  | {
+      kind: "initial";
+      revFloor: number;
+    }
+  | ({
+      kind: "synced";
+      pendingOps: PatchOp[];
+    } & TimedFlushState)
+  | ({
+      kind: "resyncing";
+    } & TimedFlushState)
+  | {
+      kind: "closed";
+    };
+
 interface RootContainer {
   viewId: string;
   root: ShadowNode;
   transport: ViewTransport;
   handlers: Map<string, (data: unknown) => void>;
   nextHandlerSeq: number;
-  rev: number;
-  hasRenderedInitial: boolean;
-  resyncRequested: boolean;
-  closed: boolean;
-  pendingOps: PatchOp[];
-  lastSentAtMs: number;
-  flushTimer: ReturnType<typeof setTimeout> | null;
-  pendingFlush: boolean;
+  state: LifecycleState;
 }
 
 type RawProps = Record<string, unknown>;
@@ -104,38 +128,22 @@ function jsonEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
-function sanitizeUserKey(raw: string | null | undefined): string | undefined {
+function normalizeUserKey(raw: string | null | undefined): string | undefined {
   if (typeof raw !== "string" || raw.length === 0) return undefined;
-  const cleaned = raw.replaceAll("/", "_");
-  return cleaned.length > 0 ? cleaned : undefined;
+  return raw;
 }
 
-function splitPropsAndEvents(
-  rawProps: RawProps,
-  container: RootContainer,
-  existing?: ShadowNode,
-): {
+function extractPropsAndEvents(rawProps: RawProps): {
   props: Record<string, JsonValue>;
-  events: Record<string, string>;
-  eventIds: Record<string, string>;
+  eventFns: Record<string, (data: unknown) => void>;
 } {
   const props: Record<string, JsonValue> = {};
-  const events: Record<string, string> = {};
-  const eventIds: Record<string, string> = existing ? { ...existing.eventIds } : {};
-  const activeEventNames = new Set<string>();
+  const eventFns: Record<string, (data: unknown) => void> = {};
 
   for (const [key, value] of Object.entries(rawProps)) {
     if (key === "children" || key === "key" || key === "ref") continue;
     if (EVENT_NAMES.has(key) && typeof value === "function") {
-      activeEventNames.add(key);
-      let handlerId = eventIds[key];
-      if (!handlerId) {
-        container.nextHandlerSeq += 1;
-        handlerId = `h_${container.nextHandlerSeq}`;
-        eventIds[key] = handlerId;
-      }
-      container.handlers.set(handlerId, value as (data: unknown) => void);
-      events[key] = handlerId;
+      eventFns[key] = value as (data: unknown) => void;
       continue;
     }
     if (typeof value === "function" || value === undefined) continue;
@@ -145,16 +153,65 @@ function splitPropsAndEvents(
     }
   }
 
-  if (existing) {
-    for (const [eventName, handlerId] of Object.entries(existing.eventIds)) {
-      if (!activeEventNames.has(eventName)) {
-        container.handlers.delete(handlerId);
-        delete eventIds[eventName];
-      }
+  return { props, eventFns };
+}
+
+function eventFnsEqual(
+  a: Record<string, (data: unknown) => void>,
+  b: Record<string, (data: unknown) => void>,
+): boolean {
+  const ak = Object.keys(a);
+  const bk = Object.keys(b);
+  if (ak.length !== bk.length) return false;
+  for (const key of ak) {
+    if (!Object.hasOwn(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+/**
+ * Binds the host event names in `nextEventFns` to stable handler IDs.
+ *
+ * `eventName` (e.g. `onPress`) is the protocol slot the host renders; the value stored
+ * in `node.events` and `container.handlers` is a handler ID the host dispatches back
+ * verbatim in `ui.event.handlerId`.
+ */
+function syncNodeHandlers(
+  node: ShadowNode,
+  container: RootContainer,
+  nextEventFns: Record<string, (data: unknown) => void>,
+): void {
+  const nextEvents: Record<string, HandlerId> = {};
+  const nextEventIds: Record<string, HandlerId> = {};
+
+  for (const [eventName, fn] of Object.entries(nextEventFns)) {
+    let handlerId = node.eventIds[eventName];
+    if (!handlerId) {
+      container.nextHandlerSeq += 1;
+      handlerId = `h_${container.nextHandlerSeq}`;
+    }
+    container.handlers.set(handlerId, fn);
+    nextEventIds[eventName] = handlerId;
+    nextEvents[eventName] = handlerId;
+  }
+
+  for (const [eventName, oldId] of Object.entries(node.eventIds)) {
+    if (!Object.hasOwn(nextEventFns, eventName)) {
+      container.handlers.delete(oldId);
     }
   }
 
-  return { props, events, eventIds };
+  node.eventFns = nextEventFns;
+  node.eventIds = nextEventIds;
+  node.events = nextEvents;
+}
+
+function activateSubtreeHandlers(node: ShadowNode | ShadowText, container: RootContainer): void {
+  if (node.kind === "text") return;
+  syncNodeHandlers(node, container, node.eventFns);
+  for (const child of node.children) {
+    activateSubtreeHandlers(child, container);
+  }
 }
 
 function unregisterHandlers(node: ShadowNode | ShadowText, container: RootContainer): void {
@@ -162,6 +219,8 @@ function unregisterHandlers(node: ShadowNode | ShadowText, container: RootContai
   for (const handlerId of Object.values(node.eventIds)) {
     container.handlers.delete(handlerId);
   }
+  node.eventIds = {};
+  node.events = {};
   for (const child of node.children) {
     unregisterHandlers(child, container);
   }
@@ -186,7 +245,7 @@ function pathOf(node: ShadowNode | ShadowText, root: ShadowNode): string {
       throw new Error("cannot compute path of detached node");
     }
     if (cursor.kind === "node" && cursor.userKey !== undefined) {
-      segments.push(cursor.userKey);
+      segments.push(encodePathSegment(cursor.userKey));
     } else {
       const index = parent.children.indexOf(cursor);
       if (index < 0) {
@@ -198,6 +257,49 @@ function pathOf(node: ShadowNode | ShadowText, root: ShadowNode): string {
   }
   segments.reverse();
   return `root/${segments.join("/")}`;
+}
+
+function resolveShadowNode(root: ShadowNode, path: string): ShadowNode | ShadowText | null {
+  if (path === "root") return root;
+  if (!path.startsWith("root/")) return null;
+  const segments = path.slice("root/".length).split("/");
+  let cursor: ShadowNode | ShadowText = root;
+  for (const seg of segments) {
+    if (cursor.kind !== "node") return null;
+    if (ALL_DIGITS_RE.test(seg)) {
+      const idx = Number.parseInt(seg, 10);
+      const child: ShadowNode | ShadowText | undefined = cursor.children[idx];
+      if (!child || (child.kind === "node" && child.userKey !== undefined)) {
+        return null;
+      }
+      cursor = child;
+    } else {
+      const decoded = decodePathSegment(seg);
+      if (decoded === null) return null;
+      const found: ShadowNode | ShadowText | undefined = cursor.children.find(
+        (child) => child.kind === "node" && child.userKey === decoded,
+      );
+      if (!found) return null;
+      cursor = found;
+    }
+  }
+  return cursor;
+}
+
+function findDuplicateSiblingKey(node: ShadowNode, root: ShadowNode): string | null {
+  const seen = new Set<string>();
+  for (const child of node.children) {
+    if (child.kind !== "node") continue;
+    if (child.userKey !== undefined) {
+      if (seen.has(child.userKey)) {
+        return `Duplicate sibling key "${child.userKey}" under ${pathOf(node, root)}`;
+      }
+      seen.add(child.userKey);
+    }
+    const nested = findDuplicateSiblingKey(child, root);
+    if (nested !== null) return nested;
+  }
+  return null;
 }
 
 function serializeNode(node: ShadowNode): ViewNode {
@@ -217,66 +319,134 @@ function serializeChild(child: ShadowNode | ShadowText): ViewNode | string {
   return child.kind === "text" ? child.text : serializeNode(child);
 }
 
-function emitFlush(container: RootContainer): void {
-  if (container.closed) return;
-  if (container.flushTimer !== null) {
-    clearTimeout(container.flushTimer);
-    container.flushTimer = null;
+function clearFlushTimer(state: LifecycleState): void {
+  if ((state.kind === "synced" || state.kind === "resyncing") && state.flushTimer !== null) {
+    clearTimeout(state.flushTimer);
+    state.flushTimer = null;
   }
-  container.pendingFlush = false;
+}
 
-  if (!container.hasRenderedInitial || container.resyncRequested || container.pendingOps.length > MAX_PATCH_OPS_PER_BATCH) {
-    container.hasRenderedInitial = true;
-    container.resyncRequested = false;
-    container.pendingOps = [];
-    container.rev += 1;
-    container.lastSentAtMs = Date.now();
-    container.transport.sendUi({
-      type: "ui.render",
-      version: 1,
-      viewId: container.viewId,
-      rev: container.rev,
-      tree: serializeNode(container.root),
-    });
+function hasRenderedTree(state: LifecycleState): boolean {
+  return state.kind === "synced" || state.kind === "resyncing";
+}
+
+function sendFullRender(container: RootContainer, rev: number): void {
+  container.state = {
+    kind: "synced",
+    rev,
+    pendingOps: [],
+    lastSentAtMs: Date.now(),
+    flushTimer: null,
+  };
+  container.transport.sendUi({
+    type: "ui.render",
+    version: 1,
+    viewId: container.viewId,
+    rev,
+    tree: serializeNode(container.root),
+  });
+}
+
+function requestResync(container: RootContainer, expectedRev: number): void {
+  const state = container.state;
+  if (state.kind === "closed") return;
+  if (state.kind === "initial") {
+    state.revFloor = Math.max(state.revFloor, expectedRev);
+    emitFlush(container);
+    return;
+  }
+  clearFlushTimer(state);
+  container.state = {
+    kind: "resyncing",
+    rev: Math.max(state.rev, expectedRev),
+    lastSentAtMs: state.lastSentAtMs,
+    flushTimer: null,
+  };
+  emitFlush(container);
+}
+
+function emitFlush(container: RootContainer): void {
+  const state = container.state;
+  if (state.kind === "closed") return;
+  clearFlushTimer(state);
+
+  const dupError = findDuplicateSiblingKey(container.root, container.root);
+  if (dupError !== null) {
+    if (state.kind === "synced") {
+      container.state = {
+        kind: "resyncing",
+        rev: state.rev,
+        lastSentAtMs: state.lastSentAtMs,
+        flushTimer: null,
+      };
+    }
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error(`[plugin-ui] ${dupError}`);
+    }
     return;
   }
 
-  if (container.pendingOps.length === 0) return;
+  if (state.kind === "initial") {
+    sendFullRender(container, state.revFloor + 1);
+    return;
+  }
 
-  const baseRev = container.rev;
-  container.rev += 1;
-  const ops = container.pendingOps;
-  container.pendingOps = [];
-  container.lastSentAtMs = Date.now();
+  if (state.kind === "resyncing" || state.pendingOps.length > MAX_PATCH_OPS_PER_BATCH) {
+    sendFullRender(container, state.rev + 1);
+    return;
+  }
+
+  if (state.pendingOps.length === 0) return;
+
+  const baseRev = state.rev;
+  const nextRev = baseRev + 1;
+  const ops = state.pendingOps;
+  state.rev = nextRev;
+  state.pendingOps = [];
+  state.lastSentAtMs = Date.now();
   container.transport.sendUi({
     type: "ui.patch",
     version: 1,
     viewId: container.viewId,
-    rev: container.rev,
+    rev: nextRev,
     baseRev,
     ops,
   });
 }
 
 function scheduleFlush(container: RootContainer, immediate: boolean): void {
-  if (container.closed) return;
-  if (immediate || container.lastSentAtMs === 0) {
+  const state = container.state;
+  if (state.kind === "closed") return;
+  if (state.kind === "initial") {
     emitFlush(container);
     return;
   }
-  const elapsed = Date.now() - container.lastSentAtMs;
+  if (state.kind === "synced" && state.pendingOps.length === 0) {
+    return;
+  }
+  if (immediate) {
+    emitFlush(container);
+    return;
+  }
+  const elapsed = Date.now() - state.lastSentAtMs;
   if (elapsed >= FRAME_COALESCE_MS) {
     emitFlush(container);
     return;
   }
-  container.pendingFlush = true;
-  if (container.flushTimer === null) {
-    container.flushTimer = setTimeout(() => {
-      container.flushTimer = null;
-      if (container.pendingFlush) {
-        emitFlush(container);
+  if (state.flushTimer === null) {
+    state.flushTimer = setTimeout(() => {
+      if (container.state.kind !== "synced" && container.state.kind !== "resyncing") {
+        return;
       }
+      container.state.flushTimer = null;
+      emitFlush(container);
     }, Math.max(1, FRAME_COALESCE_MS - elapsed));
+  }
+}
+
+function assertValidChildForParent(parent: ShadowNode, child: ShadowNode | ShadowText): void {
+  if (parent.type === "Text" && child.kind === "node") {
+    throw new Error("Text node cannot contain component children");
   }
 }
 
@@ -296,30 +466,55 @@ function insertChildNode(
   child: ShadowNode | ShadowText,
   beforeChild?: ShadowNode | ShadowText,
 ): void {
+  assertValidChildForParent(parent, child);
   const isMove = child.parent !== null;
   if (isMove) {
     const fromConnected = isConnectedToRoot(child, container.root);
-    const oldPath = fromConnected ? pathOf(child, container.root) : null;
+    const rendered = hasRenderedTree(container.state);
+    const oldPath = fromConnected && rendered ? pathOf(child, container.root) : null;
+    if (
+      rendered &&
+      fromConnected &&
+      child.kind === "node" &&
+      child.userKey === undefined &&
+      typeof console !== "undefined" &&
+      typeof console.warn === "function"
+    ) {
+      console.warn(
+        `[plugin-ui] Moving unkeyed ${child.type} node at ${oldPath ?? "detached"}; add a unique key prop to list items.`,
+      );
+    }
     removeFromParent(child);
     const toIndex = beforeChild ? parent.children.indexOf(beforeChild) : parent.children.length;
     const clampedIndex = toIndex < 0 ? parent.children.length : toIndex;
     parent.children.splice(clampedIndex, 0, child);
     child.parent = parent;
-    if (container.hasRenderedInitial && isConnectedToRoot(parent, container.root)) {
-      if (oldPath !== null) {
-        container.pendingOps.push({
-          op: "move",
-          path: oldPath,
-          toParentPath: pathOf(parent, container.root),
-          toIndex: clampedIndex,
-        });
-      } else {
-        container.pendingOps.push({
-          op: "insert",
-          parentPath: pathOf(parent, container.root),
-          index: clampedIndex,
-          node: serializeChild(child),
-        });
+    const toConnected = isConnectedToRoot(parent, container.root);
+    if (toConnected) {
+      if (!fromConnected) {
+        activateSubtreeHandlers(child, container);
+      }
+      if (container.state.kind === "synced") {
+        if (oldPath !== null) {
+          container.state.pendingOps.push({
+            op: "move",
+            path: oldPath,
+            toParentPath: pathOf(parent, container.root),
+            toIndex: clampedIndex,
+          });
+        } else {
+          container.state.pendingOps.push({
+            op: "insert",
+            parentPath: pathOf(parent, container.root),
+            index: clampedIndex,
+            node: serializeChild(child),
+          });
+        }
+      }
+    } else if (fromConnected) {
+      unregisterHandlers(child, container);
+      if (container.state.kind === "synced" && oldPath !== null) {
+        container.state.pendingOps.push({ op: "remove", path: oldPath });
       }
     }
     return;
@@ -329,13 +524,16 @@ function insertChildNode(
   const clampedIndex = index < 0 ? parent.children.length : index;
   parent.children.splice(clampedIndex, 0, child);
   child.parent = parent;
-  if (container.hasRenderedInitial && isConnectedToRoot(parent, container.root)) {
-    container.pendingOps.push({
-      op: "insert",
-      parentPath: pathOf(parent, container.root),
-      index: clampedIndex,
-      node: serializeChild(child),
-    });
+  if (isConnectedToRoot(parent, container.root)) {
+    activateSubtreeHandlers(child, container);
+    if (container.state.kind === "synced") {
+      container.state.pendingOps.push({
+        op: "insert",
+        parentPath: pathOf(parent, container.root),
+        index: clampedIndex,
+        node: serializeChild(child),
+      });
+    }
   }
 }
 
@@ -344,19 +542,20 @@ function removeChildNode(
   parent: ShadowNode,
   child: ShadowNode | ShadowText,
 ): void {
-  const connected = container.hasRenderedInitial && isConnectedToRoot(child, container.root);
-  const path = connected ? pathOf(child, container.root) : null;
+  const path =
+    container.state.kind === "synced" && isConnectedToRoot(child, container.root)
+      ? pathOf(child, container.root)
+      : null;
   removeFromParent(child);
   unregisterHandlers(child, container);
-  if (path !== null) {
-    container.pendingOps.push({ op: "remove", path });
+  if (path !== null && container.state.kind === "synced") {
+    container.state.pendingOps.push({ op: "remove", path });
   }
 }
 
 type UpdatePayload = {
   props: Record<string, JsonValue>;
-  events: Record<string, string>;
-  eventIds: Record<string, string>;
+  eventFns: Record<string, (data: unknown) => void>;
 };
 
 let batchCoalesceEnabled = true;
@@ -386,19 +585,20 @@ const reconciler = ReactReconciler<
   isPrimaryRenderer: true,
   noTimeout: -1,
 
-  createInstance(type, rawProps, rootContainer, _hostContext, internalHandle) {
+  createInstance(type, rawProps, _rootContainer, _hostContext, internalHandle) {
     if (!NODE_TYPE_SET.has(type)) {
       throw new Error(`Unsupported plugin UI element: ${String(type)}`);
     }
-    const userKey = sanitizeUserKey((internalHandle as { key?: string | null } | null)?.key);
-    const { props, events, eventIds } = splitPropsAndEvents(rawProps, rootContainer);
+    const userKey = normalizeUserKey((internalHandle as { key?: string | null } | null)?.key);
+    const { props, eventFns } = extractPropsAndEvents(rawProps);
     return {
       kind: "node",
       type,
       userKey,
       props,
-      events,
-      eventIds,
+      events: {},
+      eventIds: {},
+      eventFns,
       children: [],
       parent: null,
     };
@@ -413,6 +613,7 @@ const reconciler = ReactReconciler<
   },
 
   appendInitialChild(parent, child) {
+    assertValidChildForParent(parent, child);
     parent.children.push(child);
     child.parent = parent;
   },
@@ -421,11 +622,11 @@ const reconciler = ReactReconciler<
     return false;
   },
 
-  prepareUpdate(instance, _type, _oldProps, newProps, rootContainer) {
-    const next = splitPropsAndEvents(newProps, rootContainer, instance);
+  prepareUpdate(instance, _type, _oldProps, newProps) {
+    const next = extractPropsAndEvents(newProps);
     const propsChanged = !jsonEqual(instance.props, next.props);
-    const eventsChanged = !jsonEqual(instance.events, next.events);
-    if (!propsChanged && !eventsChanged) return null;
+    const eventFnsChanged = !eventFnsEqual(instance.eventFns, next.eventFns);
+    if (!propsChanged && !eventFnsChanged) return null;
     return next;
   },
 
@@ -479,6 +680,7 @@ const reconciler = ReactReconciler<
     if (container) {
       insertChildNode(container, parent, child);
     } else {
+      assertValidChildForParent(parent, child);
       removeFromParent(child);
       parent.children.push(child);
       child.parent = parent;
@@ -494,6 +696,7 @@ const reconciler = ReactReconciler<
     if (container) {
       insertChildNode(container, parent, child, beforeChild);
     } else {
+      assertValidChildForParent(parent, child);
       removeFromParent(child);
       const idx = parent.children.indexOf(beforeChild);
       parent.children.splice(idx < 0 ? parent.children.length : idx, 0, child);
@@ -521,26 +724,36 @@ const reconciler = ReactReconciler<
   commitUpdate(instance, updatePayload) {
     const container = findRootContainer(instance);
     const propsChanged = !jsonEqual(instance.props, updatePayload.props);
-    const eventsChanged = !jsonEqual(instance.events, updatePayload.events);
+    const prevEvents = container?.state.kind === "synced" ? { ...instance.events } : null;
     instance.props = updatePayload.props;
-    instance.events = updatePayload.events;
-    instance.eventIds = updatePayload.eventIds;
-    if (container && container.hasRenderedInitial && isConnectedToRoot(instance, container.root)) {
-      const op: PatchOp = {
-        op: "update",
-        path: pathOf(instance, container.root),
-      };
-      if (propsChanged) op.props = { ...instance.props };
-      if (eventsChanged) op.events = { ...instance.events };
-      container.pendingOps.push(op);
+    if (container && isConnectedToRoot(instance, container.root)) {
+      syncNodeHandlers(instance, container, updatePayload.eventFns);
+      if (container.state.kind === "synced" && prevEvents !== null) {
+        const eventsChanged = !jsonEqual(prevEvents, instance.events);
+        if (propsChanged || eventsChanged) {
+          const op: PatchOp = {
+            op: "update",
+            path: pathOf(instance, container.root),
+          };
+          if (propsChanged) op.props = { ...instance.props };
+          if (eventsChanged) op.events = { ...instance.events };
+          container.state.pendingOps.push(op);
+        }
+      }
+    } else {
+      instance.eventFns = updatePayload.eventFns;
     }
   },
 
   commitTextUpdate(textInstance, _oldText, newText) {
     textInstance.text = newText;
     const container = findRootContainer(textInstance);
-    if (container && container.hasRenderedInitial && isConnectedToRoot(textInstance, container.root)) {
-      container.pendingOps.push({
+    if (
+      container &&
+      container.state.kind === "synced" &&
+      isConnectedToRoot(textInstance, container.root)
+    ) {
+      container.state.pendingOps.push({
         op: "text",
         path: pathOf(textInstance, container.root),
         value: newText,
@@ -554,23 +767,20 @@ const reconciler = ReactReconciler<
     }
   },
 
-  hideInstance(instance) {
-    instance.props = { ...instance.props, hidden: true };
-  },
+  /**
+   * `Offscreen` / `LegacyHidden` visibility has no wire representation: the protocol
+   * has no `hidden` prop, and these hooks run without emitting a `ui.patch`, so
+   * mutating `props` here would desync the shadow tree from the host tree (and any
+   * later `update` op carrying that prop is rejected by the Rust validator).
+   * Suspense content is instead mounted/unmounted through the normal reconcile path.
+   */
+  hideInstance() {},
 
-  unhideInstance(instance) {
-    const next = { ...instance.props };
-    delete next.hidden;
-    instance.props = next;
-  },
+  unhideInstance() {},
 
-  hideTextInstance(textInstance) {
-    textInstance.text = "";
-  },
+  hideTextInstance() {},
 
-  unhideTextInstance(textInstance, text) {
-    textInstance.text = text;
-  },
+  unhideTextInstance() {},
 });
 
 const rootMap = new WeakMap<ShadowNode, RootContainer>();
@@ -588,8 +798,13 @@ function findRootContainer(node: ShadowNode | ShadowText): RootContainer | undef
 }
 
 function handleUiEvent(container: RootContainer, msg: UiEventMessage): void {
-  if (container.closed || msg.viewId !== container.viewId) return;
-  const handler = container.handlers.get(msg.event);
+  const state = container.state;
+  if (state.kind !== "synced" && state.kind !== "resyncing") return;
+  if (msg.viewId !== container.viewId || msg.rev !== state.rev) return;
+  const target = resolveShadowNode(container.root, msg.nodeId);
+  if (!target || target.kind !== "node") return;
+  if (!Object.values(target.events).includes(msg.handlerId)) return;
+  const handler = container.handlers.get(msg.handlerId);
   if (!handler) return;
 
   if (msg.data && typeof msg.data === "object" && !Array.isArray(msg.data)) {
@@ -625,6 +840,7 @@ export function createRoot(viewId?: string, transport?: ViewTransport): PluginUi
     props: { gap: "md" },
     events: {},
     eventIds: {},
+    eventFns: {},
     children: [],
     parent: null,
   } as ShadowNode & { key?: string };
@@ -637,14 +853,7 @@ export function createRoot(viewId?: string, transport?: ViewTransport): PluginUi
     transport: activeTransport,
     handlers: new Map(),
     nextHandlerSeq: 0,
-    rev: 0,
-    hasRenderedInitial: false,
-    resyncRequested: false,
-    closed: false,
-    pendingOps: [],
-    lastSentAtMs: 0,
-    flushTimer: null,
-    pendingFlush: false,
+    state: { kind: "initial", revFloor: 0 },
   };
   rootMap.set(rootNode, container);
 
@@ -661,7 +870,6 @@ export function createRoot(viewId?: string, transport?: ViewTransport): PluginUi
     null,
   );
 
-  let unmounted = false;
   const unsubscribe = activeTransport.onHostMessage((message) => {
     if (message.type === "ui.event") {
       handleUiEvent(container, message);
@@ -669,9 +877,7 @@ export function createRoot(viewId?: string, transport?: ViewTransport): PluginUi
     }
     if (message.type === "ui.resync") {
       if (message.viewId !== container.viewId) return;
-      container.rev = Math.max(container.rev, message.expectedRev);
-      container.resyncRequested = true;
-      emitFlush(container);
+      requestResync(container, message.expectedRev);
       return;
     }
     if (message.type === "ui.closed") {
@@ -684,20 +890,16 @@ export function createRoot(viewId?: string, transport?: ViewTransport): PluginUi
 
   const api: PluginUiRoot = {
     render(element) {
-      if (unmounted) return;
+      if (container.state.kind === "closed") return;
       reconciler.updateContainer(element, fiberRoot, null, () => undefined);
     },
     flush() {
       emitFlush(container);
     },
     unmount() {
-      if (unmounted) return;
-      unmounted = true;
-      container.closed = true;
-      if (container.flushTimer !== null) {
-        clearTimeout(container.flushTimer);
-        container.flushTimer = null;
-      }
+      if (container.state.kind === "closed") return;
+      clearFlushTimer(container.state);
+      container.state = { kind: "closed" };
       unsubscribe();
       reconciler.updateContainer(null, fiberRoot, null, () => undefined);
       container.handlers.clear();

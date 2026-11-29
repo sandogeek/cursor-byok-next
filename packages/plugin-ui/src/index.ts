@@ -33,13 +33,24 @@ export type {
   StackProps,
   StackSurface,
   SwitchProps,
+  TextChild,
+  TextChildren,
   TextProps,
 } from "./components.ts";
 export { plugin, useHostParams, usePluginEvent, type PluginCallResult, type ViewTransport } from "./bridge.ts";
 export { createRoot, type PluginUiRoot } from "./reconciler.ts";
 export {
+  decodePathSegment,
+  encodePathSegment,
+  MAX_PATCH_OPS,
+  MAX_STRING_PROP_BYTES,
+  MAX_TEXT_NODE_BYTES,
+  MAX_TREE_BYTES,
+  MAX_TREE_DEPTH,
+  MAX_TREE_NODES,
   NODE_TYPES,
   NODE_TYPE_SET,
+  utf8ByteLength,
   type HostParams,
   type JsonPrimitive,
   type JsonValue,

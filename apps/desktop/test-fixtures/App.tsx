@@ -50,8 +50,10 @@ const plugins = {
     host.call<string>("plugins.openView", { pluginId, viewId, appearance, locale }),
   pollView: (sessionId: string) =>
     host.call<string[]>("plugins.pollView", { sessionId }),
-  dispatchViewEvent: (sessionId: string, rev: number, nodeId: string, event: string, dataJson?: string | null) =>
-    host.call<void>("plugins.dispatchViewEvent", { sessionId, rev, nodeId, event, dataJson }),
+  dispatchViewEvent: (sessionId: string, rev: number, nodeId: string, handlerId: string, dataJson?: string | null) =>
+    host.call<void>("plugins.dispatchViewEvent", { sessionId, rev, nodeId, handlerId, dataJson }),
+  requestViewResync: (sessionId: string) =>
+    host.call<void>("plugins.requestViewResync", { sessionId }),
   setViewEnv: (sessionId: string, appearance: string, locale: string) =>
     host.call<void>("plugins.setViewEnv", { sessionId, appearance, locale }),
   closeView: (sessionId: string) =>

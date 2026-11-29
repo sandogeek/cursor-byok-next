@@ -46,12 +46,21 @@ type ViewNode = {
   type: NodeType;              // 白名单内的组件名
   key?: string;                // 同级唯一，用于 diff 与事件寻址
   props?: Record<string, Json>; // 仅 JSON 值，不允许函数
-  events?: Record<string, string>; // 宿主事件名 → 插件事件名，如 { onPress: "save" }
+  events?: Record<string, HandlerId>; // 宿主事件名 → handler ID，如 { onPress: "h_7" }
   children?: (ViewNode | string)[];
 };
 ```
 
-节点 id 由宿主按 `key` 路径生成（如 `root/form/submit`），未给 `key` 时用下标，插件不直接指定。
+`events` 的值是 **handler ID**，不是事件名：SDK reconciler 在 commit 阶段把 `onPress={() => …}` 这类闭包登记进 `handlerId → fn` 表，节点上只留不透明 ID（`h_N` 形式），宿主回传时原样带回，插件 VM 用该 ID 找回闭包。命名上两层必须区分：
+
+| 层 | `events` 的键 | `events` 的值 |
+| --- | --- | --- |
+| 插件 SDK 视图树 | 宿主事件名（`onPress` / `onChange` / `onSubmit`） | reconciler 生成的 handler ID（`h_N`） |
+| 宿主清单树（`pluginManifestView.ts`） | 宿主事件名 | 宿主动作 token（`submit:<key>` / `change:<key>` / `retry:<key>`），由宿主直接处理，不进插件 VM |
+
+wire 字段名统一为 `handlerId`（`ui.event` 消息、Rust 入口参数、`dispatchViewEvent` 边界），避免与「事件名」混淆。
+
+节点 id 由宿主按无损编码的 `key` 路径生成（如 `root/form/submit`）：路径段中的 `%` 转义为 `%25`、`/` 转义为 `%2F`，纯数字 key 对首字符做 `%30`–`%39` 转义，避免与未给 `key` 时的兄弟下标冲突；同级节点 `key` 必须唯一。协议树的根节点固定为 SDK `createRoot` 隐式包裹的 `Stack(gap: "md")`（路径 `"root"`），插件不能替换该根容器，顶层内容受默认 `gap: "md"` 影响。
 
 ### 3.2 消息
 
@@ -59,7 +68,7 @@ type ViewNode = {
 | --- | --- | --- | --- |
 | 插件 → 宿主 | `ui.render` | `{ viewId, rev, tree }` | 首帧或 reconciler 判定需要整树重建时发送；`rev` 单调递增 |
 | 插件 → 宿主 | `ui.patch` | `{ viewId, rev, baseRev, ops }` | 常规更新，增量 patch；`baseRev` 是上一次成功应用的 `rev`，`ops` 见 §3.3 |
-| 宿主 → 插件 | `ui.event` | `{ viewId, rev, nodeId, event, data }` | `data` 按事件类型裁剪（见 §4） |
+| 宿主 → 插件 | `ui.event` | `{ viewId, rev, nodeId, handlerId, data }` | `handlerId` 是节点 `events` 里的值；`data` 按事件类型裁剪（见 §4） |
 | 宿主 → 插件 | `plugin.env` | `{ appearance, locale }` | 沿用评审 §5 的环境通知，不重载 |
 | 宿主 → 插件 | `ui.closed` | `{ viewId }` | View 被关闭，插件释放状态 |
 
@@ -71,20 +80,20 @@ type ViewNode = {
 type PatchOp =
   | { op: "insert"; parentPath: string; index: number; node: ViewNode }
   | { op: "remove"; path: string }
-  | { op: "update"; path: string; props?: Record<string, Json>; events?: Record<string, string> }
+  | { op: "update"; path: string; props?: Record<string, Json>; events?: Record<string, HandlerId> }
   | { op: "move"; path: string; toParentPath: string; toIndex: number }
   | { op: "text"; path: string; value: string };
 ```
 
-- `path` 是节点的 `key` 路径（如 `root/form/submit`），与 `ui.render` 的寻址方式一致，`ui.event` 的 `nodeId` 复用同一路径空间。
-- 宿主按 `baseRev` 校验：与本地当前 `rev` 不一致时整批 `ops` 拒绝，回复 `ui.resync`（`{ viewId, expectedRev }`），插件收到后发一次 `ui.render` 整树重建。
+- `path` 是节点的无损编码 `key` 路径（如 `root/form/submit`、`root/a%2Fb`），未给 `key` 或文本子节点使用当时兄弟下标；与 `ui.render` 的寻址方式一致，`ui.event` 的 `nodeId` 复用同一路径空间。可变列表子节点缺 `key` 且发生重排时 SDK 输出开发期警告。
+- 宿主按 `baseRev` 校验：与本地当前 `rev` 不一致时整批 `ops` 拒绝，回复 `ui.resync`（`{ viewId, expectedRev }`），插件收到后发一次 `ui.render` 整树重建。前端宿主应用 `ui.patch` 失败时同样整批丢弃、保留当前树与 `rev` 并调用 `request_view_resync` 请求单次重建；连续重复失败（不经过成功 patch）即停止为错误状态，避免无限循环。
 - 一次 `ui.patch` 的 `ops` 数 ≤ 500；更大的变更宿主拒绝并要求整树重建。
 
 ### 3.4 限制
 
-- 单棵树序列化后 ≤ 256 KB，节点数 ≤ 2000，深度 ≤ 32；超限拒绝并 emit `error`。
-- `ui.render` / `ui.patch` 频率限制：每 View 每帧最多各一次，超出合并到下一帧。
-- 字符串属性默认长度上限 4 KB（与评审 §6 `validate_method_call` 一致）。
+- 单棵树或入站帧序列化后 ≤ 256 KB（262,144 UTF-8 字节），节点数 ≤ 2000，深度 ≤ 32；超限拒绝并 emit `error`。
+- `ui.render` / `ui.patch` 频率合并：按约 16 ms 时间窗口合并（`setTimeout` 节流，非屏幕刷新帧同步）。
+- 字符串上限统一按 **UTF-8 字节**计算：节点 `props` / `key` 单字符串 ≤ 4 KB（4096 UTF-8 字节，Rust 入站拒绝超限，宿主 `sanitizeProps` 按码点边界截断作最终防御）；`children` 文本节点 ≤ 16 KB（16384 UTF-8 字节，Rust 入站拒绝超限）。
 
 ## 4. 组件白名单（第一版）
 
@@ -94,8 +103,10 @@ type PatchOp =
 | --- | --- | --- |
 | `Stack` | `direction`、`gap`、`align`、`justify`、`wrap`、`padding`、`surface` | — |
 | `Text` | `variant`（`body`/`caption`/`title`/`mono`）、`tone`（`default`/`muted`/`success`/`warning`/`destructive`）、`selectable`、`role`（`header`/`alert`） | — |
-| `Button` | `label`、`variant`（`primary`/`secondary`/`ghost`）、`size`、`disabled`、`loading`（5s 超时宿主自动复位并提示）、`testID` | `onPress` |
-| `Input` | `value`、`placeholder`、`secret`、`disabled`、`keyboardType`（`default`/`url`）、`name`、`testID` | `onChange(value)`、`onSubmit(value)` |
+
+> **协议约束（`Text` 子节点）**：`Text` 仅接受直接文本子节点（wire 层的 `string[]`，JSX 层的 `TextChildren`）；不支持嵌套组件子树或混合文本（如 `<Text>a <Text>b</Text></Text>`、`<Text><Badge ... /></Text>`）。该约束同时由 SDK 类型与 reconciler、Rust `protocol` 校验（`ui.render` 与 `ui.patch` 的 `insert`/`move`）以及宿主 `applyPatch` 强制拒绝。
+| `Button` | `label`、`variant`（`primary`/`secondary`/`ghost`）、`size`、`disabled`、`loading`（5s 超时宿主自动复位并提示）、`submit`（为 `true` 时点击除触发自身 `onPress` 外显式提交外层 `Form`）、`testID` | `onPress` |
+| `Input` | `value`、`placeholder`、`secret`、`disabled`、`keyboardType`（`default`/`url`）、`name`、`testID` | `onChange(value)`、`onSubmit(value)`（在 `Form` 内回车同时触发外层 `Form.onSubmit`） |
 | `Select` | `value`、`options[{value,label}]`、`label`、`disabled`、`name`、`testID` | `onChange(value)` |
 | `Switch` | `value`、`label`、`disabled`、`name`、`testID` | `onChange(value)` |
 | `List` | `emptyText` | — |
@@ -126,11 +137,21 @@ const registry = {
   Stack, Text, Button, Input, Select, Switch, List, ListItem, Form, Field, Badge, Progress, Divider,
 } satisfies Record<NodeType, Component<any>>;
 
+// node.events[eventName] 是 handler ID，不是事件名；事件名只决定挂哪个宿主回调。
 function Node({ node, path, dispatch }: NodeProps) {
   const C = registry[node.type];
   if (!C) return null;
   const props = sanitize(node.type, node.props);
-  const handlers = bindEvents(node.type, node.events, (event, data) => dispatch(path, event, data));
+  const events = sanitizeEvents(node.events, node.type); // Record<eventName, HandlerId>
+  const handlers = {
+    onPress: () => fire("onPress"),
+    onChange: (value: Json) => fire("onChange", { value }),
+    onSubmit: (value: Json) => fire("onSubmit", { value }),
+  };
+  function fire(eventName: string, data?: Json) {
+    const handlerId: HandlerId | undefined = events[eventName];
+    if (handlerId) dispatch(path, handlerId, data);
+  }
   return (
     <C {...props} {...handlers}>
       {node.children?.map((c, i) =>
@@ -141,26 +162,28 @@ function Node({ node, path, dispatch }: NodeProps) {
 }
 
 function applyPatch(tree: ViewNode, ops: PatchOp[]): ViewNode {
-  // 按 §3.3 的 op 类型在不可变树上做结构共享更新；move/insert/remove 操作兄弟节点数组，
-  // update/text 只替换命中路径上的单个节点。
-  return ops.reduce(applyOne, tree);
+  // 原子克隆整棵树并按 §3.3 顺序应用 ops，任一 op 失败整批抛出且原树不变。
+  return ops.reduce(applyOne, cloneNode(tree));
 }
 ```
 
-- `PluginViewTree` 维护 `{ rev, tree }`：收到 `ui.render` 时整树替换并记录 `rev`；收到 `ui.patch` 时若 `baseRev === rev` 则 `applyPatch` 得到新树并把 `rev` 更新为 patch 的 `rev`，否则丢弃该 patch 并回 `ui.resync`。
-- `dispatch` 发 `ui.event` 时带上当前 `rev`，供宿主侧校验事件是否仍对应最新树（过期事件直接丢弃，不报错）。
+- `PluginViewTree` 维护 `{ rev, tree }`：收到 `ui.render` 时整树替换并记录 `rev`；收到 `ui.patch` 时若 `baseRev === rev` 则先通过 `applyPatch` 计算新树，成功后才更新 `tree` 与 `rev`；若 `baseRev` 不匹配或 `applyPatch` 抛错则保留当前树并调 `requestViewResync` 请求一次 `ui.render`（连续重复失败进入错误态）。
+- `dispatch` 发 `ui.event` 时带上当前 `rev`、`nodeId` 与 handler ID；Rust 入口与 SDK 侧均校验 `rev`、节点存在性以及该节点确已绑定对应 handler ID，不匹配则静默丢弃。
 - 受控输入：`Input` 本地先更新显示值，避免往返延迟导致光标跳动；收到 `update`/`text` patch 时若值与本地一致则不覆盖。
+- 表单提交：`Form` 通过显式表单上下文接收内部 `Input` 的 `onSubmit`（回车）及带 `submit: true` 的 `Button` 点击，不依赖事件 ID 字符串比较，普通 `Button.onPress` 不会重复提交外层 `Form`。
 - 插件超时（如 5 秒未响应事件）时，按钮 `loading` 自动解除并提示。
 
 ### 5.2 Rust 侧
 
-- `bridge.rs` 增加 `ui.render`/`ui.patch` 校验（大小、深度、`ops` 数、`rev`/`baseRev` 单调性）后原样转发到前端，不在 Rust 侧解释节点或应用 patch。
-- `ui.event` 走现有 `plugin.*` 权限与限流通道。
+- `protocol.rs` 与 `bridge.rs` 在入站边界对 `ui.render` / `ui.patch` 进行原子校验：帧大小、节点数、深度、`ops` 数、`rev`/`baseRev` 单调性、13 类组件白名单、节点字段与各组件 props schema、`Text` 禁止组件子节点、事件白名单、handler ID 格式与全树唯一性、同级 `key` 唯一性及 UTF-8 字节上限，校验通过后原样转发前端。
+- `bridge.rs` 校验 `ui.event` 的 `rev`、`nodeId` 与绑定 handler ID，并提供有界的 `request_resync` 通道；`plugin.*` 沿用现有权限与限流控制。
 - 删除 `view_host/{macos,linux,windows}.rs`、`IsolationGuard`、`plugin-nsh-view` 组件注册；`view_host/mod.rs` 只保留 View 注册与通道管理。
 
 ### 5.3 清单表单统一（P1-5）
 
 `providers` / `resources` 声明在宿主侧先转换成 `ViewNode` 树，再交给 `PluginViewTree`。`Plugins.tsx` 中的 `magpie()` / `otherPlugins()` 特判删除；验收：`grep -n "plugins.magpie" src/` 在宿主 TSX 中无结果。
+
+这类宿主树与插件 SDK 树共用 `PluginViewTree`，但 `events` 的值是宿主动作 token（`submit:<resourceType>:<methodId>`、`change:<fieldKey>`、`refresh:<providerId>`、`remove:<resourceType>:<resourceId>`、`retry:<resourceType>`），由 `parseManifestEvent` 解析后本地执行，从不经 `host.call("plugins.dispatchViewEvent", …)` 进入插件 VM。`PluginViewTree` 只把它们当作不透明字符串透传给 `onEvent`，两层语义因此可以共存而不混淆。
 
 ## 6. 插件侧 SDK
 
@@ -179,9 +202,9 @@ export { jsx, jsxs, Fragment } from "react/jsx-runtime";
 ```
 
 - 宿主类型（`Stack`/`Button`/`Form`/...）是 SDK 导出的函数组件，内部标记为 reconciler 的原生元素类型；白名单外的标签在 TS 层直接不存在，编译不过。
-- 事件走普通 React props（`onPress={() => ...}`），reconciler 在 commit 阶段把闭包注册进一张 `handlerId → fn` 表，生成的 `ui.patch` 里 `events` 字段放的是 `handlerId`，不序列化函数本身。
+- 事件走普通 React props（`onPress={() => ...}`），reconciler 在 **commit 阶段**把闭包注册进 `handlerId → fn` 表（`createInstance` 与 `prepareUpdate` 仅做纯提取，不改写 handler 表，确保并发 render 被中止时不留副作用），生成的 `ui.patch` 里 `events` 字段放的是 `handlerId`，不序列化函数本身。
 - `useEffect`、`useState`、`useRef` 均可用；不支持的 DOM/BOM API（如 `document`、`window`）在 worker 环境里本来就不存在。
-- host config 的 `commitUpdate`/`appendChild`/`removeChild` 等直接拼成 §3.3 的 `PatchOp`，按一帧合并后经 `render` 通道发 `ui.patch`；首次 `createRoot().render()` 发 `ui.render` 整树。
+- host config 的 `commitUpdate`/`appendChild`/`removeChild` 等直接拼成 §3.3 的 `PatchOp`，按约 16 ms 时间窗口合并后经 `render` 通道发 `ui.patch`；首次 `createRoot().render()` 发 `ui.render` 整树。
 
 ### 6.2 使用方式
 
@@ -204,11 +227,12 @@ function SettingsView() {
       <Field label="API Key">
         <Input value={apiKey} secret onChange={setApiKey} />
       </Field>
-      <Button label="保存" loading={saving} onPress={onSave} />
+      <Button label="保存" submit loading={saving} />
     </Form>
   );
 }
 
+// 注：createRoot 会在返回内容外隐式包裹不可替换的根级 Stack(gap: "md")。
 createRoot(viewId).render(<SettingsView />);
 ```
 

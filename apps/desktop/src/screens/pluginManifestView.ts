@@ -153,14 +153,17 @@ export function buildManifestCatalogTree(
         },
         {
           type: "Button",
-          key: "retry",
+          key: `retry:${resourceType.resourceType}`,
           props: {
             label: t("plugins.resources.retry"),
-            loading: activeAction !== undefined ? activeAction === "retry" : busy,
+            loading:
+              activeAction !== undefined
+                ? activeAction === `retry:${resourceType.resourceType}`
+                : busy,
             disabled: busy,
           },
           events: {
-            onPress: "retry",
+            onPress: `retry:${resourceType.resourceType}`,
           },
         },
       );
@@ -287,8 +290,14 @@ export type ManifestMethodLookup = (
   methodId: string,
 ) => Array<{ id: string; required: boolean; label: LocalizedText }> | undefined;
 
+/**
+ * Parses the action token carried in `ViewNode.events` for host-built manifest trees.
+ *
+ * Unlike SDK trees (whose values are reconciler handler IDs), manifest trees are rendered
+ * and dispatched entirely inside the host, so the token is self-describing.
+ */
 export function parseManifestEvent(
-  event: string,
+  actionToken: string,
   data: Record<string, JsonValue> | undefined,
 ):
   | { kind: "change"; fieldKey: string; value: string }
@@ -297,14 +306,14 @@ export function parseManifestEvent(
   | { kind: "remove"; resourceType: string; resourceId: string }
   | { kind: "retry" }
   | null {
-  if (event === "retry") return { kind: "retry" };
-  if (event.startsWith("change:")) {
-    const fieldKey = event.slice("change:".length);
+  if (actionToken === "retry" || actionToken.startsWith("retry:")) return { kind: "retry" };
+  if (actionToken.startsWith("change:")) {
+    const fieldKey = actionToken.slice("change:".length);
     const value = typeof data?.value === "string" ? data.value : "";
     return { kind: "change", fieldKey, value };
   }
-  if (event.startsWith("submit:")) {
-    const rest = event.slice("submit:".length);
+  if (actionToken.startsWith("submit:")) {
+    const rest = actionToken.slice("submit:".length);
     const sep = rest.indexOf(":");
     if (sep > 0) {
       return {
@@ -314,11 +323,11 @@ export function parseManifestEvent(
       };
     }
   }
-  if (event.startsWith("refresh:")) {
-    return { kind: "refresh", providerId: event.slice("refresh:".length) };
+  if (actionToken.startsWith("refresh:")) {
+    return { kind: "refresh", providerId: actionToken.slice("refresh:".length) };
   }
-  if (event.startsWith("remove:")) {
-    const rest = event.slice("remove:".length);
+  if (actionToken.startsWith("remove:")) {
+    const rest = actionToken.slice("remove:".length);
     const sep = rest.indexOf(":");
     if (sep > 0) {
       return {

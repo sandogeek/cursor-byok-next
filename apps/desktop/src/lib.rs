@@ -1100,6 +1100,8 @@ impl Plugins {
     }
 
     /// Dispatches one UI event back into the plugin's UI VM (stale `rev` dropped cleanly).
+    ///
+    /// `handler_id` is the SDK token echoed from `ViewNode.events`, not a host event name.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "nsh #[methods] receives owned Instance and String arguments from JS"
@@ -1109,7 +1111,7 @@ impl Plugins {
         session_id: String,
         rev: u32,
         node_id: String,
-        event: String,
+        handler_id: String,
         data_json: Option<String>,
     ) -> Result<(), plugins::Error> {
         let data: serde_json::Value = match data_json {
@@ -1117,8 +1119,18 @@ impl Plugins {
             _ => serde_json::json!({}),
         };
         let host = this.with(|plugins| Arc::clone(&plugins.inner));
-        host.dispatch_view_event(&session_id, u64::from(rev), &node_id, &event, &data);
+        host.dispatch_view_event(&session_id, u64::from(rev), &node_id, &handler_id, &data);
         Ok(())
+    }
+
+    /// Requests a full `ui.render` resync for an active declarative UI VM session.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "nsh #[methods] receives owned Instance and String arguments from JS"
+    )]
+    pub fn request_view_resync(this: Instance<Self>, session_id: String) {
+        let host = this.with(|plugins| Arc::clone(&plugins.inner));
+        host.request_view_resync(&session_id);
     }
 
     /// Notifies a live plugin view VM of appearance or locale changes.
