@@ -91,13 +91,17 @@ impl<'js> Timers<'js> {
         Ok(())
     }
     pub fn wait(&self) -> Duration {
+        self.next_delay()
+            .unwrap_or(Duration::from_millis(5))
+            .min(Duration::from_millis(5))
+    }
+    pub fn next_delay(&self) -> Option<Duration> {
+        let now = Instant::now();
         self.entries
             .borrow()
             .values()
-            .map(|timer| timer.due.saturating_duration_since(Instant::now()))
+            .map(|timer| timer.due.saturating_duration_since(now))
             .min()
-            .unwrap_or(Duration::from_millis(5))
-            .min(Duration::from_millis(5))
     }
     pub fn clear(&self) {
         self.entries.borrow_mut().clear();

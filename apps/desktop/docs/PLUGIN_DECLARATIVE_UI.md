@@ -68,7 +68,7 @@ wire 字段名统一为 `handlerId`（`ui.event` 消息、Rust 入口参数、`d
 | --- | --- | --- | --- |
 | 插件 → 宿主 | `ui.render` | `{ viewId, rev, tree }` | 首帧或 reconciler 判定需要整树重建时发送；`rev` 单调递增 |
 | 插件 → 宿主 | `ui.patch` | `{ viewId, rev, baseRev, ops }` | 常规更新，增量 patch；`baseRev` 是上一次成功应用的 `rev`，`ops` 见 §3.3 |
-| 宿主 → 插件 | `ui.event` | `{ viewId, rev, nodeId, handlerId, data }` | `handlerId` 是节点 `events` 里的值；`data` 按事件类型裁剪（见 §4） |
+| 宿主 → 插件 | `ui.event` | `{ viewId, rev, nodeId, handlerId, data }` | `handlerId` 是节点 `events` 里的值；`data` 按事件类型裁剪（见 §4）。`rev` 是宿主已应用的 `rev`，见 §5.2 |
 | 宿主 → 插件 | `plugin.env` | `{ appearance, locale }` | 沿用评审 §5 的环境通知，不重载 |
 | 宿主 → 插件 | `ui.closed` | `{ viewId }` | View 被关闭，插件释放状态 |
 
@@ -168,7 +168,7 @@ function applyPatch(tree: ViewNode, ops: PatchOp[]): ViewNode {
 ```
 
 - `PluginViewTree` 维护 `{ rev, tree }`：收到 `ui.render` 时整树替换并记录 `rev`；收到 `ui.patch` 时若 `baseRev === rev` 则先通过 `applyPatch` 计算新树，成功后才更新 `tree` 与 `rev`；若 `baseRev` 不匹配或 `applyPatch` 抛错则保留当前树并调 `requestViewResync` 请求一次 `ui.render`（连续重复失败进入错误态）。
-- `dispatch` 发 `ui.event` 时带上当前 `rev`、`nodeId` 与 handler ID；Rust 入口与 SDK 侧均校验 `rev`、节点存在性以及该节点确已绑定对应 handler ID，不匹配则静默丢弃。
+- `dispatch` 发 `ui.event` 时带上当前 `rev`、`nodeId` 与 handler ID；Rust 入口与 SDK 侧按 §5.2 的规则校验（handler 绑定即授权，过期 `rev` 可接受，未来 `rev` 丢弃），不满足则静默丢弃。
 - 受控输入：`Input` 本地先更新显示值，避免往返延迟导致光标跳动；收到 `update`/`text` patch 时若值与本地一致则不覆盖。
 - 表单提交：`Form` 通过显式表单上下文接收内部 `Input` 的 `onSubmit`（回车）及带 `submit: true` 的 `Button` 点击，不依赖事件 ID 字符串比较，普通 `Button.onPress` 不会重复提交外层 `Form`。
 - 插件超时（如 5 秒未响应事件）时，按钮 `loading` 自动解除并提示。
@@ -177,6 +177,20 @@ function applyPatch(tree: ViewNode, ops: PatchOp[]): ViewNode {
 
 - `protocol.rs` 与 `bridge.rs` 在入站边界对 `ui.render` / `ui.patch` 进行原子校验：帧大小、节点数、深度、`ops` 数、`rev`/`baseRev` 单调性、13 类组件白名单、节点字段与各组件 props schema、`Text` 禁止组件子节点、事件白名单、handler ID 格式与全树唯一性、同级 `key` 唯一性及 UTF-8 字节上限，校验通过后原样转发前端。
 - `bridge.rs` 校验 `ui.event` 的 `rev`、`nodeId` 与绑定 handler ID，并提供有界的 `request_resync` 通道；`plugin.*` 沿用现有权限与限流控制。
+
+  事件授权规则（Rust `validate_event` 与 SDK `handleUiEvent` 两侧一致）：
+
+  | 条件 | 结果 | 理由 |
+  | --- | --- | --- |
+  | `rev` 大于当前 `rev` | 丢弃 | 宿主只知道自己已应用过的 `rev`，未来 `rev` 声称的树不可能已渲染 |
+  | `rev` 等于当前 `rev`，`nodeId` 路径解析失败 | 丢弃 | 同步状态下渲染路径与 `rev` 一致，路径必须成立 |
+  | `rev` 等于当前 `rev`，`nodeId` 节点 `events` 不含 `handlerId` | 丢弃 | 防止事件被伪造到错误节点 |
+  | `rev` 小于当前 `rev`（宿主尚未拉到最新 patch） | `handlerId` 仍绑定在树中即接受 | 路径可能已过期，但 handler ID 全树唯一（`duplicate_handlers` 校验），绑定本身已定位唯一节点 |
+  | `handlerId` 为空或已从树中移除 | 丢弃 | 未绑定的 ID 无法定位节点，也无法在插件 VM 里找回闭包 |
+
+  放宽过期 `rev` 的原因：宿主 `PluginView.tsx` 用本地 `rev()` 发事件，而 VM 侧在同一批次里已经推进了 `rev`；严格相等会让这段时间窗内用户点击的按钮事件静默丢失。Rust 与 SDK 都保留对「未来 `rev`」的拒绝，因此放宽不会引入越权事件。
+
+- `hidden` 没有 wire 表示：`react-reconciler` 的 `hideInstance` / `unhideInstance` / `hideTextInstance` / `unhideTextInstance`（Suspense / Offscreen 可见性）在 SDK 里是空实现。这些 hook 不产生 `ui.patch`，若在其中改写 shadow `props`，后续任何 `update` 都会把该 prop 带进 `ops`，被 Rust 的 props schema 校验整体回滚；整树 `ui.render` 也会与宿主树不一致。Suspense 的可见性因此改为正常的挂载/卸载路径。
 - 删除 `view_host/{macos,linux,windows}.rs`、`IsolationGuard`、`plugin-nsh-view` 组件注册；`view_host/mod.rs` 只保留 View 注册与通道管理。
 
 ### 5.3 清单表单统一（P1-5）

@@ -58,7 +58,7 @@ impl ActiveViewSession {
     fn close(&mut self) {
         self.cancel.cancel();
         let _ = self.to_host.lock().take();
-        if let Some(vm) = self.vm.take() {
+        if let Some(vm) = &self.vm {
             vm.close(&self.view_id);
         }
     }
@@ -241,7 +241,7 @@ impl PluginViewRegistry {
                 Arc::clone(&state.url_limiter),
             )
         };
-        drop(previous_to_drop);
+        self.retire_session(previous_to_drop);
 
         let context = BridgeContext {
             runtime: self.runtime_handle(),
@@ -448,7 +448,7 @@ impl PluginViewRegistry {
                 to_close = Some(active);
             }
         }
-        drop(to_close);
+        self.retire_session(to_close);
     }
 
     /// Sends one event from the plugin backend worker to the plugin's single
@@ -501,7 +501,7 @@ impl PluginViewRegistry {
                 to_close = Some(active);
             }
         }
-        drop(to_close);
+        self.retire_session(to_close);
     }
 
     #[cfg(test)]
@@ -538,6 +538,17 @@ impl PluginViewRegistry {
             session_id,
             close: Some(Box::new(move |id| registry.close_session(id))),
         })
+    }
+
+    fn retire_session(&self, session: Option<ActiveViewSession>) {
+        let Some(session) = session else {
+            return;
+        };
+        if Handle::try_current().is_ok() {
+            drop(session);
+        } else {
+            self.runtime_handle().spawn_blocking(move || drop(session));
+        }
     }
 
     fn runtime_handle(&self) -> Handle {

@@ -11,8 +11,9 @@ mod tests {
     use std::sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
+        mpsc as std_mpsc,
     };
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use parking_lot::Mutex;
     use serde_json::{Value as JsonValue, json};
@@ -20,7 +21,10 @@ mod tests {
 
     use super::{
         bridge::{MAX_BRIDGE_PAYLOAD_BYTES, PluginViewRegistry},
-        vm::{VIEW_CALL_BUDGET, VIEW_HEAP_BYTES, VIEW_LOAD_BUDGET, VIEW_STACK_BYTES},
+        vm::{
+            CLOSE_BUDGET, VIEW_CALL_BUDGET, VIEW_HEAP_BYTES, VIEW_LOAD_BUDGET, VIEW_STACK_BYTES,
+            VmCallbacks, VmInbound, spawn_ui_vm,
+        },
     };
     use crate::plugins::{Error, manifest::PluginManifest};
 
@@ -417,7 +421,8 @@ bridge.onHostMessage(async raw => {
             .unwrap();
         assert_eq!(registry.current_seq("dev.example.bridge"), 1);
 
-        registry.dispatch_view_event(guard.session_id(), 0, "root", "trigger", &json!({}));
+        // A future rev is dropped; the in-sync event runs once.
+        registry.dispatch_view_event(guard.session_id(), 2, "root", "trigger", &json!({}));
         registry.dispatch_view_event(guard.session_id(), 1, "root", "trigger", &json!({}));
 
         let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
@@ -624,5 +629,183 @@ bridge.onHostMessage(async raw => {
         registry.request_resync(guard.session_id());
         let fatal = poll_until(&registry, guard.session_id(), |v| v["type"] == "error").await;
         assert_eq!(fatal["fatal"], true);
+    }
+
+    #[test]
+    fn idle_vm_receives_ui_closed_once_and_runs_unmount_cleanup_on_close() {
+        let (ready_tx, ready_rx) = std_mpsc::channel();
+        let sent_frames = Arc::new(Mutex::new(Vec::<JsonValue>::new()));
+        let sent_clone = Arc::clone(&sent_frames);
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let errors_clone = Arc::clone(&errors);
+
+        let handle = spawn_ui_vm(
+            r#"
+            const bridge = globalThis.__byokViewHost;
+            let closedCount = 0;
+            bridge.onHostMessage(raw => {
+              const msg = JSON.parse(raw);
+              if (msg.type === "ui.closed") {
+                closedCount += 1;
+                bridge.sendUi(JSON.stringify({
+                  type: "ui.closed.ack",
+                  viewId: msg.viewId,
+                  count: closedCount,
+                }));
+                setTimeout(() => {
+                  bridge.sendUi(JSON.stringify({
+                    type: "ui.cleanup.ran",
+                    viewId: msg.viewId,
+                  }));
+                }, 0);
+              }
+            });
+            "#
+            .into(),
+            r#"{"pluginId":"dev.example.close","viewId":"main"}"#.into(),
+            VmCallbacks {
+                on_ready: Arc::new(move || {
+                    let _ = ready_tx.send(());
+                }),
+                on_error: Arc::new(move |msg, _fatal| {
+                    errors_clone.lock().push(msg);
+                }),
+                send_ui: Arc::new(move |frame_json| {
+                    let parsed: JsonValue =
+                        serde_json::from_str(&frame_json).expect("valid frame JSON");
+                    sent_clone.lock().push(parsed);
+                }),
+                call_host: Arc::new(|_, _, _, _| {}),
+            },
+        )
+        .unwrap();
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("idle VM should become ready");
+
+        handle.close("main");
+        handle.close("main");
+        handle.join();
+
+        assert!(
+            errors.lock().is_empty(),
+            "unexpected errors: {:?}",
+            *errors.lock()
+        );
+        let frames = sent_frames.lock();
+        let closed_acks: Vec<&JsonValue> = frames
+            .iter()
+            .filter(|frame| frame["type"] == "ui.closed.ack")
+            .collect();
+        assert_eq!(
+            closed_acks.len(),
+            1,
+            "expected single ui.closed delivery: {frames:?}"
+        );
+        assert_eq!(closed_acks[0]["viewId"], "main");
+        assert_eq!(closed_acks[0]["count"], 1);
+
+        let cleanups: Vec<&JsonValue> = frames
+            .iter()
+            .filter(|frame| frame["type"] == "ui.cleanup.ran")
+            .collect();
+        assert_eq!(
+            cleanups.len(),
+            1,
+            "expected unmount cleanup timer to run: {frames:?}"
+        );
+        assert_eq!(cleanups[0]["viewId"], "main");
+    }
+
+    #[test]
+    fn busy_vm_exits_within_close_budget_on_close() {
+        // Case 1: busy in module evaluation (normally bounded by 10s VIEW_LOAD_BUDGET).
+        let load_errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let load_errors_clone = Arc::clone(&load_errors);
+        let load_handle = spawn_ui_vm(
+            "while (true) {}".into(),
+            "{}".into(),
+            VmCallbacks {
+                on_ready: Arc::new(|| {}),
+                on_error: Arc::new(move |msg, _fatal| {
+                    load_errors_clone.lock().push(msg);
+                }),
+                send_ui: Arc::new(|_| {}),
+                call_host: Arc::new(|_, _, _, _| {}),
+            },
+        )
+        .unwrap();
+
+        let started = Instant::now();
+        load_handle.close("main");
+        load_handle.join();
+        let load_elapsed = started.elapsed();
+        assert!(
+            load_elapsed < CLOSE_BUDGET + Duration::from_secs(1) && load_elapsed < VIEW_CALL_BUDGET,
+            "busy load VM took too long to exit: {load_elapsed:?}"
+        );
+        assert!(
+            load_errors.lock().is_empty(),
+            "force-stopped VM should not emit error: {:?}",
+            *load_errors.lock()
+        );
+
+        // Case 2: ready VM busy in a frame handler (normally bounded by 2s VIEW_CALL_BUDGET).
+        let (ready_tx, ready_rx) = std_mpsc::channel();
+        let (entered_tx, entered_rx) = std_mpsc::channel();
+        let call_errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let call_errors_clone = Arc::clone(&call_errors);
+        let call_handle = spawn_ui_vm(
+            r#"
+            const bridge = globalThis.__byokViewHost;
+            bridge.onHostMessage(raw => {
+              const msg = JSON.parse(raw);
+              if (msg.type === "hang") {
+                bridge.sendUi("entered");
+                while (true) {}
+              }
+            });
+            "#
+            .into(),
+            "{}".into(),
+            VmCallbacks {
+                on_ready: Arc::new(move || {
+                    let _ = ready_tx.send(());
+                }),
+                on_error: Arc::new(move |msg, _fatal| {
+                    call_errors_clone.lock().push(msg);
+                }),
+                send_ui: Arc::new(move |frame| {
+                    if frame == "entered" {
+                        let _ = entered_tx.send(());
+                    }
+                }),
+                call_host: Arc::new(|_, _, _, _| {}),
+            },
+        )
+        .unwrap();
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("VM should become ready");
+        call_handle.send(VmInbound::Frame(r#"{"type":"hang"}"#.into()));
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("VM should enter busy handler");
+
+        let started = Instant::now();
+        call_handle.close("main");
+        call_handle.join();
+        let call_elapsed = started.elapsed();
+        assert!(
+            call_elapsed < CLOSE_BUDGET + Duration::from_secs(1) && call_elapsed < VIEW_CALL_BUDGET,
+            "busy handler VM took too long to exit: {call_elapsed:?}"
+        );
+        assert!(
+            call_errors.lock().is_empty(),
+            "force-stopped VM should not emit error: {:?}",
+            *call_errors.lock()
+        );
     }
 }

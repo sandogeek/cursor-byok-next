@@ -85,7 +85,7 @@ impl ValidatedViewState {
             return false;
         };
         if rev < self.rev {
-            return tree.handler_counts.contains_key(handler_id);
+            return tree.is_handler_bound(handler_id);
         }
         let Ok((id, _)) = tree.resolve_node(node_id) else {
             return false;
@@ -612,6 +612,14 @@ impl ShadowTree {
             NodeKind::Element(elem) => elem.events.as_ref().map(|sized| &sized.map),
             NodeKind::Text(_) => None,
         }
+    }
+
+    /// Whether `handler_id` is bound on any live node.
+    ///
+    /// Handler IDs are unique per tree (`duplicate_handlers`), so a binding identifies
+    /// exactly one node even when the caller's path no longer resolves.
+    fn is_handler_bound(&self, handler_id: &str) -> bool {
+        self.handler_counts.contains_key(handler_id)
     }
 
     fn node_key(&self, id: NodeId) -> Option<&str> {

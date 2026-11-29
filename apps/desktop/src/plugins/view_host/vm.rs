@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use parking_lot::{Condvar, Mutex};
 use rquickjs::{
     Context, Ctx, Function, Module, Promise, Runtime, Value,
     loader::{Loader, Resolver},
@@ -31,7 +32,8 @@ pub(crate) const VIEW_HEAP_BYTES: usize = 64 << 20;
 pub(crate) const VIEW_STACK_BYTES: usize = 512 * 1024;
 pub(crate) const VIEW_LOAD_BUDGET: Duration = Duration::from_secs(10);
 pub(crate) const VIEW_CALL_BUDGET: Duration = Duration::from_secs(2);
-const CLOSE_BUDGET: Duration = Duration::from_millis(500);
+pub(crate) const CLOSE_BUDGET: Duration = Duration::from_millis(500);
+const CLOSE_TIMER_SLICE: Duration = Duration::from_millis(16);
 
 /// Messages delivered from the host bridge into a running `QuickJS` UI VM.
 pub(crate) enum VmInbound {
@@ -57,7 +59,9 @@ pub(crate) struct VmCallbacks {
 /// Thread handle owning the `QuickJS` UI VM lifecycle.
 pub(crate) struct UiVmHandle {
     sender: std_mpsc::Sender<VmInbound>,
-    stop: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
+    force_stop: Arc<AtomicBool>,
+    exited: Arc<(Mutex<bool>, Condvar)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -71,16 +75,54 @@ impl UiVmHandle {
     }
 
     pub(crate) fn close(&self, view_id: &str) {
+        if self.closing.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let _ = self.sender.send(VmInbound::Close {
             view_id: view_id.to_owned(),
         });
-        self.stop.store(true, Ordering::Release);
+        if *self.exited.0.lock() {
+            return;
+        }
+        // Give the VM a bounded graceful close turn for `ui.closed` and unmount
+        // cleanup, then force-interrupt if it is busy or hung past CLOSE_BUDGET.
+        let exited = Arc::clone(&self.exited);
+        let force_stop = Arc::clone(&self.force_stop);
+        if std::thread::Builder::new()
+            .name("plugin-ui-close".into())
+            .spawn(move || {
+                let deadline = Instant::now() + CLOSE_BUDGET;
+                let (lock, cv) = &*exited;
+                let mut done = lock.lock();
+                while !*done {
+                    if cv.wait_until(&mut done, deadline).timed_out() {
+                        break;
+                    }
+                }
+                if !*done {
+                    force_stop.store(true, Ordering::Release);
+                }
+            })
+            .is_err()
+        {
+            self.force_stop.store(true, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn join(mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
 impl Drop for UiVmHandle {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        // Only force-interrupt immediately when dropped without a graceful close().
+        if !self.closing.load(Ordering::Acquire) {
+            self.force_stop.store(true, Ordering::Release);
+        }
         if let Some(thread) = self.thread.take() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn_blocking(move || {
@@ -90,6 +132,16 @@ impl Drop for UiVmHandle {
                 let _ = thread.join();
             }
         }
+    }
+}
+
+struct ExitSignal(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for ExitSignal {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.0;
+        *lock.lock() = true;
+        cv.notify_all();
     }
 }
 
@@ -156,29 +208,34 @@ pub(crate) fn spawn_ui_vm(
 ) -> Result<UiVmHandle> {
     let (sender, receiver) = std_mpsc::channel::<VmInbound>();
     let vm_sender = sender.clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = Arc::clone(&stop);
+    let closing = Arc::new(AtomicBool::new(false));
+    let force_stop = Arc::new(AtomicBool::new(false));
+    let exited = Arc::new((Mutex::new(false), Condvar::new()));
+    let thread_force_stop = Arc::clone(&force_stop);
+    let thread_exited = Arc::clone(&exited);
 
     let thread = std::thread::Builder::new()
         .name("plugin-ui-vm".into())
         .spawn(move || {
+            let _exit_signal = ExitSignal(thread_exited);
             if let Err(err) = run_ui_vm(
                 &code,
                 &params_json,
                 &vm_sender,
                 &receiver,
-                &thread_stop,
+                &thread_force_stop,
                 &callbacks,
-            ) && !thread_stop.load(Ordering::Acquire)
+            ) && !thread_force_stop.load(Ordering::Acquire)
             {
                 (callbacks.on_error)(err.to_string(), true);
             }
-            thread_stop.store(true, Ordering::Release);
         })?;
 
     Ok(UiVmHandle {
         sender,
-        stop,
+        closing,
+        force_stop,
+        exited,
         thread: Some(thread),
     })
 }
@@ -188,7 +245,7 @@ fn run_ui_vm(
     params_json: &str,
     vm_sender: &std_mpsc::Sender<VmInbound>,
     receiver: &std_mpsc::Receiver<VmInbound>,
-    stop: &Arc<AtomicBool>,
+    force_stop: &Arc<AtomicBool>,
     callbacks: &VmCallbacks,
 ) -> Result<()> {
     let (allocator, exhausted) = HeapAllocator::new(VIEW_HEAP_BYTES);
@@ -203,12 +260,12 @@ fn run_ui_vm(
     let deadline = Rc::new(Cell::new(Duration::MAX));
     let fatal = Arc::new(AtomicBool::new(false));
     rt.set_interrupt_handler(Some(Box::new({
-        let stop = Arc::clone(stop);
+        let force_stop = Arc::clone(force_stop);
         let deadline = Rc::clone(&deadline);
         let fatal = Arc::clone(&fatal);
         let exhausted = Arc::clone(&exhausted);
         move || {
-            let hit = stop.load(Ordering::Acquire)
+            let hit = force_stop.load(Ordering::Acquire)
                 || exhausted.load(Ordering::Acquire)
                 || charged_now() >= deadline.get();
             if hit {
@@ -217,6 +274,12 @@ fn run_ui_vm(
             hit
         }
     })));
+
+    let limits = VmLimits {
+        force_stop,
+        fatal: &fatal,
+        exhausted: &exhausted,
+    };
 
     let context = Context::full(&rt).map_err(|_| vm_err("UI VM context init failed"))?;
     let outcome = context.with(|ctx| -> Result<()> {
@@ -243,22 +306,20 @@ fn run_ui_vm(
 
             loop {
                 if !ready {
-                    check_limits(stop, &fatal, &exhausted)?;
+                    limits.check()?;
                     deadline.set(charged_now().saturating_add(VIEW_LOAD_BUDGET));
-                    if poll_loading(&ctx, &promise, load_started, stop, &fatal, &exhausted)? {
+                    if poll_loading(&ctx, &promise, load_started, &limits)? {
                         ready = true;
                         (callbacks.on_ready)();
                     }
                 }
-                check_limits(stop, &fatal, &exhausted)?;
+                limits.check()?;
                 deadline.set(Duration::MAX);
 
                 if ready {
                     match receiver.recv_timeout(timers.wait()) {
                         Ok(inbound) => {
-                            if handle_inbound(
-                                &ctx, &state, inbound, &deadline, stop, &fatal, &exhausted,
-                            )? {
+                            if handle_inbound(&ctx, &state, &timers, inbound, &deadline, &limits)? {
                                 return Ok(());
                             }
                         }
@@ -267,9 +328,7 @@ fn run_ui_vm(
                     }
                 } else {
                     while let Ok(inbound) = receiver.try_recv() {
-                        if handle_inbound(
-                            &ctx, &state, inbound, &deadline, stop, &fatal, &exhausted,
-                        )? {
+                        if handle_inbound(&ctx, &state, &timers, inbound, &deadline, &limits)? {
                             return Ok(());
                         }
                     }
@@ -277,11 +336,11 @@ fn run_ui_vm(
                 }
 
                 deadline.set(charged_now().saturating_add(VIEW_CALL_BUDGET));
-                drain_jobs(&ctx, stop, &fatal, &exhausted)?;
+                limits.drain_jobs(&ctx)?;
                 timers
                     .run()
                     .map_err(|err| extract_ctx_error(&ctx, &err, "plugin UI timer failed"))?;
-                drain_jobs(&ctx, stop, &fatal, &exhausted)?;
+                limits.drain_jobs(&ctx)?;
             }
         })();
 
@@ -364,19 +423,46 @@ fn install_bridge_globals<'js>(
     Ok(state)
 }
 
+struct VmLimits<'a> {
+    force_stop: &'a AtomicBool,
+    fatal: &'a AtomicBool,
+    exhausted: &'a AtomicBool,
+}
+
+impl VmLimits<'_> {
+    fn check(&self) -> Result<()> {
+        if self.force_stop.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        if self.exhausted.load(Ordering::Acquire) {
+            return Err(vm_err("plugin UI memory limit exceeded"));
+        }
+        if self.fatal.load(Ordering::Acquire) {
+            return Err(vm_err("plugin UI CPU time budget exceeded"));
+        }
+        Ok(())
+    }
+
+    fn drain_jobs(&self, ctx: &Ctx<'_>) -> Result<()> {
+        while ctx.execute_pending_job() {
+            self.check()?;
+        }
+        self.check()
+    }
+}
+
 fn handle_inbound<'js>(
     ctx: &Ctx<'js>,
     state: &ViewVmState<'js>,
+    timers: &Timers<'_>,
     inbound: VmInbound,
     deadline: &Cell<Duration>,
-    stop: &AtomicBool,
-    fatal: &AtomicBool,
-    exhausted: &AtomicBool,
+    limits: &VmLimits<'_>,
 ) -> Result<bool> {
     match inbound {
         VmInbound::Frame(frame_json) => {
             deadline.set(charged_now().saturating_add(VIEW_CALL_BUDGET));
-            deliver_to_listeners(ctx, state, &frame_json, stop, fatal, exhausted)?;
+            deliver_to_listeners(ctx, state, &frame_json, limits)?;
             Ok(false)
         }
         VmInbound::CallReply { id, result } => {
@@ -405,17 +491,19 @@ fn handle_inbound<'js>(
                     }
                 }
             }
-            drain_jobs(ctx, stop, fatal, exhausted)?;
+            limits.drain_jobs(ctx)?;
             Ok(false)
         }
         VmInbound::Close { view_id } => {
+            let close_wall_deadline = Instant::now() + CLOSE_BUDGET;
             deadline.set(charged_now().saturating_add(CLOSE_BUDGET));
             let closed_frame = serde_json::json!({
                 "type": "ui.closed",
                 "viewId": view_id,
             })
             .to_string();
-            let _ = deliver_to_listeners(ctx, state, &closed_frame, stop, fatal, exhausted);
+            deliver_to_listeners(ctx, state, &closed_frame, limits)?;
+            drain_close_timers(ctx, timers, close_wall_deadline, limits)?;
             Ok(true)
         }
     }
@@ -425,32 +513,61 @@ fn deliver_to_listeners<'js>(
     ctx: &Ctx<'js>,
     state: &ViewVmState<'js>,
     frame_json: &str,
-    stop: &AtomicBool,
-    fatal: &AtomicBool,
-    exhausted: &AtomicBool,
+    limits: &VmLimits<'_>,
 ) -> Result<()> {
     let fns: Vec<Function<'js>> = state.listeners.borrow().values().cloned().collect();
     for listener in fns {
-        check_limits(stop, fatal, exhausted)?;
+        limits.check()?;
         listener
             .call::<_, ()>((frame_json,))
             .map_err(|err| extract_ctx_error(ctx, &err, "plugin UI message listener failed"))?;
     }
-    drain_jobs(ctx, stop, fatal, exhausted)
+    limits.drain_jobs(ctx)
+}
+
+fn drain_close_timers(
+    ctx: &Ctx<'_>,
+    timers: &Timers<'_>,
+    close_wall_deadline: Instant,
+    limits: &VmLimits<'_>,
+) -> Result<()> {
+    // Allow React ConcurrentRoot unmount and useEffect cleanup (scheduled via
+    // setTimeout(..., 0), clamped to 1 ms in Timers) to finish within CLOSE_BUDGET
+    // without waiting on unrelated long-lived timers or intervals.
+    loop {
+        limits.check()?;
+        let Some(delay) = timers.next_delay() else {
+            return Ok(());
+        };
+        if delay > CLOSE_TIMER_SLICE {
+            return Ok(());
+        }
+        let remaining = close_wall_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        let sleep_for = delay.min(remaining);
+        if !sleep_for.is_zero() {
+            std::thread::sleep(sleep_for);
+        }
+        limits.check()?;
+        timers
+            .run()
+            .map_err(|err| extract_ctx_error(ctx, &err, "plugin UI timer failed"))?;
+        limits.drain_jobs(ctx)?;
+    }
 }
 
 fn poll_loading(
     ctx: &Ctx<'_>,
     promise: &Promise<'_>,
     started: Instant,
-    stop: &AtomicBool,
-    fatal: &AtomicBool,
-    exhausted: &AtomicBool,
+    limits: &VmLimits<'_>,
 ) -> Result<bool> {
     if started.elapsed() > VIEW_LOAD_BUDGET && promise.state() == PromiseState::Pending {
         return Err(vm_err("plugin UI module loading timed out"));
     }
-    drain_jobs(ctx, stop, fatal, exhausted)?;
+    limits.drain_jobs(ctx)?;
     match promise.state() {
         PromiseState::Rejected => {
             let _ = promise.result::<Value<'_>>();
@@ -460,31 +577,6 @@ fn poll_loading(
         PromiseState::Resolved => Ok(true),
         PromiseState::Pending => Ok(false),
     }
-}
-
-fn check_limits(stop: &AtomicBool, fatal: &AtomicBool, exhausted: &AtomicBool) -> Result<()> {
-    if stop.load(Ordering::Acquire) {
-        return Err(Error::Cancelled);
-    }
-    if exhausted.load(Ordering::Acquire) {
-        return Err(vm_err("plugin UI memory limit exceeded"));
-    }
-    if fatal.load(Ordering::Acquire) {
-        return Err(vm_err("plugin UI CPU time budget exceeded"));
-    }
-    Ok(())
-}
-
-fn drain_jobs(
-    ctx: &Ctx<'_>,
-    stop: &AtomicBool,
-    fatal: &AtomicBool,
-    exhausted: &AtomicBool,
-) -> Result<()> {
-    while ctx.execute_pending_job() {
-        check_limits(stop, fatal, exhausted)?;
-    }
-    check_limits(stop, fatal, exhausted)
 }
 
 fn extract_ctx_error(ctx: &Ctx<'_>, error: &rquickjs::Error, fallback: &str) -> Error {
