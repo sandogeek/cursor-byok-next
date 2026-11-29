@@ -34,9 +34,9 @@ export function SelectField(props: {
         onClose={overlay.onClose}
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
-          <View class={`min-h-8 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted disabled:opacity-45`}>
+          <View class={`min-h-8 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted`}>
             <Text class="text-sm">{title()}</Text>
-            <Text class="text-[10px] text-muted-foreground">▾</Text>
+            <Text class="text-xs text-muted-foreground">⌄</Text>
           </View>
         }
         popupClass="min-w-40 rounded-(--radius) border border-border bg-popover p-1 shadow-lg"

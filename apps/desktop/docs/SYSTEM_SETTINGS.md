@@ -27,7 +27,7 @@ apps/desktop/src-tauri/src/desktop.rs  窗口 / 外观   apps/desktop/src/
 └── （WebView 前端自己画顶栏）                              App.tsx    25  启动顺序：外观 → 原生 → 语言 → 挂载
 
 新增本仓库自有控件（上游用 SCSS 模块手写）：
-src/ui/SettingRow.tsx    20  设置行：标题 / 说明 / 尾部控件
+src/ui/SettingRow.tsx    54  分区（标题在卡片外）+ 设置行（标题 / 说明 / 尾部控件）
 src/ui/NumberField.tsx   38  数字框（nsh/base Input 的应用层样式）
 src/ui/Select.tsx        42  下拉框（表单字段外观，系统设置页的语言 / 选项复用）
 src/ui/ChoiceGroup.tsx   35  分段选择（RadioGroup，三类外观选项）
@@ -110,6 +110,8 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 | 18 | 覆盖目标的差异 | 未区分平台 | `replace` 直接 `fs::rename`（Windows 的 `MoveFileEx` 会替换目标），不再先删目标 | 先删再 rename 会留出一个“目标不存在”的窗口，崩溃后既没有旧文件也没有新文件 |
 | 19 | 端口选择的值域 | 普通 `u16` | `PortChoice::Fixed(NonZeroU16)` | `Fixed(0)` 与 `OsAssigned` 序列化后无法区分，读回来会变体漂移；零只能表示“让 OS 挑” |
 | 20 | 写入的文件权限 | OS 默认 | 未指定 mode 的写保留原文件 mode；指定 mode 时在建文件那一刻设置 | 重写 `ca.key`（0600）不能让权限退回 0644 |
+| 21 | 分区形态 | 每张卡片自带标题、边框与行分隔线，卡片内 `p-4` | `SettingGroup`：标题（`text-xs` muted）在卡片**外面**、与卡片共用 `px-4` 内容脊线；卡片只有 `bg-card` + `--radius-lg`，无边框；行不分隔线，靠 `py-2.5` 与自身左列区分 | 参照 Cursor 自己的设置页：留白来自卡片边框 + 内边距 + 分隔线三层的叠加，去掉后同一窗口高度能看到更多分区；标题在卡片外让分区边界由留白承担，卡片内只剩可操作的行 |
+| 22 | 分区级状态 | 每张卡片标题行右侧放计数 / 徽标，其余说明另起一行 | `SettingGroup` 的 `detail`（当前端口 / 调用计数）与 `trailing`（平台、更新版本徽标）都在标题行右缘；行内结果（端口已保存、越界、自启待批准、已清理、已复制）由 `SettingRow` 的 `status` 接在该行说明下面 | 分区状态与行状态属于不同层级：前者描述整个分区，后者只描述刚做的那一行。混成一个页尾 notice 会让用户找不到是哪一项生效 |
 
 ## 必须保持的不变量
 
@@ -166,17 +168,19 @@ Rust 的 `desktop.rs` 覆盖默认显示、保存并重读、不可读文件回�
 
 本轮验证（2026-11-24）：`nsh check`、`nsh build` 通过；`nsh test` 200/201 通过、1 跳过（含 Dock 三项与外观两项）；`nsh test test-fixtures/Visual.test.tsx --target macos` 通过（关闭隐藏 → `tray.open` → 同一 `WindowRef` 可见且聚焦）；`cargo test -p nsh-app-cursor-byok-next --lib -- desktop::tests` 5/5；`cargo clippy -p nsh-app-cursor-byok-next --all-targets --all-features -- -D warnings` 通过。
 
+分区形态改版（2026-11-29）：`nsh check`、`nsh test App.test.tsx`（42/42）通过；设置页在 `1100×1320` 的 `light` / `dark` 两张截图（`/tmp/settings-{light,dark}.png`）加端口越界、保存成功两张状态截图逐项核对：分区标题与卡片左右脊线一致、行无分隔线、尾部控件同一条右缘、错误与成功文案贴在端口行说明下面。
+
 外观的原生标题栏在真实 `nsh run` 窗口里双向核对（2026-11-24，系统外观为浅色）：选「暗色」后交通灯与标题栏条变深，选「跟随系统」后随系统回到浅色，再选「暗色」又变深；三次切换中内容与标题栏始终同色。
 
 ### 设计完成清单
 
-- 圆角：卡片 `--radius-lg`，按钮 / 输入 / 下拉 / 代码块 `--radius`，状态标签胶囊，分段选择内部同心。
-- 字体：分区标题 `text-sm font-semibold`，行标题 `text-sm`，说明 `text-xs muted-foreground`，数据目录与端口号用等宽 / `tabular-nums`。
-- 间距：卡片 `p-4`、卡片之间 `gap-4`，设置行上下 `py-3` 并有分隔线，控件与标题 `gap-4`；行内控件 `gap-2`。
-- 对齐：所有设置行共用左右两条内容脊线；尾部控件固定右缘；端口行「当前端口」与错误提示共用底行。
+- 圆角：分区卡片 `--radius-lg`，按钮 / 输入 / 下拉 / 代码块 `--radius`，状态标签胶囊，分段选择内部同心。
+- 字体：分区标题 `text-xs font-medium muted-foreground`（在卡片外），行标题 `text-sm`，说明 `text-xs muted-foreground`，数据目录与端口号用等宽 / `tabular-nums`。
+- 间距：卡片之间 `gap-6`（分区边界），分区标题与卡片 `gap-2`，卡片左右 `px-4` 由卡片自己出，行上下 `py-2.5` 无分隔线，控件与标题 `gap-4`；行内控件 `gap-2`。
+- 对齐：分区标题、行标题、说明共用卡片左右内缩形成的两条脊线；尾部控件固定右缘；分区级状态（当前端口 / 调用计数 / 版本标签）贴在标题行右缘，不再单独占一行。
 - 颜色：只用主题 token；主按钮仅「保存端口」一处；错误用 `destructive`，成功用普通 muted 文本而非绿色横幅。
 - hover / pressed / focus：按钮缩放 0.97，分段项颜色过渡，`focus-visible` / `focus-within` ring；禁用无反馈。
-- 状态：端口（未编辑 / 已编辑 / 越界 / 未绑定 / 已保存）、调用记录（0 条时清理禁用）、读取失败（页尾 alert）、清理确认（两档文案不同）全覆盖。
+- 状态：端口（未编辑 / 已编辑 / 越界 / 未绑定 / 已保存）、调用记录（0 条时清理禁用）、开机自启待批准、已清理、已复制、读取失败（页尾 alert）、清理确认（两档文案不同）全覆盖；行状态紧跟所属行，页尾只留操作失败。
 - 动效：卡片内容首次进入淡入上移 8pt（`motion.base`），开关与分段选择颜色 / 位移过渡，全部带 `motion-reduce:` 或 `createMotion` 默认策略。
 
 ### 其他验证范围

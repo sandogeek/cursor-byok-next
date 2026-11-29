@@ -11,8 +11,8 @@ import { Dialog } from "../ui/Dialog";
 import { NumberField } from "../ui/NumberField";
 import { copyText } from "../ui/Record";
 import { SelectField } from "../ui/Select";
-import { SettingRow } from "../ui/SettingRow";
-import { StatusBadge, Surface } from "../ui/Surface";
+import { SettingGroup, SettingRow } from "../ui/SettingRow";
+import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { motion } from "../ui/motion";
 import { chooseLocale, languageItems, localePreference } from "./Language";
@@ -68,7 +68,9 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
   const appearance = signal<Appearance>("system");
   const busy = signal(false);
   const error = signal("");
-  const notice = signal("");
+  const portNotice = signal("");
+  const callsNotice = signal("");
+  const aboutNotice = signal("");
   const autostartApprovalPending = signal(false);
   const portDraft = signal<string | null>(null);
   const confirmClear = signal<"details" | "all" | null>(null);
@@ -109,7 +111,9 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
     if (busy()) return;
     busy.set(true);
     error.set("");
-    notice.set("");
+    portNotice.set("");
+    callsNotice.set("");
+    aboutNotice.set("");
     try {
       await operation();
     } catch (cause) {
@@ -125,7 +129,7 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
     void perform(async () => {
       tracking.mutate(await props.takeover.setPreferredPort(port));
       portDraft.set(null);
-      notice.set(t("settings.port.saved"));
+      portNotice.set(t("settings.port.saved"));
     });
   };
 
@@ -164,14 +168,14 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
     confirmClear.set(null);
     void perform(async () => {
       calls.mutate(scope === "all" ? await props.calls.clearAll() : await props.calls.clearDetails());
-      notice.set(scope === "all" ? t("settings.storage.clearedAll") : t("settings.storage.clearedDetails"));
+      callsNotice.set(scope === "all" ? t("settings.storage.clearedAll") : t("settings.storage.clearedDetails"));
     });
   };
 
   const copyDataDir = async () => {
     try {
       await copyText(current().dataDir);
-      notice.set(t("settings.about.copied"));
+      aboutNotice.set(t("settings.about.copied"));
     } catch (cause) {
       error.set(errorText(cause));
     }
@@ -198,11 +202,16 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
   ];
 
   return (
-    <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-4">
-      <View class="gap-4" style={reveal.style}>
-        <Surface class="gap-1 p-4">
-          <SettingRow title={t("settings.port.title")} description={t("settings.port.description")}>
-            <View class="w-28">
+    <Scroll class="min-h-0 flex-1" contentClass="pb-6">
+      <View class="gap-6" style={reveal.style}>
+        <SettingGroup label={t("settings.port.title")} detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}>
+          <SettingRow
+            title={t("settings.port.field")}
+            description={t("settings.port.description")}
+            status={portInvalid() ? t("settings.port.invalid") : portNotice()}
+            statusTone={portInvalid() ? "destructive" : "muted"}
+          >
+            <View class="w-24">
               <NumberField
                 accessibilityLabel={t("settings.port.title")}
                 testID="settings-port"
@@ -210,7 +219,10 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
                 placeholder="0"
                 invalid={portInvalid()}
                 disabled={busy()}
-                onChange={(value) => portDraft.set(value)}
+                onChange={(value) => {
+                  portNotice.set("");
+                  portDraft.set(value);
+                }}
               />
             </View>
             <Button
@@ -222,27 +234,16 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               onPress={savePort}
             />
           </SettingRow>
-          <View class="flex-row items-center justify-between gap-3 pt-3">
-            <Text class="text-xs text-muted-foreground">
-              {t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}
-            </Text>
-            <If when={portInvalid()}>
-              <Text role="alert" class="text-xs text-destructive">{t("settings.port.invalid")}</Text>
-            </If>
-          </View>
-        </Surface>
+        </SettingGroup>
 
-        <Surface class="gap-3 p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <Text role="header" class="text-sm font-semibold text-foreground">{t("settings.calls.title")}</Text>
-            <Text class="text-xs text-muted-foreground">
-              {t("settings.calls.count", {
-                calls: log().storage.callCount,
-                requests: log().storage.requestCount,
-                chunks: log().storage.chunkCount,
-              })}
-            </Text>
-          </View>
+        <SettingGroup
+          label={t("settings.calls.title")}
+          detail={t("settings.calls.count", {
+            calls: log().storage.callCount,
+            requests: log().storage.requestCount,
+            chunks: log().storage.chunkCount,
+          })}
+        >
           <SettingRow title={t("settings.calls.detailed")} description={t("settings.calls.detailedHint")}>
             <Switch
               checked={log().detailed}
@@ -251,30 +252,28 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               onChange={({ checked }) => toggleDetailed(checked)}
             />
           </SettingRow>
-          <View class="flex-row items-center justify-between gap-3 pt-1">
-            <Text class="text-xs text-muted-foreground">{t("settings.calls.retention")}</Text>
-            <View class="flex-row gap-2">
-              <Button
-                label={t("settings.calls.clearDetails")}
-                disabled={busy() || calls.loading() || (log().storage.requestCount === 0 && log().storage.chunkCount === 0)}
-                onPress={() => confirmClear.set("details")}
-              />
-              <Button
-                label={t("settings.calls.clearAll")}
-                disabled={busy() || calls.loading() || log().storage.callCount === 0}
-                onPress={() => confirmClear.set("all")}
-              />
-            </View>
-          </View>
-        </Surface>
+          <SettingRow title={t("settings.calls.cleanup")} description={t("settings.calls.retention")} status={callsNotice()} statusTone="muted">
+            <Button
+              label={t("settings.calls.clearDetails")}
+              size="sm"
+              disabled={busy() || calls.loading() || (log().storage.requestCount === 0 && log().storage.chunkCount === 0)}
+              onPress={() => confirmClear.set("details")}
+            />
+            <Button
+              label={t("settings.calls.clearAll")}
+              size="sm"
+              disabled={busy() || calls.loading() || log().storage.callCount === 0}
+              onPress={() => confirmClear.set("all")}
+            />
+          </SettingRow>
+        </SettingGroup>
 
-        <Surface class="gap-1 p-4">
-          <View class="pb-1">
-            <Text role="header" class="text-sm font-semibold text-foreground">{t("settings.startup.title")}</Text>
-          </View>
+        <SettingGroup label={t("settings.startup.title")}>
           <SettingRow
             title={t("settings.autostart.title")}
             description={isDev() ? t("settings.autostart.devDescription") : t("settings.autostart.description")}
+            status={autostartApprovalPending() && !autostart() ? t("settings.autostart.approvalHint") : undefined}
+            statusTone="warning"
           >
             <Switch
               checked={autostart()}
@@ -284,14 +283,7 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               onChange={({ checked }) => toggleAutostart(checked)}
             />
           </SettingRow>
-          <If when={autostartApprovalPending() && !autostart()}>
-            <Text role="alert" class="pt-2 text-xs text-warning">{t("settings.autostart.approvalHint")}</Text>
-          </If>
-          <SettingRow
-            title={t("settings.silentStart.title")}
-            description={t("settings.silentStart.description")}
-            separated={current().platform === "macos"}
-          >
+          <SettingRow title={t("settings.silentStart.title")} description={t("settings.silentStart.description")}>
             <Switch
               checked={desktop().silentStart}
               testID="settings-silent-start"
@@ -301,11 +293,7 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
             />
           </SettingRow>
           <If when={current().platform === "macos"}>
-            <SettingRow
-              title={t("settings.dock.title")}
-              description={t("settings.dock.description")}
-              separated={false}
-            >
+            <SettingRow title={t("settings.dock.title")} description={t("settings.dock.description")}>
               <Switch
                 checked={desktop().showDockIcon}
                 testID="settings-dock"
@@ -315,9 +303,9 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               />
             </SettingRow>
           </If>
-        </Surface>
+        </SettingGroup>
 
-        <Surface class="gap-1 p-4">
+        <SettingGroup label={t("settings.interface.title")}>
           <SettingRow title={t("settings.appearance.title")} description={t("settings.appearance.description")}>
             <ChoiceGroup
               label={t("settings.appearance.title")}
@@ -326,12 +314,8 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               onChange={(next) => applyAppearance(next as Appearance)}
             />
           </SettingRow>
-          <SettingRow
-            title={t("settings.language.title")}
-            description={t("settings.language.description")}
-            separated={false}
-          >
-            <View class="w-40">
+          <SettingRow title={t("settings.language.title")} description={t("settings.language.description")}>
+            <View class="w-36">
               <SelectField
                 accessibilityLabel={t("settings.language.field")}
                 testID="settings-language"
@@ -341,30 +325,34 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               />
             </View>
           </SettingRow>
-        </Surface>
+        </SettingGroup>
 
-        <Surface class="gap-3 p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <Text role="header" class="text-sm font-semibold text-foreground">{t("settings.updates.title")}</Text>
-            <StatusBadge
-              label={updateState().update ? updateState().update!.version : t("settings.updates.check")}
-              tone={updateState().status === "failed" ? "warning" : updateState().status === "available" ? "success" : "neutral"}
-            />
-          </View>
-          <SettingRow title={t("settings.about.version", { version: version() })} description={t("settings.updates.description")}>
+        <SettingGroup
+          label={t("settings.updates.title")}
+          trailing={
+            <If when={updateState().update !== null || updateState().status === "failed"}>
+              <StatusBadge
+                label={updateState().update ? updateState().update!.version : t("settings.updates.failedShort")}
+                tone={updateState().status === "failed" ? "warning" : "success"}
+              />
+            </If>
+          }
+        >
+          <SettingRow
+            title={t("settings.updates.current", { version: version() })}
+            description={updateState().status === "idle" ? t("settings.updates.upToDate") : t("settings.updates.description")}
+          >
             <Button
               label={updateBusy() ? t("settings.updates.checking") : t("settings.updates.check")}
               testID="settings-check-update"
+              size="sm"
               loading={updateBusy()}
               disabled={updateBusy()}
               onPress={() => void checkForUpdates()}
             />
           </SettingRow>
-          <If when={updateState().status === "idle"}>
-            <Text class="text-xs text-muted-foreground">{t("settings.updates.upToDate")}</Text>
-          </If>
           <If when={updateState().update !== null && (updateState().status === "available" || updateState().status === "downloading" || updateState().status === "ready")}>
-            <View class="gap-2 rounded-(--radius) border border-border bg-muted px-3 py-2">
+            <View class="gap-1 py-2.5">
               <Text class="text-sm text-foreground">
                 {t("settings.updates.available", { version: updateState().update?.version ?? "" })}
               </Text>
@@ -372,10 +360,8 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
                 <Text class="text-xs text-muted-foreground">{t("settings.updates.shell")}</Text>
               </If>
               <If when={updateState().update?.notes}>
-                <View class="gap-1">
-                  <Text class="text-xs text-muted-foreground">{t("settings.updates.notes")}</Text>
-                  <Text class="select-text text-xs text-foreground">{updateState().update?.notes ?? ""}</Text>
-                </View>
+                <Text class="pt-1 text-xs text-muted-foreground">{t("settings.updates.notes")}</Text>
+                <Text class="select-text text-xs text-foreground">{updateState().update?.notes ?? ""}</Text>
               </If>
               <If when={updateState().status === "downloading"}>
                 <Text class="text-xs text-muted-foreground">
@@ -411,33 +397,21 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
             </View>
           </If>
           <If when={updateState().status === "failed"}>
-            <Text role="alert" class="text-xs text-destructive">
+            <Text role="alert" class="pb-2.5 text-xs text-destructive">
               {t("settings.updates.failed", { message: updateState().error })}
             </Text>
           </If>
-        </Surface>
+        </SettingGroup>
 
-        <Surface class="gap-3 p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <Text role="header" class="text-sm font-semibold text-foreground">{t("settings.about.title")}</Text>
-            <StatusBadge label={current().platform} tone="neutral" />
-          </View>
-          <View class="gap-1 rounded-(--radius) bg-code px-3 py-2">
-            <Text class="text-xs text-muted-foreground">{t("settings.about.dataDir")}</Text>
-            <Text class="select-text font-mono text-xs text-foreground">{current().dataDir || t("calls.none")}</Text>
-          </View>
-          <View class="flex-row items-center justify-between gap-3">
-            <Text class="text-xs text-muted-foreground">{t("settings.about.version", { version: version() })}</Text>
-            <Button label={t("settings.about.copy")} disabled={!current().dataDir} onPress={() => void copyDataDir()} />
-          </View>
-          <Text class="text-xs text-muted-foreground">{t("settings.about.body")}</Text>
-        </Surface>
+        <SettingGroup label={t("settings.about.title")} trailing={<StatusBadge label={current().platform} tone="neutral" />}>
+          <SettingRow title={t("settings.about.dataDir")} description={current().dataDir || t("calls.none")} descriptionClass="font-mono" status={aboutNotice()} statusTone="muted">
+            <Button label={t("settings.about.copy")} size="sm" disabled={!current().dataDir} onPress={() => void copyDataDir()} />
+          </SettingRow>
+          <Text class="pb-3 text-xs text-muted-foreground">{t("settings.about.body")}</Text>
+        </SettingGroup>
 
         <If when={error()}>
-          <Text role="alert" class="px-1 text-sm text-warning">{error()}</Text>
-        </If>
-        <If when={notice()}>
-          <Text class="px-1 text-sm text-muted-foreground">{notice()}</Text>
+          <Text role="alert" class="px-4 text-sm text-warning">{error()}</Text>
         </If>
       </View>
 

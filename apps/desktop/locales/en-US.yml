@@ -269,8 +269,8 @@ tray:
 settings:
   port:
     title: Proxy port
+    field: Local port
     description: The local proxy port Cursor connects to. Use 0 to let the system pick, or leave it empty to keep reusing the last port; it applies the next time takeover starts.
-    field: Port
     save: Save port
     saved: Port saved. It applies the next time takeover starts.
     current: "Now: %{port}"
@@ -282,10 +282,13 @@ settings:
     detailed: Detailed recording
     detailedHint: Stores redacted requests and raw responses up to 1 MiB each. In-flight calls keep their original setting.
     retention: The latest 1000 calls are retained.
+    cleanup: Clean up stored content
     clearDetails: Clear details
     clearAll: Clear all
   startup:
     title: Startup & window
+  interface:
+    title: Interface
   autostart:
     title: Launch at login
     description: Automatically start Cursor-BYOK-Next when you log in.
@@ -313,13 +316,13 @@ settings:
   about:
     title: About
     dataDir: App data directory
-    version: Version %{version}
     copy: Copy path
     copied: Data directory copied
     body: Cursor-BYOK-Next runs only on this machine and collects no usage data.
   updates:
     title: Updates
     description: Release archives and the signed update manifest come from this project's GitHub releases.
+    current: Version %{version}
     check: Check for updates
     checking: Checking…
     upToDate: You're on the latest version.
@@ -331,6 +334,7 @@ settings:
     unavailable: This copy cannot replace itself. Download it from the release page.
     open: Open release page
     failed: "Update check failed: %{message}"
+    failedShort: Check failed
     shell: This brings a newer runtime and app shell; your code is current.
   dialog:
     details:

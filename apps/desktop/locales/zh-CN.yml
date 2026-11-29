@@ -269,8 +269,8 @@ tray:
 settings:
   port:
     title: 代理端口
+    field: 本地端口
     description: Cursor 连接的本地代理端口。填 0 由系统自动选择，留空则继续使用上次的端口；下次开启接管时生效。
-    field: 端口
     save: 保存端口
     saved: 端口已保存，下次开启接管时生效。
     current: "当前：%{port}"
@@ -282,10 +282,13 @@ settings:
     detailed: 详细记录
     detailedHint: 保存脱敏请求和原始响应，单份上限 1 MiB，不影响已在途的调用。
     retention: 只保留最近 1000 次调用。
+    cleanup: 清理已存内容
     clearDetails: 清空详情
     clearAll: 清空全部
   startup:
     title: 启动与窗口
+  interface:
+    title: 界面
   autostart:
     title: 开机自启
     description: 登录系统时自动启动 Cursor-BYOK-Next。
@@ -313,13 +316,13 @@ settings:
   about:
     title: 关于
     dataDir: 应用数据目录
-    version: "版本 %{version}"
     copy: 复制路径
     copied: 数据目录已复制
     body: Cursor-BYOK-Next 只在本机运行，不收集任何使用数据。
   updates:
     title: 更新
     description: 安装包与签名的更新清单都来自本项目的 GitHub Release。
+    current: "当前版本 %{version}"
     check: 检查更新
     checking: 正在检查…
     upToDate: 已是最新版本。
@@ -331,6 +334,7 @@ settings:
     unavailable: 当前这份应用无法自我替换，请到 Release 页面下载。
     open: 打开发布页面
     failed: "检查更新失败：%{message}"
+    failedShort: 检查失败
     shell: 这次带来的是更新的运行时和应用外壳，你的代码已是最新。
   dialog:
     details:
