@@ -1,6 +1,6 @@
 import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, PluginFormResult, PluginSnapshot } from "cursor-byok-next/native";
+import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, PluginFormResult, PluginPackagePreview, PluginSnapshot } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
 import trayIcon from "./tray.svg";
@@ -75,6 +75,22 @@ const plugins = {
   submitForm: async (): Promise<PluginFormResult> => ({ added: 0, updated: 0 }),
   deleteResource: async (): Promise<PluginSnapshot> => ({ runtimeReady: false, plugins: [] }),
   refreshCatalog: async (): Promise<PluginSnapshot> => ({ runtimeReady: false, plugins: [] }),
+  previewPackage: async (): Promise<PluginPackagePreview> => ({
+    id: "dev.example.notes",
+    name: "Notes",
+    version: "0.2.0",
+    author: "@example",
+    isUpdate: false,
+    hasRetainedData: false,
+    fingerprint: {
+      network: ["api.example.com"],
+      methods: ["notes.list", "notes.save"],
+      resourceOrigin: false,
+      digest: "visual-digest",
+    },
+    archiveSha256: "deadbeef",
+  }),
+  installPackage: async (): Promise<PluginSnapshot> => ({ runtimeReady: false, plugins: [] }),
   openView: async () => "visual-session-1",
   pollView: async () => [],
   dispatchViewEvent: async () => undefined,

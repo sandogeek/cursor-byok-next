@@ -20,6 +20,12 @@ visualTest("明暗主题下均可渲染，弹窗可用 Escape 关闭", async () 
     expect(app.texts()).not.toContain("证书授权需要管理员密码。应用只复制命令，不会替你执行。");
     await app.press("插件配置");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugins.png`);
+    await app.press("安装插件");
+    await app.type("id:plugins-install-path", "/Users/test/Downloads/notes.byokplugin");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-install.png`);
+    await app.press("查看安装信息…");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-install-preview.png`);
+    await app.keyboard.press("Escape");
     await app.press("账号管理 >> nth=0");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-manage.png`);
     expect(app.texts()).toContain("http://127.0.0.1:3425");

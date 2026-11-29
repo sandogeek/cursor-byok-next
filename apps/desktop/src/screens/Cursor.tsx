@@ -1,4 +1,4 @@
-import { createMotion, effect, platform, resource, Scroll, signal, Text, View } from "nsh";
+import { createMotion, effect, platform, resource, Scroll, signal, Text, token, View } from "nsh";
 import { Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { HarnessState, DesktopState } from "cursor-byok-next/native";
@@ -6,6 +6,7 @@ import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import { Button, IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { Icon } from "../ui/Icon";
 import { motion } from "../ui/motion";
 import { copyText } from "../ui/Record";
 import { NavigationGroup, NavigationItem, StatusBadge, Surface } from "../ui/Surface";
@@ -13,7 +14,7 @@ import { Switch } from "../ui/Switch";
 import type { Appearance } from "../ui/appearance";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
-import { Plugins, type PluginCatalog } from "./Plugins";
+import { Plugins, type PluginCatalog, type PluginViewTarget } from "./Plugins";
 import { SystemSettings } from "./SystemSettings";
 
 export interface CursorTakeover {
@@ -35,6 +36,8 @@ const initialState: HarnessState = {
 function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
 }
+
+type Page = "cursor" | "plugins" | "calls" | "settings";
 
 export interface DesktopPreferences {
   snapshot(): Promise<DesktopState>;
@@ -91,8 +94,13 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
       wasOpen = open;
     });
   }
-  const page = signal<"cursor" | "plugins" | "calls" | "settings">("cursor");
+  const page = signal<Page>("cursor");
   const selectedCall = signal<string | null>(null);
+  // The plugins page's own chrome: which plugin view is open, and whether the
+  // install dialog is showing. Both live here because the header renders the
+  // install action and the two are mutually exclusive.
+  const pluginView = signal<PluginViewTarget | null>(null);
+  const installOpen = signal(false);
   const state = resource(() => props.takeover.status(), { initialValue: initialState });
   const busy = signal(false);
   const error = signal("");
@@ -113,6 +121,16 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
       : page() === "calls" ? t("nav.calls")
         : page() === "settings" ? t("nav.systemSettings")
           : t("nav.cursor");
+  // Leaving the plugins page drops its chrome, as it did when the page owned
+  // these signals and unmounted.
+  const go = (next: Page) => {
+    if (next !== "plugins") {
+      pluginView.set(null);
+      installOpen.set(false);
+    }
+    page.set(next);
+  };
+  const canInstallPlugin = () => Boolean(props.plugins.previewPackage && props.plugins.installPackage);
 
   const perform = async (operation: () => Promise<HarnessState>) => {
     if (busy()) return;
@@ -173,7 +191,7 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
               selected={page() === "calls"}
               onPress={() => {
                 selectedCall.set(null);
-                page.set("calls");
+                go("calls");
               }}
             />
             <NavigationGroup label={t("nav.modelConfig")} />
@@ -182,20 +200,20 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
               icon="cursor"
               selected={page() === "cursor"}
               badge={<StatusBadge label={statusLabel()} tone={statusTone()} />}
-              onPress={() => page.set("cursor")}
+              onPress={() => go("cursor")}
             />
             <NavigationGroup label={t("nav.settings")} />
             <NavigationItem
               label={t("nav.plugins")}
               icon="plugin"
               selected={page() === "plugins"}
-              onPress={() => page.set("plugins")}
+              onPress={() => go("plugins")}
             />
             <NavigationItem
               label={t("nav.systemSettings")}
               icon="settings"
               selected={page() === "settings"}
-              onPress={() => page.set("settings")}
+              onPress={() => go("settings")}
             />
           </View>
         </View>
@@ -216,10 +234,25 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
             <IconButton label={t("common.refresh")} icon="↻" loading={state.loading()} disabled={busy()} onPress={refresh} />
           </Surface>
           </If>
+          <If when={page() === "plugins" && pluginView() === null && canInstallPlugin()}>
+            <Button
+              accessibilityLabel={t("plugins.install.open")}
+              onPress={() => installOpen.set(true)}
+            >
+              <Icon name="plus" size={14} color={token("card-foreground")} />
+              <Text class="text-sm text-card-foreground">{t("plugins.install.open")}</Text>
+            </Button>
+          </If>
         </View>
 
         <If when={page() === "plugins"}>
-          <Plugins catalog={props.plugins} />
+          <Plugins
+            catalog={props.plugins}
+            view={pluginView}
+            onViewChange={(view) => pluginView.set(view)}
+            installOpen={installOpen}
+            onInstallOpenChange={(open) => installOpen.set(open)}
+          />
         </If>
         <If when={page() === "settings"}>
           <SystemSettings takeover={props.takeover} calls={props.calls} desktop={props.desktop} />

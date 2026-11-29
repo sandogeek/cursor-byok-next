@@ -16,6 +16,8 @@ export function Dialog(props: {
   children?: JSX.Element;
   cancelLabel?: string;
   confirmLabel?: string;
+  confirmDisabled?: boolean;
+  confirmLoading?: boolean;
   onCancel: () => void;
   onConfirm?: () => void;
 }) {
@@ -45,7 +47,13 @@ export function Dialog(props: {
       <View class="flex-row justify-end gap-2">
         <Button label={props.cancelLabel ?? t("common.cancel")} onPress={props.onCancel} />
         <If when={props.confirmLabel}>
-          <Button label={props.confirmLabel ?? ""} variant="primary" onPress={props.onConfirm} />
+          <Button
+            label={props.confirmLabel ?? ""}
+            variant="primary"
+            disabled={props.confirmDisabled}
+            loading={props.confirmLoading}
+            onPress={props.onConfirm}
+          />
         </If>
       </View>
     </BaseDialog>

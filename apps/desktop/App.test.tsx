@@ -478,8 +478,19 @@ test("插件虚拟机加载失败可重试", async () => {
   await app.press("插件配置");
   expect(app.texts()).toContain("无法加载 Magpie 插件");
   expect(app.texts()).toContain("刷新状态");
+  expect(app.shows("安装插件")).toBe(true);
   await app.press("刷新状态");
   expect(app.texts()).toContain("1 个账号 · 1 个模型");
+});
+
+test("安装插件入口在标题栏，打开插件视图时隐藏", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], magpieReady));
+  await app.press("插件配置");
+  expect(app.shows("安装插件")).toBe(true);
+  await app.press("工作区视图…");
+  expect(app.shows("安装插件")).toBe(false);
+  await app.press("返回");
+  expect(app.shows("安装插件")).toBe(true);
 });
 
 test("网关数据读取失败时不显示首次配置的空状态", async () => {
@@ -956,8 +967,9 @@ test("插件页可预览本地包权限与历史保留数据后再安装", async
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(ready, calls, magpieReady));
   await app.press("插件配置");
+  await app.press("安装插件");
   await app.type("id:plugins-install-path", "/tmp/notes.byokplugin");
-  await app.press("安装插件…");
+  await app.press("查看安装信息…");
   expect(calls).toContain("preview:/tmp/notes.byokplugin");
   expect(app.texts()).toContain("确认安装此插件？");
   expect(app.texts()).toContain("发布者未验证，请仅安装来源可信的插件包。");

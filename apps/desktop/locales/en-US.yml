@@ -103,8 +103,11 @@ plugins:
     available: "Version %{version} is available in this app build."
   install:
     title: Install plugin from package
+    description: Pick a .byokplugin package; the next step lists its permissions and network hosts first.
+    open: Install plugin
+    pathLabel: Package path
     placeholder: /path/to/plugin.byokplugin
-    button: Install plugin…
+    preview: Review package…
     previewTitle: Install plugin?
     updateTitle: "Update plugin to %{version}?"
     confirm: Install

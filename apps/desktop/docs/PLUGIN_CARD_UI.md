@@ -72,6 +72,7 @@ OAuth 设备码、批量导入/导出、资源 action 卡，见下方差异表�
 | 11 | 资源动作 | `resource.action` 子卡、`ResourceActionModal`、批量导入/导出 | 无；只剩「移除」和「重试读取」 | 同差异 2：能力不在本版范围内 |
 | 12 | 空态 | `.empty` 虚线卡「还没有安装插件」 | Surface「无法加载 Magpie 插件」+ `runtimeError` + 刷新 | 本版只有内置插件，空态实际含义是「内置插件加载失败」，文案按失败写 |
 | 13 | 间距 | 卡片 18px 内边距、12px 卡间距、14px 三段间距 | `p-4`（16）、`gap-3`（12）、`gap-3`（12） | 全部落在 4 的倍数上，和 `SYSTEM_SETTINGS` 的卡片内边距一致；18/14 是本仓库没有的档位 |
+| 14 | 安装入口 | 本仓库原为页面底部常驻「从本地包安装插件」Surface（标题 + 路径 Field + 「安装插件…」） | 收进标题栏右侧的「＋ 安装插件」按钮，点击弹出路径 Dialog；校验成功后再弹已有的权限预览确认 | 常驻面板占掉列表底部、且与「更多」菜单里的卸载/更新分裂；安装是页面级动作，放标题栏与 Cursor 页控件同槽位。打开插件 View 时隐藏，避免与无关的 View 抢位置；`installOpen` / 插件 View 目标状态上提到 `Cursor.tsx`（与 `selectedCall` 同一做法），离开插件页即重置 |
 
 ## 必须保持的不变量
 
@@ -87,15 +88,16 @@ OAuth 设备码、批量导入/导出、资源 action 卡，见下方差异表�
 ## 验证
 
 ```sh
-cd apps/desktop && nsh check && nsh test          # 324 tests: 323 passed, 0 failed, 1 skipped
-nsh test App.test.tsx                             # 43 tests
+cd apps/desktop && nsh check && nsh test          # 325 tests: 324 passed, 0 failed, 1 skipped
+nsh test App.test.tsx                             # 44 tests
 nsh test test-fixtures/Visual.test.tsx --target macos
 ```
 
 `Visual.test.tsx` 在明暗两态截图核对：两列 250px 卡片（含 `@author`、状态胶囊、收缩的按钮行）、
+标题栏右侧「＋ 安装插件」按钮与「从本地包安装插件」路径 Dialog、「确认安装此插件？」权限预览、
 「添加账号」Dialog（标题 + 分组标题 + 字段 + 保存连接 + 关闭）、「账号管理」Sheet 的两态：已配置（网关 + 13 个模型的目录，
 滚动后核对其滚动条贴在面板右缘、不压在卡片上）与存储异常（错误文案 + 重试）。
-`App.test.tsx` 覆盖卡片三态与入口可见性（`插件卡片按状态显示胶囊、计数、作者与入口`）、空态、加载失败重试、
+`App.test.tsx` 覆盖卡片三态与入口可见性（`插件卡片按状态显示胶囊、计数、作者与入口`）、安装入口在标题栏且打开插件 View 时隐藏（`安装插件入口在标题栏，打开插件视图时隐藏`）、空态、加载失败重试（含空态里的第二个安装入口）、
 存储异常、目录刷新进行中、卸载菜单与视图进出。视觉夹具额外放了第二个「已配置」插件，用来核对两列等宽等高与行尾对齐。
 
 ## 已知限制

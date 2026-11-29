@@ -103,8 +103,11 @@ plugins:
     available: "随本版本提供新版 %{version}，确认后将保留已有配置就地更新。"
   install:
     title: 从本地包安装插件
+    description: 选择 .byokplugin 包，下一步会先列出它的权限与网络目标。
+    open: 安装插件
+    pathLabel: 插件包路径
     placeholder: /path/to/plugin.byokplugin
-    button: 安装插件…
+    preview: 查看安装信息…
     previewTitle: 确认安装此插件？
     updateTitle: "确认更新至 %{version}？"
     confirm: 安装

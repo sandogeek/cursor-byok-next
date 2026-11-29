@@ -1,4 +1,4 @@
-import { createMotion, Image, resource, Scroll, signal, Text, token, View } from "nsh";
+import { createMotion, effect, Image, resource, Scroll, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { MenuSeparator } from "nsh/base";
 import type {
@@ -303,7 +303,21 @@ function PluginCard(props: {
   );
 }
 
-export function Plugins(props: { catalog: PluginCatalog }) {
+export interface PluginViewTarget {
+  pluginId: string;
+  viewId: string;
+  title: string;
+}
+
+export function Plugins(props: {
+  catalog: PluginCatalog;
+  /** The open plugin view lives in the page shell, which also drives the
+   *  header's install action: the two are mutually exclusive. */
+  view: () => PluginViewTarget | null;
+  onViewChange: (view: PluginViewTarget | null) => void;
+  installOpen: () => boolean;
+  onInstallOpenChange: (open: boolean) => void;
+}) {
   const state = resource(() => props.catalog.snapshot(), { initialValue: emptySnapshot });
   const busy = signal(false);
   const error = signal("");
@@ -321,15 +335,21 @@ export function Plugins(props: { catalog: PluginCatalog }) {
   const restoreRetained = signal(true);
   const uninstalling = signal<PluginInfo | null>(null);
   const removeDataOnUninstall = signal(false);
-  const activeView = signal<{ pluginId: string; viewId: string; title: string } | null>(null);
   const notices = signal<Record<string, NoticeState>>({});
   const reveal = createMotion({
     enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
   });
   const current = () => state() ?? emptySnapshot;
   const hasPlugins = () => current().plugins.length > 0;
+  const canInstall = () => Boolean(props.catalog.previewPackage && props.catalog.installPackage);
   const pluginById = (pluginId: string | null) =>
     pluginId === null ? undefined : current().plugins.find((item) => item.id === pluginId);
+
+  // The path dialog is opened from the page header, so a stale failure from a
+  // previous attempt must not greet the next one.
+  effect(() => {
+    if (props.installOpen()) error.set("");
+  });
 
   const setNotice = (pluginId: string, message: LocalizedText, level: string) => {
     notices.update((prev) => ({ ...prev, [pluginId]: { level, message } }));
@@ -454,6 +474,8 @@ export function Plugins(props: { catalog: PluginCatalog }) {
       const inspected = await props.catalog.previewPackage(path);
       const existing = current().plugins.find((item) => item.id === inspected.id);
       restoreRetained.set(Boolean(inspected.hasRetainedData));
+      // The permission preview replaces the path dialog rather than stacking on it.
+      props.onInstallOpenChange(false);
       pendingInstall.set({
         path,
         preview: inspected,
@@ -492,16 +514,16 @@ export function Plugins(props: { catalog: PluginCatalog }) {
 
   return (
     <View class="min-h-0 flex-1 gap-4">
-      <If when={activeView()}>
+      <If when={props.view()}>
         <PluginView
-          pluginId={activeView()?.pluginId ?? ""}
-          viewId={activeView()?.viewId ?? ""}
-          title={activeView()?.title ?? ""}
+          pluginId={props.view()?.pluginId ?? ""}
+          viewId={props.view()?.viewId ?? ""}
+          title={props.view()?.title ?? ""}
           client={viewClient}
-          onBack={() => activeView.set(null)}
+          onBack={() => props.onViewChange(null)}
         />
       </If>
-      <If when={!activeView()}>
+      <If when={!props.view()}>
       <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-4">
         <View class="gap-4" style={reveal.style}>
         <If when={state.error()}>
@@ -520,7 +542,12 @@ export function Plugins(props: { catalog: PluginCatalog }) {
           <Surface class="items-center gap-2 p-8">
             <Text role="header" class="text-base font-semibold text-foreground">{t("plugins.runtime.failed")}</Text>
             <Text class="max-w-md text-center text-sm text-muted-foreground">{current().runtimeError ?? t("plugins.runtime.retry")}</Text>
-            <Button label={t("plugins.runtime.refresh")} loading={state.loading()} disabled={busy()} onPress={() => state.refetch()} />
+            <View class="flex-row gap-2">
+              <Button label={t("plugins.runtime.refresh")} loading={state.loading()} disabled={busy()} onPress={() => state.refetch()} />
+              <If when={canInstall()}>
+                <Button label={t("plugins.install.open")} onPress={() => props.onInstallOpenChange(true)} />
+              </If>
+            </View>
           </Surface>
         </If>
         <If when={!state.error() && hasPlugins()}>
@@ -543,7 +570,7 @@ export function Plugins(props: { catalog: PluginCatalog }) {
                   onSnapshot={(snapshot) => state.mutate(snapshot)}
                   onNotice={(notice) => setNotice(plugin().id, notice.message, notice.level)}
                   onError={(message) => error.set(message)}
-                  onOpenView={(viewId, title) => activeView.set({ pluginId: plugin().id, viewId, title })}
+                  onOpenView={(viewId, title) => props.onViewChange({ pluginId: plugin().id, viewId, title })}
                   onUninstall={() => {
                     removeDataOnUninstall.set(false);
                     uninstalling.set(plugin());
@@ -567,31 +594,32 @@ export function Plugins(props: { catalog: PluginCatalog }) {
         <If when={error()}>
           <Text role="alert" class="text-sm text-warning">{error()}</Text>
         </If>
-        <If when={props.catalog.previewPackage && props.catalog.installPackage}>
-          <Surface class="gap-3 p-4">
-            <Text role="header" class="text-sm font-semibold text-foreground">{t("plugins.install.title")}</Text>
-            <View class="flex-row items-end gap-2">
-              <View class="min-w-0 flex-1">
-                <Field
-                  label={t("plugins.install.title")}
-                  testID="plugins-install-path"
-                  value={archivePath()}
-                  placeholder={t("plugins.install.placeholder")}
-                  onChange={(value) => archivePath.set(value)}
-                />
-              </View>
-              <Button
-                label={t("plugins.install.button")}
-                loading={busy()}
-                disabled={busy() || !archivePath().trim()}
-                onPress={() => { void previewLocalPackage(); }}
-              />
-            </View>
-          </Surface>
-        </If>
         </View>
       </Scroll>
       </If>
+
+      <Dialog
+        open={props.installOpen()}
+        title={t("plugins.install.title")}
+        description={t("plugins.install.description")}
+        cancelLabel={t("common.cancel")}
+        confirmLabel={t("plugins.install.preview")}
+        confirmDisabled={busy() || !archivePath().trim()}
+        confirmLoading={busy()}
+        onCancel={() => props.onInstallOpenChange(false)}
+        onConfirm={() => { void previewLocalPackage(); }}
+      >
+        <Field
+          label={t("plugins.install.pathLabel")}
+          testID="plugins-install-path"
+          value={archivePath()}
+          placeholder={t("plugins.install.placeholder")}
+          onChange={(value) => archivePath.set(value)}
+        />
+        <If when={error()}>
+          <Text role="alert" class="text-sm text-warning">{error()}</Text>
+        </If>
+      </Dialog>
 
       <Dialog
         open={addPlugin() !== undefined}
@@ -623,7 +651,7 @@ export function Plugins(props: { catalog: PluginCatalog }) {
         description={managePlugin()?.author ?? undefined}
         onClose={() => manageTarget.set(null)}
       >
-        <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-2">
+        <Scroll class="min-h-0 flex-1" contentClass="gap-4 px-5 pb-5">
           <If when={managePlugin()}>
             <PluginViewTree
               tree={() => {
