@@ -29,9 +29,12 @@ export function Sheet(props: {
       accessibilityLabel={props.title}
       onOpenChange={({ open }) => { if (!open) props.onClose(); }}
       backdropClass="bg-scrim"
-      popupClass="w-[440px] max-w-[92%] gap-4 border-l border-border bg-popover p-5 shadow-lg"
+      // No padding here: the section under the header is usually a Scroll, and a
+      // scroll view must reach the panel's trailing edge for its bar to sit
+      // there. Callers pad their content instead of the scroll view.
+      popupClass="w-[440px] max-w-[92%] gap-0 border-l border-border bg-popover shadow-lg"
     >
-      <View class="flex-row items-start justify-between gap-3">
+      <View class="flex-row items-start justify-between gap-3 px-5 pt-5 pb-4">
         <View class="min-w-0 flex-1 gap-1">
           <Text role="header" class="text-lg font-semibold text-popover-foreground">{props.title}</Text>
           <If when={props.description}>

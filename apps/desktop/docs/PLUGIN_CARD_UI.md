@@ -33,7 +33,7 @@ cursor-byok/apps/desktop/src/features/plugins/      apps/desktop/src/
 ```
 
 行数（含空行，不含测试）：上游页面 328 + 195（scss）+ 574 + 237（scss）= 1334；
-本版 `Plugins.tsx` 807、`pluginManifestView.ts` 399、`ui/Sheet.tsx` 45。少掉的部分主要是运行时安装门禁、
+本版 `Plugins.tsx` 807、`pluginManifestView.ts` 399、`ui/Sheet.tsx` 48。少掉的部分主要是运行时安装门禁、
 OAuth 设备码、批量导入/导出、资源 action 卡，见下方差异表。`ui/Button.tsx` 为挤压额外面加了 `min-w-0 shrink` 与 `truncate`。
 
 ## 卡片结构（一段对应一个 DOM 行）
@@ -68,6 +68,7 @@ OAuth 设备码、批量导入/导出、资源 action 卡，见下方差异表�
 | 8 | 卡片菜单触发器 | `ActionMenu` 自带按钮 | `ui/Menu` + 自定义 trigger View（`accessibilityLabel="更多操作"`） | `ui/Menu` 只接受 `trigger` 节点；trigger 需要和卡片其他按钮同高同圆角 |
 | 9 | 添加账号容器 | `Modal fullHeight`，表单是本地 `useState` | `ui/Dialog`（无 confirm 按钮）+ 宿主生成的 `ViewNode` 表单 | Dialog 本身就管焦点与 Escape；表单走 `pluginManifestView.ts`，与插件自绘 UI 共用渲染器与校验 |
 | 10 | 帐号管理容器 | `Modal fullHeight` 滚动整页 | `ui/Sheet`（右侧 440pt，`side="right"`） | 目录可能很长（几十个模型）；右侧面板保留卡片上下文，且不需要在页面里再叠一层卡 |
+| 10a | 面板内边距 | `.modalBody { padding: 20px }`，滚动条随 body 内缩 | 面板 `p-0`：标题区 `px-5 pt-5 pb-3`，滚动内容 `px-5 pb-5`，滚动视图本身无 padding | 滚动条属于滚动区，必须贴在面板右缘；padding 放在内容上，否则滚动条会被拉到面板中间遮住卡片 |
 | 11 | 资源动作 | `resource.action` 子卡、`ResourceActionModal`、批量导入/导出 | 无；只剩「移除」和「重试读取」 | 同差异 2：能力不在本版范围内 |
 | 12 | 空态 | `.empty` 虚线卡「还没有安装插件」 | Surface「无法加载 Magpie 插件」+ `runtimeError` + 刷新 | 本版只有内置插件，空态实际含义是「内置插件加载失败」，文案按失败写 |
 | 13 | 间距 | 卡片 18px 内边距、12px 卡间距、14px 三段间距 | `p-4`（16）、`gap-3`（12）、`gap-3`（12） | 全部落在 4 的倍数上，和 `SYSTEM_SETTINGS` 的卡片内边距一致；18/14 是本仓库没有的档位 |
@@ -81,6 +82,7 @@ OAuth 设备码、批量导入/导出、资源 action 卡，见下方差异表�
 5. 一次只有一件事在跑：`busy` 同时禁用卡片按钮、菜单项、表单与「刷新目录」；`activeManifestAction` 只决定哪一个按钮显示 loading。
 6. 卡片不显示插件响应体：`runtimeError` / `storageError` / `catalogError` 都是宿主观察到的错误文案。
 7. overlay 计数：`Dialog` / `Sheet` 打开时 `beginHostOverlay()`，关闭后释放，`Escape` 关的是最上层。
+8. `ui/Sheet` 面板本身不留内边距（`p-0`），内边距放在标题与滚动内容上：滚动条必须落在面板右缘，被 `p-5` 挤到面板中间会压住右侧卡片。
 
 ## 验证
 
@@ -91,7 +93,8 @@ nsh test test-fixtures/Visual.test.tsx --target macos
 ```
 
 `Visual.test.tsx` 在明暗两态截图核对：两列 250px 卡片（含 `@author`、状态胶囊、收缩的按钮行）、
-「添加账号」Dialog（标题 + 分组标题 + 字段 + 保存连接 + 关闭）、「账号管理」Sheet（网关计数/重试 + 模型目录计数/刷新）。
+「添加账号」Dialog（标题 + 分组标题 + 字段 + 保存连接 + 关闭）、「账号管理」Sheet 的两态：已配置（网关 + 13 个模型的目录，
+滚动后核对其滚动条贴在面板右缘、不压在卡片上）与存储异常（错误文案 + 重试）。
 `App.test.tsx` 覆盖卡片三态与入口可见性（`插件卡片按状态显示胶囊、计数、作者与入口`）、空态、加载失败重试、
 存储异常、目录刷新进行中、卸载菜单与视图进出。视觉夹具额外放了第二个「已配置」插件，用来核对两列等宽等高与行尾对齐。
 

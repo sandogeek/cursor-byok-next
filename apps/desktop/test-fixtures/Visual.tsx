@@ -35,8 +35,8 @@ const plugins = {
         author: "@leookun",
         icon: "",
         runtimeReady: true,
-        providers: [{ id: "magpie", pluginId: "dev.cursorbyoknext.plugins.magpie", displayName: "Magpie", description: { "en-US": "Live catalog from a Magpie gateway.", "zh-CN": "从 Magpie 网关实时读取目录。" }, providerType: "magpie", catalog: "live", configured: false, models: [] }],
-        resources: [{ resourceType: "gateway", displayName: { "en-US": "Gateways", "zh-CN": "网关" }, add: [], storageError: "无法读取已保存的网关，请检查插件数据文件后重试。", resources: [] }],
+        providers: [{ id: "magpie", pluginId: "dev.cursorbyoknext.plugins.magpie", displayName: "Magpie", description: { "en-US": "Live catalog from a Magpie gateway.", "zh-CN": "从 Magpie 网关实时读取目录。" }, providerType: "magpie", catalog: "live", configured: true, models: Array.from({ length: 13 }, (_, i) => ({ id: `plugin:dev.cursorbyoknext.plugins.magpie/magpie/resource-1/openai/gpt-${i + 5}`, pluginId: "dev.cursorbyoknext.plugins.magpie", pluginName: "Magpie", providerId: "magpie", modelId: `resource-1/openai/gpt-${i + 5}`, displayName: `GPT-${i + 5} Astra · aihub-openai` })) }],
+        resources: [{ resourceType: "gateway", displayName: { "en-US": "Gateways", "zh-CN": "网关" }, add: [], resources: [{ id: "gw-1", displayName: "http://127.0.0.1:3425", description: { "en-US": "Gateway", "zh-CN": "网关" }, message: "可用", status: "ready" }] }],
         actions: [{
           id: "open-overview",
           placement: "action",
@@ -66,6 +66,7 @@ const plugins = {
               { id: "api-key", label: { "en-US": "API key", "zh-CN": "API 密钥" }, fieldType: "secret", required: true, placeholder: "sk-…" },
             ],
           }],
+          storageError: "无法读取已保存的网关，请检查插件数据文件后重试。",
           resources: [],
         }],
       },

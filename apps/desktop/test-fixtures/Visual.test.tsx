@@ -21,6 +21,12 @@ visualTest("明暗主题下均可渲染，弹窗可用 Escape 关闭", async () 
     await app.press("插件配置");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugins.png`);
     await app.press("账号管理 >> nth=0");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-manage.png`);
+    expect(app.texts()).toContain("http://127.0.0.1:3425");
+    await app.scroll("模型目录", -400);
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-manage-scrolled.png`);
+    await app.keyboard.press("Escape");
+    await app.press("账号管理 >> nth=1");
     expect(app.texts()).toContain("无法读取已保存的网关，请检查插件数据文件后重试。");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-storage.png`);
     await app.keyboard.press("Escape");
