@@ -1,5 +1,6 @@
-import { Text, View } from "nsh";
+import { Text, token, View } from "nsh";
 import { Select, type SelectItem } from "nsh/base";
+import { Icon } from "./Icon";
 import { colorMotion } from "./motion";
 import { hostOverlayBindings } from "./overlay";
 
@@ -35,8 +36,8 @@ export function SelectField(props: {
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
           <View class={`min-h-8 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted`}>
-            <Text class="text-sm">{title()}</Text>
-            <Text class="text-xs text-muted-foreground">⌄</Text>
+            <Text class="min-w-0 truncate text-sm">{title()}</Text>
+            <Icon name="chevronDown" size={14} color={token("muted-foreground")} />
           </View>
         }
         popupClass="min-w-40 rounded-(--radius) border border-border bg-popover p-1 shadow-lg"

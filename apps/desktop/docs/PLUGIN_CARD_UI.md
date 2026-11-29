@@ -44,7 +44,7 @@ OAuth 设备码、批量导入/导出、资源 action 卡，见下方差异表�
 │               subtitle (provider 显示名 · 连接)                     │
 │ 0 个账号 · 0 个模型                                      @author     │  中行 justify-between
 │ (runtime 失败时：warning 文案)                                      │
-│ [添加账号][账号管理][插件 action…] ............... [更多 ⌄]          │  底行 items-center gap-2
+│ [添加账号][账号管理][插件 action…] ............... [更多 ⌄]          │  底行 items-center gap-2（⌄ 是 ui/Icon 的 chevronDown）
 └────────────────────────────────────────────────────────────────────┘
 ```
 

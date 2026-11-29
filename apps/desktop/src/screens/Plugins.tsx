@@ -265,7 +265,7 @@ function PluginCard(props: {
               class={`min-h-8 flex-row items-center gap-1 rounded-(--radius) border border-border bg-card px-2.5 ${colorMotion} ${controlMotion} hover:bg-muted active:bg-secondary`}
             >
               <Text class="text-xs text-card-foreground">{t("plugins.action.more")}</Text>
-              <Text class="text-xs text-muted-foreground">⌄</Text>
+              <Icon name="chevronDown" size={14} color={token("muted-foreground")} />
             </View>
           }
         >
