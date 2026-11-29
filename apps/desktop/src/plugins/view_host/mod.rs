@@ -542,7 +542,7 @@ bridge.onHostMessage(async raw => {
     }
 
     #[tokio::test]
-    async fn dispatch_view_event_rejects_stale_unmatched_and_forged_events_and_resync_recovers() {
+    async fn dispatch_view_event_rejects_future_unmatched_and_forged_events_and_resync_recovers() {
         let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
             |_plugin, _method, _params, _cancel| Box::pin(async { Ok(json!({ "ok": true })) }),
         )));
@@ -600,15 +600,17 @@ bridge.onHostMessage(async raw => {
         let _initial =
             poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
 
-        // Stale rev, unknown node, and forged handler id from sibling are all dropped before reaching VM
-        registry.dispatch_view_event(guard.session_id(), 0, "root/btn", "h_go", &json!({}));
+        // Forward rev, unknown node, and a handler forged from a sibling are all dropped before
+        // reaching the VM.
+        registry.dispatch_view_event(guard.session_id(), 2, "root/btn", "h_go", &json!({}));
         registry.dispatch_view_event(guard.session_id(), 1, "root/missing", "h_go", &json!({}));
         registry.dispatch_view_event(guard.session_id(), 1, "root/btn", "h_other", &json!({}));
-        // Valid event arrives first in VM and sets label to "root/btn:h_go"
-        registry.dispatch_view_event(guard.session_id(), 1, "root/btn", "h_go", &json!({}));
+        // A trailing rev is accepted when the handler is still bound: the host may not have
+        // polled the latest patch yet. This event reaches the VM first and sets the label.
+        registry.dispatch_view_event(guard.session_id(), 0, "root/stale", "h_go", &json!({}));
 
         let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
-        assert_eq!(patch["ops"][0]["props"]["label"], "root/btn:h_go");
+        assert_eq!(patch["ops"][0]["props"]["label"], "root/stale:h_go");
 
         // Frontend-initiated resync triggers fresh ui.render
         registry.request_resync(guard.session_id());

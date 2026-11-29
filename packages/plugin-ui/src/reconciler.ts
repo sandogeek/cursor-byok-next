@@ -797,13 +797,42 @@ function findRootContainer(node: ShadowNode | ShadowText): RootContainer | undef
   return undefined;
 }
 
+function findNodeByHandlerId(
+  node: ShadowNode | ShadowText,
+  handlerId: HandlerId,
+): ShadowNode | null {
+  if (node.kind === "text") return null;
+  if (Object.values(node.events).includes(handlerId)) return node;
+  for (const child of node.children) {
+    const found = findNodeByHandlerId(child, handlerId);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/**
+ * Authorizes one `ui.event` frame.
+ *
+ * `rev` is the host's local revision, which can trail the VM's own revision by one or
+ * more patches (the host has not yet polled them). When `rev` matches, the `nodeId`
+ * path must resolve and carry `handlerId`; when it trails, the path may already be
+ * stale, so the event is authorized by the handler binding alone — handler IDs are
+ * unique per tree (`duplicate_handlers`), so the binding identifies exactly one node.
+ */
 function handleUiEvent(container: RootContainer, msg: UiEventMessage): void {
   const state = container.state;
   if (state.kind !== "synced" && state.kind !== "resyncing") return;
-  if (msg.viewId !== container.viewId || msg.rev !== state.rev) return;
-  const target = resolveShadowNode(container.root, msg.nodeId);
-  if (!target || target.kind !== "node") return;
-  if (!Object.values(target.events).includes(msg.handlerId)) return;
+  if (msg.viewId !== container.viewId) return;
+  // The host only ever knows revisions it has already applied; a rev from the future
+  // would claim a tree the host cannot have rendered.
+  if (msg.rev > state.rev) return;
+  if (msg.rev === state.rev) {
+    const target = resolveShadowNode(container.root, msg.nodeId);
+    if (!target || target.kind !== "node") return;
+    if (!Object.values(target.events).includes(msg.handlerId)) return;
+  } else if (findNodeByHandlerId(container.root, msg.handlerId) === null) {
+    return;
+  }
   const handler = container.handlers.get(msg.handlerId);
   if (!handler) return;
 

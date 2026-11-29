@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { Component, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import {
   Badge,
   Button,
@@ -449,15 +449,26 @@ test("handleUiEvent enforces rev, nodeId, and bound handlerId; aborted renders d
   const primaryId = primary.events!.onPress!;
   const otherId = other.events!.onPress!;
 
-  // Stale rev, wrong nodeId, and mismatched handlerId on valid nodeId are all dropped
-  mock.emit({ type: "ui.event", viewId: "main", rev: 0, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
+  // In-sync with a missing path, a handler bound to another node, and a future rev are
+  // all dropped; a trailing rev with an unbound handler is dropped as well.
   mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/missing", handlerId: primaryId, data: {} });
   mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/primary", handlerId: otherId, data: {} });
+  mock.emit({ type: "ui.event", viewId: "main", rev: 99, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
+  mock.emit({ type: "ui.event", viewId: "main", rev: 0, nodeId: "root/box/primary", handlerId: "h_unbound", data: {} });
   assert.deepEqual(calls, []);
 
   // Valid event runs initial closure
   mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
   assert.deepEqual(calls, ["primary:1:c1"]);
+
+  // A host `rev` behind the VM's is authorized by the handler binding alone: the host
+  // has not polled the latest patch yet, so its path may already be stale.
+  mock.emit({ type: "ui.event", viewId: "main", rev: 0, nodeId: "root/box/stale", handlerId: primaryId, data: {} });
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c1"]);
+
+  // Unbound or unknown handler IDs stay dropped even when the path is stale
+  mock.emit({ type: "ui.event", viewId: "main", rev: 0, nodeId: "root/box/primary", handlerId: "h_unknown", data: {} });
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c1"]);
 
   // Prop-free closure change updates handler at commit without emitting a redundant patch
   const sentBeforeClosure = mock.sent.length;
@@ -465,21 +476,21 @@ test("handleUiEvent enforces rev, nodeId, and bound handlerId; aborted renders d
   await flushMicrotasks();
   assert.equal(mock.sent.length, sentBeforeClosure);
   mock.emit({ type: "ui.event", viewId: "main", rev: 1, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
-  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c2"]);
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c1", "primary:1:c2"]);
 
   // Remove event handler cleans up entry so old handlerId no longer fires
   triggerRemoveHandler!();
   await flushMicrotasks();
   const revAfterRemove = mock.sent[mock.sent.length - 1]!.rev;
   mock.emit({ type: "ui.event", viewId: "main", rev: revAfterRemove, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
-  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c2"]);
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c1", "primary:1:c2"]);
 
   // Render-phase abort (ErrorBoundary catches Bomb) does not invoke aborted button handler
   triggerVersion!(2);
   await flushMicrotasks();
   const revAfterError = mock.sent[mock.sent.length - 1]!.rev;
   mock.emit({ type: "ui.event", viewId: "main", rev: revAfterError, nodeId: "root/box/primary", handlerId: primaryId, data: {} });
-  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c2"]);
+  assert.deepEqual(calls, ["primary:1:c1", "primary:1:c1", "primary:1:c2"]);
 
   root.unmount();
   await flushMicrotasks();
@@ -737,10 +748,21 @@ test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush,
     setVal(9);
     await flushSoon();
     assert.equal(coalMock.sent.length, 8); // buffered within 16ms window
-    coalRoot.unmount();
 
+    // A host `rev` that trails the VM is authorized by the handler binding alone
     const box = resyncFrame.tree.children![0] as ViewNode;
     const btn = box.children![1] as ViewNode;
+    coalMock.emit({
+      type: "ui.event",
+      viewId: "main",
+      rev: 10,
+      nodeId: "root/box/before-resync",
+      handlerId: btn.events!.onPress!,
+      data: {},
+    });
+    assert.equal(pressCount, 1);
+
+    coalRoot.unmount();
     coalMock.emit({
       type: "ui.event",
       viewId: "main",
@@ -749,15 +771,105 @@ test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush,
       handlerId: btn.events!.onPress!,
       data: {},
     });
+    assert.equal(pressCount, 1);
     coalMock.emit({ type: "ui.resync", viewId: "main", expectedRev: 20 });
     coalRoot.flush();
     coalRoot.render(<CoalesceView />);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(coalMock.sent.length, 8);
-    assert.equal(pressCount, 0);
+    assert.equal(pressCount, 1);
   } finally {
     __setCoalescingForTest(false);
     dupRoot.unmount();
   }
   assert.equal(earlyCalls, 0);
+});
+
+test("Suspense visibility never leaks a hidden prop into the wire tree or later updates", async () => {
+  __setCoalescingForTest(false);
+  const mock = createMockTransport();
+  const root = createRoot("main", mock.transport);
+  let hostTree: ViewNode | null = null;
+
+  function applyFrames(fromIndex: number): void {
+    for (const msg of mock.sent.slice(fromIndex)) {
+      if (msg.type === "ui.render") {
+        hostTree = structuredClone(msg.tree);
+      } else if (msg.type === "ui.patch") {
+        assert.ok(hostTree);
+        hostTree = applyPatch(hostTree, msg.ops);
+      }
+    }
+  }
+
+  function hasHiddenProp(node: ViewNode | { children?: unknown[] }): boolean {
+    const record = node as { props?: Record<string, unknown>; children?: unknown[] };
+    if (record.props && "hidden" in record.props) return true;
+    return (record.children ?? []).some((child) => typeof child === "object" && child !== null && hasHiddenProp(child as ViewNode));
+  }
+
+  let resolveGate: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    resolveGate = r;
+  });
+  let resolved = false;
+
+  function Slow() {
+    if (!resolved) throw gate.then(() => { resolved = true; });
+    return <Button key="inner" label="ready" onPress={() => {}} />;
+  }
+
+  function SuspenseView() {
+    const [show, setShow] = useState(false);
+    return (
+      <Stack key="box">
+        <Button key="trigger" label="show" onPress={() => setShow(true)} />
+        <Suspense fallback={<Text key="fb">loading</Text>}>{show ? <Slow /> : null}</Suspense>
+      </Stack>
+    );
+  }
+
+  root.render(<SuspenseView />);
+  await flushMicrotasks();
+  applyFrames(0);
+  assert.ok(hostTree);
+
+  let sentCursor = mock.sent.length;
+  mock.emit({
+    type: "ui.event",
+    viewId: "main",
+    rev: mock.sent[mock.sent.length - 1]!.rev,
+    nodeId: "root/box/trigger",
+    handlerId: ((hostTree as ViewNode).children![0] as ViewNode).children![0]!.events!.onPress!,
+    data: {},
+  });
+  await flushMicrotasks();
+  applyFrames(sentCursor);
+  assert.equal(hasHiddenProp(hostTree!), false, "suspended fallback must not carry hidden");
+
+  resolveGate();
+  await flushMicrotasks();
+  await flushMicrotasks();
+  sentCursor = mock.sent.length;
+  await flushMicrotasks();
+  applyFrames(sentCursor);
+  assert.ok(hostTree);
+  assert.equal(hasHiddenProp(hostTree!), false, "resolved content must not carry hidden");
+
+  for (const msg of mock.sent) {
+    if (msg.type === "ui.render") {
+      assert.equal(hasHiddenProp(msg.tree), false, "ui.render must not serialize hidden");
+    } else if (msg.type === "ui.patch") {
+      for (const op of msg.ops) {
+        assert.equal(
+          op.op === "update" && op.props !== undefined && "hidden" in op.props,
+          false,
+          "ui.patch must not send hidden",
+        );
+      }
+    }
+  }
+
+  root.unmount();
+  await flushMicrotasks();
 });

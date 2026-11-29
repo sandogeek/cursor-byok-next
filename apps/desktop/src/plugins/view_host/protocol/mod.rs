@@ -65,16 +65,28 @@ impl ValidatedViewState {
         self.tree.as_ref().map(ShadowTree::to_json_value)
     }
 
-    /// Accepts an event only when `rev` is current, the node exists, and that node has
-    /// `handler_id` bound to one of its event slots. `handler_id` is the opaque token the
-    /// SDK put in `events`, never the host event name (`onPress` etc.).
+    /// Accepts an event when `handler_id` is bound to a live node in the current tree and
+    /// `rev` is not from the future.
+    ///
+    /// `rev` is the host's local revision; it trails [`Self::rev`] while a patch is still
+    /// in flight to the frontend, and then `node_id` may already point at a different node
+    /// (index paths shift, nodes move). In that case the event is authorized by the
+    /// handler binding alone: handler IDs are unique per tree (`duplicate_handlers`), so a
+    /// bound handler identifies exactly one node. When `rev` matches, the path must also
+    /// resolve and carry that handler.
+    ///
+    /// `handler_id` is the opaque token the SDK put in `events`, never the host event name
+    /// (`onPress` etc.).
     pub(crate) fn validate_event(&self, rev: u64, node_id: &str, handler_id: &str) -> bool {
-        if rev != self.rev || handler_id.is_empty() {
+        if rev > self.rev || handler_id.is_empty() {
             return false;
         }
         let Some(tree) = self.tree.as_ref() else {
             return false;
         };
+        if rev < self.rev {
+            return tree.handler_counts.contains_key(handler_id);
+        }
         let Ok((id, _)) = tree.resolve_node(node_id) else {
             return false;
         };

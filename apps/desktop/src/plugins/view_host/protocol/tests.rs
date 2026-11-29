@@ -394,7 +394,11 @@ fn event_validation_requires_matching_rev_node_and_bound_handler_and_bounds_fron
 
     assert!(state.validate_event(1, "root/a%2Fb", "h_1"));
     assert!(state.validate_event(1, "root/%30", "h_2"));
-    assert!(!state.validate_event(0, "root/a%2Fb", "h_1"));
+    // A host rev that trails the VM is authorized by the handler binding alone.
+    assert!(state.validate_event(0, "root/a%2Fb", "h_1"));
+    assert!(!state.validate_event(0, "root/a%2Fb", "h_missing"));
+    // A rev from the future is refused: the host cannot know a not-yet-sent tree.
+    assert!(!state.validate_event(2, "root/a%2Fb", "h_1"));
     assert!(!state.validate_event(1, "root/missing", "h_1"));
     assert!(!state.validate_event(1, "root/a%2Fb", "h_2"));
     assert!(!state.validate_event(1, "root/0", "h_2"));
@@ -431,6 +435,11 @@ fn event_validation_requires_matching_rev_node_and_bound_handler_and_bounds_fron
         FrameOutcome::Forward(_)
     ));
     assert!(!state.validate_event(2, "root/%30", "h_2"));
+    // In sync, a path that no longer resolves stays rejected even when the handler lives elsewhere.
+    assert!(!state.validate_event(2, "root/%30", "h_1"));
+    // Trailing rev with a still-bound handler is accepted.
+    assert!(state.validate_event(1, "root/%30", "h_1"));
+    assert!(!state.validate_event(1, "root/%30", "h_2"));
     assert!(matches!(
         state.request_frontend_resync(),
         FrameOutcome::Resync {

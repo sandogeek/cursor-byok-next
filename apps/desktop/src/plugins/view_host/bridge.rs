@@ -349,7 +349,8 @@ impl PluginViewRegistry {
             return;
         }
         // `handlerId` is the SDK token from `events`, not the host event name; the SDK
-        // rejects a value that is not bound on `nodeId`.
+        // rejects a value that is not bound in its current tree (a host `rev` that still
+        // trails the VM's revision is accepted, the binding alone authorizes the event).
         let frame = json!({
             "type": "ui.event",
             "viewId": active.view_id,
