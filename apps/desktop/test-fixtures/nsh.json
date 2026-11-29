@@ -43,7 +43,10 @@
         "success": "#15803d",
         "warning": "#b45309",
         "scrim": "#18181b66",
-        "code": "#eaeaee"
+        "code": "#eaeaee",
+        "switch-track": "#c8c8cf",
+        "switch-track-hover": "#b6b6bf",
+        "switch-thumb": "#ffffff"
       },
       "dark": {
         "background": "#1e1e22",
@@ -74,7 +77,10 @@
         "success": "#4ade80",
         "warning": "#fbbf24",
         "scrim": "#00000080",
-        "code": "#1d1d21"
+        "code": "#1d1d21",
+        "switch-track": "#8a8a94",
+        "switch-track-hover": "#9b9ba5",
+        "switch-thumb": "#ffffff"
       }
     }
   },
