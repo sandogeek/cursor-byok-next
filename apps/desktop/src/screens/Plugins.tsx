@@ -1,5 +1,6 @@
-import { createMotion, resource, Scroll, signal, Text, View } from "nsh";
+import { createMotion, Image, resource, Scroll, signal, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
+import { MenuSeparator } from "nsh/base";
 import type {
   LocalizedText,
   PluginActionDecl,
@@ -12,12 +13,14 @@ import type {
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
+import { Icon } from "../ui/Icon";
 import { Menu, MenuItem } from "../ui/Menu";
+import { Sheet } from "../ui/Sheet";
 import type { JsonValue } from "../ui/pluginViewProtocol";
 import { PluginViewTree } from "../ui/PluginViewTree";
 import { Switch } from "../ui/Switch";
 import { localized } from "../ui/localized";
-import { colorMotion, motion } from "../ui/motion";
+import { colorMotion, controlMotion, motion } from "../ui/motion";
 import { StatusBadge, Surface } from "../ui/Surface";
 import {
   buildManifestCatalogTree,
@@ -82,8 +85,8 @@ function mapCommandError(message: string): string {
   return t("plugins.command.error.failed");
 }
 
-function NoticeBanner(props: { notice?: NoticeState }) {
-  const tone = () => props.notice?.level;
+function NoticeBanner(props: { notice: NoticeState }) {
+  const tone = () => props.notice.level;
   const textClass = () =>
     tone() === "success"
       ? "text-success"
@@ -97,10 +100,32 @@ function NoticeBanner(props: { notice?: NoticeState }) {
         ? "border-warning/30 bg-warning/10"
         : "border-border bg-muted";
   return (
-    <If when={props.notice}>
-      <View class={`rounded-(--radius) border px-3 py-2 ${boxClass()}`}>
-        <Text role={tone() === "error" || tone() === "warning" ? "alert" : undefined} class={`text-sm ${textClass()}`}>{props.notice ? localized(props.notice.message) : ""}</Text>
-      </View>
+    <View class={`rounded-(--radius) border px-3 py-2 ${boxClass()}`}>
+      <Text role={tone() === "error" || tone() === "warning" ? "alert" : undefined} class={`text-sm ${textClass()}`}>
+        {localized(props.notice.message)}
+      </Text>
+    </View>
+  );
+}
+
+function PluginIcon(props: { plugin: () => PluginInfo }) {
+  return (
+    <If
+      when={Boolean(props.plugin().icon)}
+      else={
+        <View class="size-[42px] shrink-0 items-center justify-center rounded-(--radius-lg) border border-border bg-muted">
+          <Icon name="plugin" size={20} color={token("muted-foreground")} />
+        </View>
+      }
+    >
+      <Image
+        src={props.plugin().icon}
+        fadeDuration={0}
+        accessibilityElementsHidden
+        importantForAccessibility="no"
+        class="shrink-0 rounded-(--radius-lg)"
+        style={{ width: 42, height: 42, objectFit: "contain" }}
+      />
     </If>
   );
 }
@@ -109,26 +134,39 @@ function PluginCard(props: {
   plugin: () => PluginInfo;
   catalog: PluginCatalog;
   busy: () => boolean;
-  notice: () => NoticeState | undefined;
   formValues: () => Record<string, string>;
-  onFormChange: (fieldId: string, value: string) => void;
-  onNotice: (notice: NoticeState) => void;
+  onOpenAdd: () => void;
+  onOpenManage: () => void;
   onSnapshot: (snapshot: PluginSnapshot) => void;
-  onBusy: (busy: boolean) => void;
+  onNotice: (notice: NoticeState) => void;
   onError: (message: string) => void;
   onOpenView: (viewId: string, title: string) => void;
   onUninstall: () => void;
-  onRemoveResource: (resourceType: string, resourceId: string) => void;
+  onUpdate: () => void;
 }) {
   const plugin = props.plugin;
   const running = signal<string | null>(null);
-  const activeManifestAction = signal<string | null>(null);
   const providers = () => plugin().providers ?? [];
   const resources = () => plugin().resources ?? [];
   const configured = () => providers().some((item) => item.configured);
   const storageError = () => resources().find((item) => item.storageError)?.storageError;
-  const cardButtons = () => (plugin().actions ?? []).filter((action) => action.placement === "action" && action.visible);
-  const cardMenuItems = () => (plugin().actions ?? []).filter((action) => action.placement === "menu");
+  const accountCount = () => resources().reduce((total, item) => total + item.resources.length, 0);
+  const modelCount = () => providers().reduce((total, item) => total + item.models.length, 0);
+  const addable = () => resources().some((item) => item.add.length > 0);
+  const subtitle = () =>
+    providers().map((item) => localized(item.displayName)).filter(Boolean).join(" · ") || plugin().id;
+  const statusLabel = () =>
+    storageError() || !plugin().runtimeReady
+      ? t("plugins.status.degraded")
+      : configured()
+        ? t("plugins.status.configured")
+        : t("plugins.status.unconfigured");
+  const statusTone = () =>
+    storageError() || !plugin().runtimeReady ? "warning" : configured() ? "success" : "neutral";
+  const cardButtons = () =>
+    (plugin().actions ?? []).filter((action) => action.placement === "action" && action.visible);
+  const cardMenuItems = () =>
+    (plugin().actions ?? []).filter((action) => action.placement === "menu" && action.visible);
 
   const runAction = async (action: PluginActionDecl) => {
     if (action.targetType === "view") {
@@ -160,161 +198,53 @@ function PluginCard(props: {
     }
   };
 
-  const submitResource = (
-    resourceType: string,
-    methodId: string,
-    fields: Array<{ id: string; required: boolean; label: LocalizedText }>,
-  ) => {
-    if (props.busy()) return;
-    const values = fields.map((field) => ({
-      id: field.id,
-      value: (props.formValues()[formFieldStorageKey(plugin().id, resourceType, field.id)] ?? "").trim(),
-    }));
-    const missing = fields.find(
-      (field) => field.required && !values.find((value) => value.id === field.id)?.value,
-    );
-    if (missing) {
-      props.onError(t("plugins.form.required", { field: localized(missing.label) }));
-      return;
-    }
-    activeManifestAction.set(`submit:${resourceType}:${methodId}`);
-    props.onBusy(true);
-    props.onError("");
-    void (async () => {
-      try {
-        await props.catalog.submitForm(plugin().id, resourceType, methodId, values);
-        props.onSnapshot(await props.catalog.snapshot());
-      } catch (cause) {
-        props.onError(errorText(cause));
-      } finally {
-        activeManifestAction.set(null);
-        props.onBusy(false);
-      }
-    })();
-  };
-
-  const handleManifestEvent = (
-    _nodeId: string,
-    handlerId: string,
-    data?: Record<string, JsonValue>,
-  ) => {
-    // Manifest handlers are action tokens produced by `pluginManifestView.ts`, not
-    // SDK handler IDs from the plugin VM.
-    const parsed = parseManifestEvent(handlerId, data);
-    if (!parsed) return;
-    switch (parsed.kind) {
-      case "change":
-        props.onFormChange(parsed.fieldKey, parsed.value);
-        break;
-      case "submit": {
-        const resourceDef = resources().find((item) => item.resourceType === parsed.resourceType);
-        const methodDef = resourceDef?.add.find((item) => item.id === parsed.methodId);
-        if (methodDef) submitResource(parsed.resourceType, parsed.methodId, methodDef.fields);
-        break;
-      }
-      case "refresh":
-        if (props.busy()) return;
-        activeManifestAction.set(`refresh:${parsed.providerId}`);
-        props.onBusy(true);
-        props.onError("");
-        void (async () => {
-          try {
-            props.onSnapshot(await props.catalog.refreshCatalog(plugin().id, parsed.providerId));
-          } catch (cause) {
-            props.onError(errorText(cause));
-          } finally {
-            activeManifestAction.set(null);
-            props.onBusy(false);
-          }
-        })();
-        break;
-      case "remove":
-        if (props.busy()) return;
-        props.onRemoveResource(parsed.resourceType, parsed.resourceId);
-        break;
-      case "retry":
-        if (props.busy()) return;
-        activeManifestAction.set("retry");
-        props.onBusy(true);
-        props.onError("");
-        void (async () => {
-          try {
-            props.onSnapshot(await props.catalog.snapshot());
-          } catch (cause) {
-            props.onError(errorText(cause));
-          } finally {
-            activeManifestAction.set(null);
-            props.onBusy(false);
-          }
-        })();
-        break;
-    }
-  };
-
   return (
-    <View class="gap-4">
-      <Surface class="gap-3 p-4">
-        <View class="flex-row items-center justify-between gap-3">
-          <View class="gap-1">
-            <View class="flex-row items-center gap-2">
-              <Text role="header" class="text-base font-semibold text-foreground">{plugin().name}</Text>
-              <Text class="text-xs text-muted-foreground">{plugin().version}</Text>
-            </View>
-            <If when={plugin().author}>
-              <Text class="text-xs text-muted-foreground">{plugin().author}</Text>
-            </If>
-            <If when={localized(providers()[0]?.description)}>
-              <Text class="text-sm text-muted-foreground">{localized(providers()[0]?.description)}</Text>
-            </If>
-          </View>
-          <View class="flex-row items-center gap-2">
-            <If when={plugin().unverified || plugin().origin === "user_installed"}>
-              <StatusBadge label={t("plugins.status.unverified")} tone="warning" />
-            </If>
-            <StatusBadge
-              label={storageError() ? t("plugins.status.degraded") : configured() ? t("plugins.status.configured") : t("plugins.status.unconfigured")}
-              tone={!storageError() && configured() ? "success" : plugin().runtimeReady ? "neutral" : "warning"}
-            />
-            <If when={props.catalog.uninstallPlugin}>
-              <Button label={t("plugins.uninstall.button")} size="sm" disabled={props.busy()} onPress={props.onUninstall} />
-            </If>
-          </View>
+      <View class="min-h-[150px] w-full min-w-0 justify-between gap-3 rounded-(--radius-lg) border border-border bg-card p-4">
+      <View class="w-full flex-row items-center gap-3">
+        <PluginIcon plugin={plugin} />
+        <View class="min-w-0 flex-1 flex-col gap-0.5">
+          <Text role="header" class="truncate text-sm font-semibold text-card-foreground">
+            {plugin().name}
+          </Text>
+          <Text class="truncate text-xs text-muted-foreground">
+            {subtitle()}
+          </Text>
         </View>
-        <If when={plugin().bundledUpdateVersion && props.catalog.updateBundledPlugin}>
-          <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border px-3 py-2">
-            <Text class="text-xs text-muted-foreground">
-              {t("plugins.update.available", { version: plugin().bundledUpdateVersion ?? "" })}
-            </Text>
+        <View class="shrink-0 flex-row items-center gap-1.5">
+          <If when={plugin().unverified || plugin().origin === "user_installed"}>
+            <StatusBadge label={t("plugins.status.unverified")} tone="warning" />
+          </If>
+          <StatusBadge label={statusLabel()} tone={statusTone()} />
+        </View>
+      </View>
+
+      <View class="w-full flex-row items-center justify-between gap-2">
+        <Text class="truncate text-xs text-muted-foreground">
+          {t("plugins.card.meta", { accounts: accountCount(), models: modelCount() })}
+        </Text>
+        <If when={plugin().author}>
+          <Text class="shrink-0 truncate text-xs text-muted-foreground">{plugin().author}</Text>
+        </If>
+      </View>
+
+      <If when={!plugin().runtimeReady && plugin().runtimeError}>
+        <Text role="alert" class="text-xs text-warning">{plugin().runtimeError}</Text>
+      </If>
+
+      <View class="w-full flex-row items-center gap-2">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <If when={addable()}>
             <Button
-              label={t("plugins.action.updateBundled")}
+              label={t("plugins.card.addAccount")}
+              variant="primary"
               size="sm"
-              loading={props.busy()}
-              disabled={props.busy()}
-              onPress={() => {
-                if (!props.catalog.updateBundledPlugin) return;
-                props.onBusy(true);
-                void (async () => {
-                  try {
-                    props.onSnapshot(await props.catalog.updateBundledPlugin!(plugin().id));
-                  } catch (cause) {
-                    props.onError(errorText(cause));
-                  } finally {
-                    props.onBusy(false);
-                  }
-                })();
-              }}
+              disabled={props.busy() || !plugin().runtimeReady}
+              onPress={props.onOpenAdd}
             />
-          </View>
-        </If>
-        <If when={!plugin().runtimeReady && plugin().runtimeError}>
-          <Text role="alert" class="text-sm text-warning">{plugin().runtimeError}</Text>
-        </If>
-        <PluginViewTree
-          tree={() => buildManifestFormTree(plugin(), props.formValues(), props.busy(), activeManifestAction())}
-          loadingTimeoutMs={null}
-          onEvent={handleManifestEvent}
-        />
-        <View class="flex-row flex-wrap items-center gap-2">
+          </If>
+          <If when={configured() || accountCount() > 0 || Boolean(storageError())}>
+            <Button label={t("plugins.card.manageAccounts")} size="sm" disabled={props.busy()} onPress={props.onOpenManage} />
+          </If>
           <Each of={cardButtons()} key={(action) => action.id}>
             {(action) => (
               <Button
@@ -326,44 +256,49 @@ function PluginCard(props: {
               />
             )}
           </Each>
-          <If when={cardMenuItems().length > 0}>
-            <Menu
-              offset={4}
-              trigger={
-                <View
-                  accessibilityLabel={t("plugins.action.more")}
-                  class={`min-h-8 items-center justify-center rounded-(--radius) border border-border bg-secondary px-2.5 ${colorMotion} hover:bg-muted active:bg-muted`}
-                >
-                  <Text class="text-sm text-secondary-foreground">{t("plugins.action.more")}</Text>
-                </View>
-              }
-            >
-              <Each of={cardMenuItems()} key={(item) => item.id}>
-                {(item) => (
-                  <MenuItem
-                    disabled={props.busy() || running() !== null || !item().enabled}
-                    onSelect={() => { void runAction(item()); }}
-                  >
-                    <Text class="text-sm text-popover-foreground">{localized(item().displayName)}</Text>
-                  </MenuItem>
-                )}
-              </Each>
-            </Menu>
-          </If>
         </View>
-        <NoticeBanner notice={props.notice()} />
-        <Each of={providers().filter((item) => item.catalogError)} key={(item) => item.id}>
-          {(provider) => (
-            <Text role="alert" class="text-sm text-warning">{provider().catalogError}</Text>
-          )}
-        </Each>
-      </Surface>
-
-      <PluginViewTree
-        tree={() => buildManifestCatalogTree(plugin(), props.busy(), activeManifestAction())}
-        loadingTimeoutMs={null}
-        onEvent={handleManifestEvent}
-      />
+        <Menu
+          offset={4}
+          trigger={
+            <View
+              accessibilityLabel={t("plugins.action.more")}
+              class={`min-h-8 flex-row items-center gap-1 rounded-(--radius) border border-border bg-card px-2.5 ${colorMotion} ${controlMotion} hover:bg-muted active:bg-secondary`}
+            >
+              <Text class="text-xs text-card-foreground">{t("plugins.action.more")}</Text>
+              <Text class="text-xs text-muted-foreground">⌄</Text>
+            </View>
+          }
+        >
+          <Each of={cardMenuItems()} key={(item) => item.id}>
+            {(item) => (
+              <MenuItem
+                disabled={props.busy() || running() !== null || !item().enabled}
+                onSelect={() => { void runAction(item()); }}
+              >
+                <Text class="text-sm text-popover-foreground">{localized(item().displayName)}</Text>
+              </MenuItem>
+            )}
+          </Each>
+          <If when={cardMenuItems().length > 0}>
+            <MenuSeparator class="my-1 h-px bg-border" />
+          </If>
+          <If when={plugin().bundledUpdateVersion && props.catalog.updateBundledPlugin}>
+            <MenuItem disabled={props.busy()} onSelect={props.onUpdate}>
+              <Text class="text-sm text-popover-foreground">
+                {t("plugins.action.updateBundled")} · v{plugin().bundledUpdateVersion ?? ""}
+              </Text>
+            </MenuItem>
+          </If>
+          <If when={props.catalog.uninstallPlugin}>
+            <MenuItem disabled={props.busy()} onSelect={props.onUninstall}>
+              <Text class="text-sm text-destructive">{t("plugins.uninstall.button")}</Text>
+            </MenuItem>
+          </If>
+          <View class="px-3 py-1.5">
+            <Text class="text-xs text-muted-foreground">v{plugin().version}</Text>
+          </View>
+        </Menu>
+      </View>
     </View>
   );
 }
@@ -373,6 +308,9 @@ export function Plugins(props: { catalog: PluginCatalog }) {
   const busy = signal(false);
   const error = signal("");
   const formValues = signal<Record<string, string>>({});
+  const addTarget = signal<string | null>(null);
+  const manageTarget = signal<string | null>(null);
+  const activeManifestAction = signal<string | null>(null);
   const removing = signal<{ pluginId: string; resourceType: string; resourceId: string } | null>(null);
   const archivePath = signal("");
   const pendingInstall = signal<{
@@ -390,9 +328,11 @@ export function Plugins(props: { catalog: PluginCatalog }) {
   });
   const current = () => state() ?? emptySnapshot;
   const hasPlugins = () => current().plugins.length > 0;
+  const pluginById = (pluginId: string | null) =>
+    pluginId === null ? undefined : current().plugins.find((item) => item.id === pluginId);
 
-  const setNotice = (pluginId: string, notice: NoticeState) => {
-    notices.update((prev) => ({ ...prev, [pluginId]: notice }));
+  const setNotice = (pluginId: string, message: LocalizedText, level: string) => {
+    notices.update((prev) => ({ ...prev, [pluginId]: { level, message } }));
   };
 
   const perform = async (operation: () => Promise<PluginSnapshot>) => {
@@ -406,6 +346,102 @@ export function Plugins(props: { catalog: PluginCatalog }) {
       state.refetch();
     } finally {
       busy.set(false);
+    }
+  };
+
+  const submitResource = (
+    plugin: PluginInfo,
+    resourceType: string,
+    methodId: string,
+    fields: Array<{ id: string; required: boolean; label: LocalizedText }>,
+  ) => {
+    if (busy()) return;
+    const values = fields.map((field) => ({
+      id: field.id,
+      value: (formValues()[formFieldStorageKey(plugin.id, resourceType, field.id)] ?? "").trim(),
+    }));
+    const missing = fields.find(
+      (field) => field.required && !values.find((value) => value.id === field.id)?.value,
+    );
+    if (missing) {
+      error.set(t("plugins.form.required", { field: localized(missing.label) }));
+      return;
+    }
+    const token = `submit:${resourceType}:${methodId}`;
+    activeManifestAction.set(token);
+    busy.set(true);
+    error.set("");
+    void (async () => {
+      try {
+        await props.catalog.submitForm(plugin.id, resourceType, methodId, values);
+        state.mutate(await props.catalog.snapshot());
+        addTarget.set(null);
+      } catch (cause) {
+        error.set(errorText(cause));
+      } finally {
+        activeManifestAction.set(null);
+        busy.set(false);
+      }
+    })();
+  };
+
+  const handleManifestEvent = (
+    pluginId: string,
+    _nodeId: string,
+    handlerId: string,
+    data?: Record<string, JsonValue>,
+  ) => {
+    // Manifest handlers are action tokens produced by `pluginManifestView.ts`, not
+    // SDK handler IDs from the plugin VM.
+    const parsed = parseManifestEvent(handlerId, data);
+    const plugin = pluginById(pluginId);
+    if (!parsed || !plugin) return;
+    switch (parsed.kind) {
+      case "change":
+        formValues.update((currentValues) => ({ ...currentValues, [parsed.fieldKey]: parsed.value }));
+        break;
+      case "submit": {
+        const resourceDef = (plugin.resources ?? []).find((item) => item.resourceType === parsed.resourceType);
+        const methodDef = resourceDef?.add.find((item) => item.id === parsed.methodId);
+        if (methodDef) submitResource(plugin, parsed.resourceType, parsed.methodId, methodDef.fields);
+        break;
+      }
+      case "refresh":
+        if (busy()) return;
+        activeManifestAction.set(`refresh:${parsed.providerId}`);
+        busy.set(true);
+        error.set("");
+        void (async () => {
+          try {
+            state.mutate(await props.catalog.refreshCatalog(plugin.id, parsed.providerId));
+          } catch (cause) {
+            error.set(errorText(cause));
+          } finally {
+            activeManifestAction.set(null);
+            busy.set(false);
+          }
+        })();
+        break;
+      case "remove":
+        if (busy()) return;
+        removing.set({ pluginId: plugin.id, resourceType: parsed.resourceType, resourceId: parsed.resourceId });
+        break;
+      case "retry":
+        if (busy()) return;
+        activeManifestAction.set("retry");
+        busy.set(true);
+        error.set("");
+        void (async () => {
+          try {
+            state.mutate(await props.catalog.snapshot());
+          } catch (cause) {
+            error.set(errorText(cause));
+          } finally {
+            activeManifestAction.set(null);
+            busy.set(false);
+          }
+        })();
+        break;
     }
   };
 
@@ -451,6 +487,9 @@ export function Plugins(props: { catalog: PluginCatalog }) {
         }
       : undefined;
 
+  const addPlugin = () => pluginById(addTarget());
+  const managePlugin = () => pluginById(manageTarget());
+
   return (
     <View class="min-h-0 flex-1 gap-4">
       <If when={activeView()}>
@@ -463,81 +502,144 @@ export function Plugins(props: { catalog: PluginCatalog }) {
         />
       </If>
       <If when={!activeView()}>
-      <View class="min-h-0 flex-1 gap-4">
-      <If when={state.error()}>
-        <Surface class="gap-2 p-4">
-          <Text role="header" class="text-base font-semibold text-foreground">{t("plugins.error.status")}</Text>
-          <Text class="text-sm text-muted-foreground">{errorText(state.error())}</Text>
-          <Button label={t("common.retry")} variant="primary" loading={state.loading()} onPress={() => state.refetch()} />
-        </Surface>
-      </If>
-      <If when={state.loading() && !hasPlugins()}>
-        <Surface class="items-center gap-2 p-8">
-          <Text role="header" class="text-base font-semibold text-foreground">{t("plugins.loading")}</Text>
-        </Surface>
-      </If>
-      <If when={!state.loading() && !state.error() && !hasPlugins()}>
-        <Surface class="items-center gap-2 p-8">
-          <Text role="header" class="text-base font-semibold text-foreground">{t("plugins.runtime.failed")}</Text>
-          <Text class="max-w-md text-center text-sm text-muted-foreground">{current().runtimeError ?? t("plugins.runtime.retry")}</Text>
-          <Button label={t("plugins.runtime.refresh")} loading={state.loading()} disabled={busy()} onPress={() => state.refetch()} />
-        </Surface>
-      </If>
-      <If when={!state.error() && hasPlugins()}>
-        <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-4">
-          <View class="gap-4" style={reveal.style}>
-          <Each of={current().plugins} key={(plugin) => plugin.id}>
-            {(plugin) => (
-              <PluginCard
-                plugin={plugin}
-                catalog={props.catalog}
-                busy={busy}
-                notice={() => notices()[plugin().id]}
-                formValues={formValues}
-                onFormChange={(fieldId, value) => formValues.update((currentValues) => ({ ...currentValues, [fieldId]: value }))}
-                onNotice={(notice) => setNotice(plugin().id, notice)}
-                onSnapshot={(snapshot) => state.mutate(snapshot)}
-                onBusy={(value) => busy.set(value)}
-                onError={(message) => error.set(message)}
-                onOpenView={(viewId, title) => activeView.set({ pluginId: plugin().id, viewId, title })}
-                onUninstall={() => {
-                  removeDataOnUninstall.set(false);
-                  uninstalling.set(plugin());
-                }}
-                onRemoveResource={(resourceType, resourceId) => removing.set({ pluginId: plugin().id, resourceType, resourceId })}
-              />
+      <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-4">
+        <View class="gap-4" style={reveal.style}>
+        <If when={state.error()}>
+          <Surface class="gap-2 p-4">
+            <Text role="header" class="text-base font-semibold text-foreground">{t("plugins.error.status")}</Text>
+            <Text class="text-sm text-muted-foreground">{errorText(state.error())}</Text>
+            <Button label={t("common.retry")} variant="primary" loading={state.loading()} onPress={() => state.refetch()} />
+          </Surface>
+        </If>
+        <If when={state.loading() && !hasPlugins()}>
+          <Surface class="items-center gap-2 p-8">
+            <Text role="header" class="text-base font-semibold text-foreground">{t("plugins.loading")}</Text>
+          </Surface>
+        </If>
+        <If when={!state.loading() && !state.error() && !hasPlugins()}>
+          <Surface class="items-center gap-2 p-8">
+            <Text role="header" class="text-base font-semibold text-foreground">{t("plugins.runtime.failed")}</Text>
+            <Text class="max-w-md text-center text-sm text-muted-foreground">{current().runtimeError ?? t("plugins.runtime.retry")}</Text>
+            <Button label={t("plugins.runtime.refresh")} loading={state.loading()} disabled={busy()} onPress={() => state.refetch()} />
+          </Surface>
+        </If>
+        <If when={!state.error() && hasPlugins()}>
+          <View class="w-full gap-3" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))" }}>
+            <Each of={current().plugins} key={(plugin) => plugin.id}>
+              {(plugin) => (
+                <PluginCard
+                  plugin={plugin}
+                  catalog={props.catalog}
+                  busy={busy}
+                  formValues={formValues}
+                  onOpenAdd={() => {
+                    error.set("");
+                    addTarget.set(plugin().id);
+                  }}
+                  onOpenManage={() => {
+                    error.set("");
+                    manageTarget.set(plugin().id);
+                  }}
+                  onSnapshot={(snapshot) => state.mutate(snapshot)}
+                  onNotice={(notice) => setNotice(plugin().id, notice.message, notice.level)}
+                  onError={(message) => error.set(message)}
+                  onOpenView={(viewId, title) => activeView.set({ pluginId: plugin().id, viewId, title })}
+                  onUninstall={() => {
+                    removeDataOnUninstall.set(false);
+                    uninstalling.set(plugin());
+                  }}
+                  onUpdate={() => {
+                    if (!props.catalog.updateBundledPlugin) return;
+                    void perform(() => props.catalog.updateBundledPlugin!(plugin().id));
+                  }}
+                />
+              )}
+            </Each>
+          </View>
+          <Each of={Object.keys(notices())} key={(pluginId) => pluginId}>
+            {(pluginId) => (
+              <If when={notices()[pluginId()]}>
+                <NoticeBanner notice={notices()[pluginId()]} />
+              </If>
             )}
           </Each>
+        </If>
+        <If when={error()}>
+          <Text role="alert" class="text-sm text-warning">{error()}</Text>
+        </If>
+        <If when={props.catalog.previewPackage && props.catalog.installPackage}>
+          <Surface class="gap-3 p-4">
+            <Text role="header" class="text-sm font-semibold text-foreground">{t("plugins.install.title")}</Text>
+            <View class="flex-row items-end gap-2">
+              <View class="min-w-0 flex-1">
+                <Field
+                  label={t("plugins.install.title")}
+                  testID="plugins-install-path"
+                  value={archivePath()}
+                  placeholder={t("plugins.install.placeholder")}
+                  onChange={(value) => archivePath.set(value)}
+                />
+              </View>
+              <Button
+                label={t("plugins.install.button")}
+                loading={busy()}
+                disabled={busy() || !archivePath().trim()}
+                onPress={() => { void previewLocalPackage(); }}
+              />
+            </View>
+          </Surface>
+        </If>
+        </View>
+      </Scroll>
+      </If>
+
+      <Dialog
+        open={addPlugin() !== undefined}
+        title={t("plugins.card.addTitle", { name: addPlugin()?.name ?? "" })}
+        cancelLabel={t("common.close")}
+        onCancel={() => addTarget.set(null)}
+      >
+        <Scroll style={{ maxHeight: 420 }} contentClass="gap-3 pb-1">
+          <If when={addPlugin()}>
+            <PluginViewTree
+              tree={() => {
+                const plugin = addPlugin();
+                return plugin ? buildManifestFormTree(plugin, formValues(), busy(), activeManifestAction()) : null;
+              }}
+              loadingTimeoutMs={null}
+              onEvent={(nodeId, handlerId, data) =>
+                handleManifestEvent(addPlugin()?.id ?? "", nodeId, handlerId, data)}
+            />
+          </If>
           <If when={error()}>
             <Text role="alert" class="text-sm text-warning">{error()}</Text>
           </If>
-          <If when={props.catalog.previewPackage && props.catalog.installPackage}>
-            <Surface class="gap-3 p-4">
-              <Text role="header" class="text-sm font-semibold text-foreground">{t("plugins.install.title")}</Text>
-              <View class="flex-row items-end gap-2">
-                <View class="min-w-0 flex-1">
-                  <Field
-                    label={t("plugins.install.title")}
-                    testID="plugins-install-path"
-                    value={archivePath()}
-                    placeholder={t("plugins.install.placeholder")}
-                    onChange={(value) => archivePath.set(value)}
-                  />
-                </View>
-                <Button
-                  label={t("plugins.install.button")}
-                  loading={busy()}
-                  disabled={busy() || !archivePath().trim()}
-                  onPress={() => { void previewLocalPackage(); }}
-                />
-              </View>
-            </Surface>
-          </If>
-          </View>
         </Scroll>
-      </If>
-      </View>
-      </If>
+      </Dialog>
+
+      <Sheet
+        open={managePlugin() !== undefined}
+        title={managePlugin() ? t("plugins.card.manageTitle", { name: managePlugin()!.name }) : ""}
+        description={managePlugin()?.author ?? undefined}
+        onClose={() => manageTarget.set(null)}
+      >
+        <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-2">
+          <If when={managePlugin()}>
+            <PluginViewTree
+              tree={() => {
+                const plugin = managePlugin();
+                return plugin ? buildManifestCatalogTree(plugin, busy(), activeManifestAction()) : null;
+              }}
+              loadingTimeoutMs={null}
+              onEvent={(nodeId, handlerId, data) =>
+                handleManifestEvent(managePlugin()?.id ?? "", nodeId, handlerId, data)}
+            />
+          </If>
+          <If when={error()}>
+            <Text role="alert" class="text-sm text-warning">{error()}</Text>
+          </If>
+        </Scroll>
+      </Sheet>
 
       <Dialog
         open={removing() !== null}
@@ -690,7 +792,7 @@ export function Plugins(props: { catalog: PluginCatalog }) {
               </Text>
             </View>
           </If>
-          <View class="flex-row items-center justify-between gap-2">
+          <View class="w-full flex-row items-center justify-between gap-2">
             <Text class="min-w-0 flex-1 text-xs text-foreground">{t("plugins.uninstall.removeData")}</Text>
             <Switch
               checked={removeDataOnUninstall()}

@@ -32,12 +32,15 @@ const enabled: HarnessState = {
   proxyPort: 39831,
 };
 
+const shellText = (text: string) => ({ "en-US": text, "zh-CN": text });
+
 const magpieReady: PluginSnapshot = {
   runtimeReady: true,
   plugins: [{
     id: "dev.cursorbyoknext.plugins.magpie",
     name: "Magpie",
     version: "0.1.0",
+    author: "@leookun",
     icon: "",
     runtimeReady: true,
     providers: [{
@@ -60,10 +63,10 @@ const magpieReady: PluginSnapshot = {
     }],
     resources: [{
       resourceType: "gateway",
-      displayName: "网关",
+      displayName: shellText("网关"),
       add: [{
         id: "connect",
-        displayName: "连接 Magpie",
+        displayName: shellText("连接 Magpie"),
         fields: [
           { id: "base-url", label: "网关地址", fieldType: "url", required: true, placeholder: "http://127.0.0.1:3425" },
           { id: "api-key", label: "API 密钥", fieldType: "secret", required: true, placeholder: "magpie-cursor-byok-next" },
@@ -386,11 +389,45 @@ test("代理与设置不一致时显示降级状态", async () => {
   expect(app.texts()).toContain("本地代理与 Cursor 配置不一致，请刷新状态或重新开启接管。");
 });
 
+test("插件卡片按状态显示胶囊、计数、作者与入口", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], magpieReady));
+  await app.press("插件配置");
+  expect(app.texts()).toContain("已配置");
+  expect(app.texts()).toContain("1 个账号 · 1 个模型");
+  expect(app.texts()).toContain("@leookun");
+  expect(app.texts()).toContain("添加账号");
+  expect(app.texts()).toContain("账号管理");
+  expect(app.texts()).toContain("更多操作");
+  await app.press("更多操作");
+  expect(app.texts()).toContain("v0.1.0");
+  await app.keyboard.press("Escape");
+
+  const broken = {
+    ...magpieReady,
+    plugins: [{
+      ...magpieReady.plugins[0]!,
+      runtimeReady: false,
+      runtimeError: "插件虚拟机初始化失败",
+      providers: [],
+      resources: [],
+    }],
+  };
+  const degraded = await open("./test-fixtures/App.tsx", options(ready, [], broken));
+  await degraded.press("插件配置");
+  expect(degraded.texts()).toContain("状态异常");
+  expect(degraded.texts()).toContain("0 个账号 · 0 个模型");
+  expect(degraded.texts()).toContain("插件虚拟机初始化失败");
+  expect(degraded.texts()).not.toContain("添加账号");
+  expect(degraded.texts()).not.toContain("账号管理");
+});
+
 test("插件页显示 Magpie 目录且不含密钥", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(ready, calls, magpieReady));
   await app.press("插件配置");
   expect(app.texts()).toContain("Magpie");
+  expect(app.texts()).toContain("1 个账号 · 1 个模型");
+  await app.press("账号管理");
   expect(app.texts()).toContain("GPT-5");
   expect(app.texts()).toContain("plugin:dev.cursorbyoknext.plugins.magpie/magpie/resource-1/openai/gpt-5");
   expect(app.texts()).toContain("1 个模型 · 已加入 Cursor 模型选择器");
@@ -412,22 +449,23 @@ test("插件页刷新目录进行中时仅刷新按钮显示加载且禁用保�
   };
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("插件配置");
+  await app.press("账号管理");
   const pressing = app.press("刷新目录");
   try {
     await app.waitUntil(() => app.texts().includes("处理中…"));
     expect(calls).toEqual(["refreshCatalog"]);
-    expect(app.enabled("保存连接")).toBe(false);
     expect(app.enabled("工作区视图…")).toBe(false);
-    expect(app.texts()).toContain("保存连接");
     expect(app.texts()).toContain("处理中…");
   } finally {
     finishRefresh?.(magpieReady);
     await pressing;
   }
-  await app.waitUntil(() => app.enabled("保存连接"));
-  expect(app.enabled("工作区视图…")).toBe(true);
+  await app.waitUntil(() => app.enabled("工作区视图…"));
   expect(app.texts()).toContain("刷新目录");
   expect(app.texts()).not.toContain("操作响应超时，已重置状态。");
+  await app.keyboard.press("Escape");
+  await app.press("添加账号");
+  expect(app.enabled("保存连接")).toBe(true);
 });
 
 test("插件虚拟机加载失败可重试", async () => {
@@ -441,7 +479,7 @@ test("插件虚拟机加载失败可重试", async () => {
   expect(app.texts()).toContain("无法加载 Magpie 插件");
   expect(app.texts()).toContain("刷新状态");
   await app.press("刷新状态");
-  expect(app.texts()).toContain("GPT-5");
+  expect(app.texts()).toContain("1 个账号 · 1 个模型");
 });
 
 test("网关数据读取失败时不显示首次配置的空状态", async () => {
@@ -452,8 +490,12 @@ test("网关数据读取失败时不显示首次配置的空状态", async () =>
     plugins: [{ ...plugin, resources: [{ ...gatewayType, resources: [], storageError: "无法读取已保存的网关" }] }],
   }));
   await app.press("插件配置");
+  expect(app.texts()).toContain("状态异常");
+  await app.press("账号管理");
   expect(app.texts()).toContain("无法读取已保存的网关");
   expect(app.texts()).not.toContain("还没有 Magpie 网关。填写地址和 API 密钥后保存。");
+  await app.keyboard.press("Escape");
+  await app.press("添加账号");
   expect(app.enabled("保存连接")).toBe(false);
 });
 
@@ -961,6 +1003,7 @@ test("卸载运行中插件时显示任务警告并尊重保留或删除数据�
   expect(app.texts()).toContain("打开工作区");
   await app.press("返回");
 
+  await app.press("更多操作");
   await app.press("卸载");
   expect(app.texts()).toContain("卸载 BusyPlugin？");
   expect(app.texts()).toContain("警告：当前有 2 个运行中的后台任务将被中止并取消。");

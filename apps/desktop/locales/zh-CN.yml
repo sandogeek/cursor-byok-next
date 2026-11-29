@@ -162,6 +162,13 @@ plugins:
     empty: 连接网关并刷新后，Magpie 模型会出现在这里，并加入 Cursor 的模型选择器。
   form:
     required: 请填写%{field}
+  card:
+    addAccount: 添加账号
+    manageAccounts: 账号管理
+    addTitle: "添加 %{name} 账号"
+    manageTitle: "%{name} 账号管理"
+    meta: "%{accounts} 个账号 · %{models} 个模型"
+    resourceCount: "%{count} 个"
   dialog:
     remove:
       title: 移除这项保存的内容？

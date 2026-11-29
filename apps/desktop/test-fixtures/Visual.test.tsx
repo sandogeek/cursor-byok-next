@@ -19,8 +19,15 @@ visualTest("明暗主题下均可渲染，弹窗可用 Escape 关闭", async () 
     await app.keyboard.press("Escape");
     expect(app.texts()).not.toContain("证书授权需要管理员密码。应用只复制命令，不会替你执行。");
     await app.press("插件配置");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugins.png`);
+    await app.press("账号管理 >> nth=0");
     expect(app.texts()).toContain("无法读取已保存的网关，请检查插件数据文件后重试。");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-storage.png`);
+    await app.keyboard.press("Escape");
+    await app.press("添加账号");
+    expect(app.texts()).toContain("连接 Notes");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-plugin-add.png`);
+    await app.keyboard.press("Escape");
     await app.press("工作区视图…");
     expect(app.texts()).toContain("工作区视图…");
     await app.waitUntil(() => app.texts().includes("运行中") || app.texts().includes("加载中") || app.texts().includes("已停止"), { timeout: 5000 });

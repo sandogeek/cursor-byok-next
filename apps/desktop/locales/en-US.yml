@@ -162,6 +162,13 @@ plugins:
     empty: Models appear here once a gateway is connected and refreshed, and Cursor's picker adds them too.
   form:
     required: "%{field} is required"
+  card:
+    addAccount: Add account
+    manageAccounts: Manage accounts
+    addTitle: "Add a %{name} account"
+    manageTitle: "%{name} accounts"
+    meta: "%{accounts} accounts · %{models} models"
+    resourceCount: "%{count} saved"
   dialog:
     remove:
       title: Remove this saved item?

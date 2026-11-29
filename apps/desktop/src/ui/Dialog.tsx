@@ -4,15 +4,20 @@ import { Dialog as BaseDialog } from "nsh/base";
 import { Button } from "./Button";
 import { beginHostOverlay } from "./overlay";
 
+/**
+ * A centered decision dialog. Without `confirmLabel` it only offers one
+ * dismiss action, for panels whose content carries its own primary action
+ * (a plugin's connection form).
+ */
 export function Dialog(props: {
   open: boolean;
   title: string;
   description?: string;
   children?: JSX.Element;
   cancelLabel?: string;
-  confirmLabel: string;
+  confirmLabel?: string;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm?: () => void;
 }) {
   effect(() => {
     if (!props.open) return;
@@ -39,7 +44,9 @@ export function Dialog(props: {
       {props.children}
       <View class="flex-row justify-end gap-2">
         <Button label={props.cancelLabel ?? t("common.cancel")} onPress={props.onCancel} />
-        <Button label={props.confirmLabel} variant="primary" onPress={props.onConfirm} />
+        <If when={props.confirmLabel}>
+          <Button label={props.confirmLabel ?? ""} variant="primary" onPress={props.onConfirm} />
+        </If>
       </View>
     </BaseDialog>
   );

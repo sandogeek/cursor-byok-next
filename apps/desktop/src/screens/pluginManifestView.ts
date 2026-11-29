@@ -1,5 +1,5 @@
-import type { LocalizedText, PluginInfo } from "cursor-byok-next/native";
 import { t } from "nsh/i18n";
+import type { LocalizedText, PluginInfo } from "cursor-byok-next/native";
 import { localized } from "../ui/localized";
 import type { JsonValue, ViewNode } from "../ui/pluginViewProtocol";
 
@@ -13,6 +13,29 @@ function resourceStatus(status: string): string {
         : status;
 }
 
+function refreshButton(
+  plugin: PluginInfo,
+  provider: PluginInfo["providers"][number],
+  storageError: string | null | undefined,
+  busy: boolean,
+  activeAction?: string | null,
+): ViewNode {
+  const refreshEvent = `refresh:${provider.id}`;
+  return {
+    type: "Button",
+    key: refreshEvent,
+    props: {
+      label: t("plugins.action.refreshCatalog"),
+      size: "sm",
+      loading: activeAction !== undefined ? activeAction === refreshEvent : busy,
+      disabled: busy || !provider.configured || Boolean(storageError),
+    },
+    events: {
+      onPress: refreshEvent,
+    },
+  };
+}
+
 export function formFieldStorageKey(
   pluginId: string,
   resourceType: string,
@@ -21,6 +44,10 @@ export function formFieldStorageKey(
   return `${pluginId}:${resourceType}:${fieldId}`;
 }
 
+/**
+ * The "add account" form: every resource type's add methods, each with its
+ * fields and the actions that follow a save (save, refresh the live catalog).
+ */
 export function buildManifestFormTree(
   plugin: PluginInfo,
   formValues: Record<string, string>,
@@ -33,6 +60,7 @@ export function buildManifestFormTree(
   const sections: ViewNode[] = [];
 
   for (const resourceType of resources) {
+    if (resourceType.add.length === 0) continue;
     for (const method of resourceType.add) {
       const fieldNodes: ViewNode[] = method.fields.map((field) => {
         const key = formFieldStorageKey(plugin.id, resourceType.resourceType, field.id);
@@ -78,23 +106,7 @@ export function buildManifestFormTree(
           .filter(
             (item) => item.resourceType === resourceType.resourceType && item.catalog === "live",
           )
-          .map(
-            (provider): ViewNode => {
-              const refreshEvent = `refresh:${provider.id}`;
-              return {
-                type: "Button",
-                key: refreshEvent,
-                props: {
-                  label: t("plugins.action.refreshCatalog"),
-                  loading: activeAction !== undefined ? activeAction === refreshEvent : busy,
-                  disabled: busy || !provider.configured || Boolean(storageError),
-                },
-                events: {
-                  onPress: refreshEvent,
-                },
-              };
-            },
-          ),
+          .map((item) => refreshButton(plugin, item, storageError, busy, activeAction)),
       ];
 
       sections.push({
@@ -102,6 +114,12 @@ export function buildManifestFormTree(
         key: `form:${resourceType.resourceType}:${method.id}`,
         props: { direction: "column", gap: "md" },
         children: [
+          {
+            type: "Text",
+            key: "title",
+            props: { variant: "title", role: "header" },
+            children: [localized(method.displayName) || localized(resourceType.displayName)],
+          },
           ...fieldNodes,
           {
             type: "Stack",
@@ -118,11 +136,15 @@ export function buildManifestFormTree(
   return {
     type: "Stack",
     key: `manifest-forms:${plugin.id}`,
-    props: { direction: "column", gap: "md" },
+    props: { direction: "column", gap: "lg" },
     children: sections,
   };
 }
 
+/**
+ * The "manage accounts" body: saved resources per type, then each provider's
+ * catalog with its refresh action.
+ */
 export function buildManifestCatalogTree(
   plugin: PluginInfo,
   busy: boolean,
@@ -136,10 +158,25 @@ export function buildManifestCatalogTree(
   for (const resourceType of resources) {
     const children: ViewNode[] = [
       {
-        type: "Text",
+        type: "Stack",
         key: "header",
-        props: { variant: "title", role: "header" },
-        children: [localized(resourceType.displayName) || t("plugins.gateways.title")],
+        props: { direction: "row", align: "center", justify: "between", gap: "sm" },
+        children: [
+          {
+            type: "Text",
+            key: "title",
+            props: { variant: "title", role: "header" },
+            children: [localized(resourceType.displayName) || t("plugins.gateways.title")],
+          },
+          {
+            type: "Text",
+            key: "count",
+            props: { variant: "caption", tone: "muted" },
+            children: [
+              t("plugins.card.resourceCount", { count: resourceType.resources.length }),
+            ],
+          },
+        ],
       },
     ];
 
@@ -156,6 +193,7 @@ export function buildManifestCatalogTree(
           key: `retry:${resourceType.resourceType}`,
           props: {
             label: t("plugins.resources.retry"),
+            size: "sm",
             loading:
               activeAction !== undefined
                 ? activeAction === `retry:${resourceType.resourceType}`
@@ -207,7 +245,7 @@ export function buildManifestCatalogTree(
     sections.push({
       type: "Stack",
       key: `resources:${resourceType.resourceType}`,
-      props: { surface: "card", padding: "lg", gap: "md" },
+      props: { direction: "column", gap: "md" },
       children,
     });
   }
@@ -222,27 +260,48 @@ export function buildManifestCatalogTree(
           : t("plugins.models.local"),
     });
 
-    const cardChildren: ViewNode[] = [
+    const header: ViewNode[] = [
+      {
+        type: "Text",
+        key: "title",
+        props: { variant: "title", role: "header" },
+        children: [t("plugins.models.title")],
+      },
       {
         type: "Stack",
-        key: "header",
-        props: { direction: "row", align: "center", justify: "between", gap: "sm" },
+        key: "actions",
+        props: { direction: "row", align: "center", gap: "sm" },
         children: [
-          {
-            type: "Text",
-            key: "title",
-            props: { variant: "title", role: "header" },
-            children: [t("plugins.models.title")],
-          },
           {
             type: "Text",
             key: "count",
             props: { variant: "caption", tone: "muted" },
             children: [countText],
           },
+          ...(provider.catalog === "live"
+            ? [refreshButton(plugin, provider, storageError, busy, activeAction)]
+            : []),
         ],
       },
     ];
+
+    const cardChildren: ViewNode[] = [
+      {
+        type: "Stack",
+        key: "header",
+        props: { direction: "row", align: "center", justify: "between", gap: "sm" },
+        children: header,
+      },
+    ];
+
+    if (provider.catalogError) {
+      cardChildren.push({
+        type: "Text",
+        key: "catalog-error",
+        props: { role: "alert", tone: "warning" },
+        children: [provider.catalogError],
+      });
+    }
 
     if (provider.models.length === 0 && !storageError && !provider.catalogError) {
       cardChildren.push({
@@ -261,7 +320,7 @@ export function buildManifestCatalogTree(
             key: model.id,
             props: {
               title: model.displayName,
-              accessory: model.id,
+              subtitle: model.id,
             },
           }),
         ),
@@ -271,7 +330,7 @@ export function buildManifestCatalogTree(
     sections.push({
       type: "Stack",
       key: `models:${provider.id}`,
-      props: { surface: "card", padding: "lg", gap: "md" },
+      props: { direction: "column", gap: "md" },
       children: cardChildren,
     });
   }
