@@ -238,6 +238,7 @@ Magpie ui/App.tsx
 3. **快照是唯一真相**：宿主只读；View 只持表单草稿、校验、忙碌、删除确认与错误文案。
 4. **限制沿用 View 通道**：1 MiB 载荷、每 View 并发信号量、90 秒上限、View 关闭即取消、日志不记参数与响应；目录刷新自己的网络超时不被外层超时清空旧目录。
 5. **卡片摘要不轮询**：View 打开期间宿主不刷新卡片；只在 View 关闭、回到列表时重读一次 `snapshot()`。
+6. **资源状态留在 `state` 里**：`PluginBusinessSnapshot.resources[i].resources[j]` 与卡片里的 `PluginResourceView` 同形，状态是 `{ state: { status: "ready" | "cooling" | "invalid", message? } }`；View 读 `resource.state.status`，不要按扁平 `resource.status` 读。0.4.0 因扁平读取把每个可用网关都显示成「无效」，0.4.1 修正。
 
 SDK 侧（`packages/plugin-ui/test/bridge.test.ts`）覆盖：`plugin.business` 的 operation/params 透传、响应形状、拒绝时抛错，以及「先订阅、再读取」时排队事件以 `seq` 较大者为准。
 

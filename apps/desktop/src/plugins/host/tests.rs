@@ -1265,6 +1265,12 @@ fn assert_gateway_business_report(
         submitted["snapshot"]["resources"][0]["resources"][0]["displayName"],
         origin
     );
+    // The View reads `state.status`; a flattened `status` on the resource made
+    // every ready gateway render as invalid.
+    assert_eq!(
+        submitted["snapshot"]["resources"][0]["resources"][0]["state"],
+        serde_json::json!({ "status": "ready" })
+    );
     assert!(submitted["seq"].as_u64().unwrap() > report["initial"]["seq"].as_u64().unwrap());
     assert_eq!(
         report["refreshed"]["snapshot"]["providers"][0]["models"][0]["displayName"],

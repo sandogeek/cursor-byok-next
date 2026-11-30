@@ -34,10 +34,15 @@ interface AddMethod {
   fields: AddField[];
 }
 
+/** 宿主 `ResourceState` 的线上形状：状态与说明都嵌在 `state` 里。 */
+type ResourceState =
+  | { status: "ready" }
+  | { status: "cooling"; retryAtMs?: number | null; message?: string | null }
+  | { status: "invalid"; message?: string | null };
+
 interface ResourceView {
   id: string;
-  status: "ready" | "cooling" | "invalid";
-  message?: string | null;
+  state: ResourceState;
   displayName: string;
   description?: LocalizedText;
 }
@@ -179,10 +184,14 @@ function pick(locale: string | undefined): Copy {
   return language.startsWith("zh") ? COPY.zh : COPY.en;
 }
 
-function statusLabel(copy: Copy, status: ResourceView["status"]): string {
-  if (status === "ready") return copy.statusReady;
-  if (status === "cooling") return copy.statusCooling;
+function statusLabel(copy: Copy, state: ResourceState): string {
+  if (state.status === "ready") return copy.statusReady;
+  if (state.status === "cooling") return copy.statusCooling;
   return copy.statusInvalid;
+}
+
+function stateMessage(state: ResourceState): string | null {
+  return "message" in state ? state.message ?? null : null;
 }
 
 function localized(text: LocalizedText | string | null | undefined, locale: string | undefined): string {
@@ -463,7 +472,7 @@ function MagpieGateways() {
             <ListItem
               key={item.id}
               title={item.displayName}
-              subtitle={item.message ?? undefined}
+              subtitle={stateMessage(item.state) ?? undefined}
               accessory={undefined}
             >
               {pendingRemove === item.id ? (
@@ -491,7 +500,10 @@ function MagpieGateways() {
                 </Stack>
               ) : (
                 <Stack direction="row" gap="sm" align="center">
-                  <Badge label={statusLabel(copy, item.status)} tone={item.status === "ready" ? "success" : "warning"} />
+                  <Badge
+                    label={statusLabel(copy, item.state)}
+                    tone={item.state.status === "ready" ? "success" : "warning"}
+                  />
                   {gateway?.canRemove === false ? null : (
                     <Button
                       variant="secondary"
