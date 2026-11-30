@@ -82,7 +82,7 @@ cursor-byok/apps/desktop/src/features/plugins/      apps/desktop/src/
 1. 卡片只读：`PluginCard` 只读 `PluginInfo` 的脱敏字段（显示名、状态、计数、`storageError` / `catalogError`），不持有资源内容，也不缓存业务快照。
 2. 文案只走 `t()` / `localized()`：卡片标题、计数、状态、按钮来自 `locales/`；插件自带 displayName 由 `localized()` 在渲染时解析，不在 Rust 边界压平。
 3. 一次只有一件事在跑：`busy` 同时禁用安装、卸载、更新与命令 action；`running` 只决定哪一个 action 按钮显示 loading。
-4. 卡片不显示插件响应体：`runtimeError` / `storageError` / `catalogError` 都是宿主观察到的错误文案。
+4. 卡片不显示插件响应体：`runtimeError` / `storageError` / `catalogError` 都是宿主措辞的文案，措辞见 `PLUGIN_CATALOG.md` 差异 #18–#20。
 5. 离开插件页就清 View：`Cursor.tsx` 的 `go()` 在切走时把 `pluginView` / `installOpen` 置空，插件 View 会话随之关闭。
 6. 插件 View 声明即入口：没有 `ui.actions → targetType:"view"` 的插件没有管理按钮，也不为 `resources` 自动生成入口。
 7. 返回列表必须重读一次 `plugins.snapshot()`：卡片计数与 configured/degraded 状态跟 View 里的真实写入保持一致；页面打开期间不轮询。

@@ -26,12 +26,6 @@ use super::{
     wire,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum CatalogHttpTracking {
-    #[default]
-    Disabled,
-    Enabled,
-}
 use crate::{calls::CallRecorder, model::ModelInvocation};
 
 const INVOCATION_TIMEOUT: Duration = Duration::from_secs(90);
@@ -55,7 +49,6 @@ pub(super) struct WorkerRequest<'a> {
     /// reach these even though they are not in its manifest.
     pub allowed_origins: HashSet<String>,
     pub model: Option<Arc<ModelInvocation>>,
-    pub catalog_tracking: CatalogHttpTracking,
     pub static_host_override: Option<HashSet<String>>,
 }
 
@@ -136,29 +129,10 @@ impl PluginWorker {
         params: serde_json::Value,
         allowed_origins: HashSet<String>,
     ) -> Result<serde_json::Value> {
-        self.invoke_with_tracking(
+        self.invoke_with(
             method,
             params,
             allowed_origins,
-            CatalogHttpTracking::Disabled,
-            None,
-            CancellationToken::new(),
-            INVOCATION_TIMEOUT,
-        )
-        .await
-    }
-
-    pub(super) async fn invoke_catalog(
-        &self,
-        method: &str,
-        params: serde_json::Value,
-        allowed_origins: HashSet<String>,
-    ) -> Result<serde_json::Value> {
-        self.invoke_with_tracking(
-            method,
-            params,
-            allowed_origins,
-            CatalogHttpTracking::Enabled,
             None,
             CancellationToken::new(),
             INVOCATION_TIMEOUT,
@@ -174,14 +148,13 @@ impl PluginWorker {
         cancellation: CancellationToken,
         timeout: Duration,
     ) -> Result<serde_json::Value> {
-        self.invoke_with_tracking(
+        self.invoke_with(
             "plugin.call",
             serde_json::json!({
                 "method": method_id,
                 "params": params,
             }),
             HashSet::new(),
-            CatalogHttpTracking::Disabled,
             Some(allowed_hosts),
             cancellation,
             timeout,
@@ -189,16 +162,11 @@ impl PluginWorker {
         .await
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal helper carries tracking flags, cancellation, and timeout alongside method/params"
-    )]
-    async fn invoke_with_tracking(
+    async fn invoke_with(
         &self,
         method: &str,
         params: serde_json::Value,
         allowed_origins: HashSet<String>,
-        catalog_tracking: CatalogHttpTracking,
         static_host_override: Option<HashSet<String>>,
         cancellation: CancellationToken,
         timeout: Duration,
@@ -213,7 +181,6 @@ impl PluginWorker {
                 recorder: None,
                 allowed_origins,
                 model: None,
-                catalog_tracking,
                 static_host_override,
             },
             #[cfg(test)]
@@ -321,7 +288,6 @@ impl PluginWorker {
             recorder,
             allowed_origins,
             model,
-            catalog_tracking,
             static_host_override,
         } = request;
         let request_cancellation = CancellationToken::new();
@@ -333,9 +299,6 @@ impl PluginWorker {
         );
         if let Some(allowed_hosts) = static_host_override {
             state = state.with_static_host_override(allowed_hosts);
-        }
-        if catalog_tracking == CatalogHttpTracking::Enabled {
-            state = state.with_magpie_catalog_tracking();
         }
         let (request, receiver, items, mut active) = generation.pending.register(state)?;
         let request_id = request.id().to_owned();
@@ -661,7 +624,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn magpie_catalog_reports_only_the_host_observed_status() {
+    async fn a_failed_status_reaches_the_plugin_with_its_body_intact() {
         use tokio::io::AsyncReadExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -681,22 +644,26 @@ mod tests {
             CancellationToken::new(),
             None,
             None,
-        )
-        .with_magpie_catalog_tracking();
-        assert!(!invocation.failure().to_string().contains("HTTP"));
+        );
+        assert_eq!(invocation.failure(None).to_string(), "plugin.error.failed");
+        // The plugin asked, not the host: whichever path it picks, the host
+        // answers with the status and body it actually observed and lets the
+        // plugin decide whether that reply is usable.
         let result = host
             .call(
                 &invocation,
                 "network.fetch",
-                serde_json::json!({ "url": format!("{origin}/v1/models") }),
+                serde_json::json!({ "url": format!("{origin}/any/path/the/plugin/likes") }),
             )
             .await
             .unwrap();
+        assert_eq!(result["status"], 401);
+        assert_eq!(result["body"], "mock detail");
         assert_eq!(
-            result,
-            serde_json::json!({"status": 401, "headers": {}, "body": ""})
+            invocation.failure(Some("mock detail")).to_string(),
+            "plugin.error.http_status (status=401)",
+            "the plugin's own body text must not be repeated"
         );
-        assert!(invocation.failure().to_string().contains("HTTP 401"));
         server.await.unwrap();
     }
 
@@ -949,7 +916,6 @@ export default defineProviderPlugin({ providers: [provider] });
                 recorder: None,
                 allowed_origins: HashSet::new(),
                 model: Some(invocation),
-                catalog_tracking: CatalogHttpTracking::Disabled,
                 static_host_override: None,
             })
             .await
@@ -1047,7 +1013,6 @@ export default defineProviderPlugin({ providers: [provider] });
                 recorder: None,
                 allowed_origins: HashSet::new(),
                 model: Some(echo_invocation("hello")),
-                catalog_tracking: CatalogHttpTracking::Disabled,
                 static_host_override: None,
             })
             .await
@@ -1290,7 +1255,6 @@ globalThis.__recv = async line => {
             cancellation, recorder: None,
             allowed_origins: HashSet::from([origin.to_owned()]),
             model: Some(echo_invocation(text)),
-            catalog_tracking: CatalogHttpTracking::Disabled,
             static_host_override: None,
         }).await.unwrap()
     }

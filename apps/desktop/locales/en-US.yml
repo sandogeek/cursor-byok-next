@@ -152,6 +152,14 @@ plugin:
     storage_unreadable: Could not read saved gateways. Check the plugin data file and try again.
     storage_save_failed: Could not save the gateway. Check the plugin data directory.
     storage_remove_failed: Could not remove the gateway. Check the plugin data directory.
+    failed: The plugin call failed.
+    http_status: "The provider answered HTTP %{status}."
+    invalid_response: The provider's response could not be read.
+    network_timeout: The provider did not answer in time.
+    network_connect: Could not connect to the provider.
+    network_request: The request to the provider failed.
+    response_too_large: The provider's response was too large.
+    access_denied: The plugin is not allowed to reach that server.
 
 calls:
   error:

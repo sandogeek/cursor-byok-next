@@ -150,6 +150,176 @@ async fn magpie_catalog_through_quickjs() {
     second_server.abort();
 }
 
+const CONTRACT_PLUGIN: &str = "dev.example.contract";
+
+/// A plugin that is not Magpie, lists its catalog from a path of its own
+/// choosing, and interprets the failure itself. The host must give it the same
+/// wording it gives Magpie for the same observed status.
+const CONTRACT_PLUGIN_JS: &str = r#"import { defineProviderPlugin } from "cursor-byok-next:plugin";
+export default defineProviderPlugin({
+  providers: [{
+    id: "endpoint",
+    displayName: "Endpoint",
+    providerType: "contract",
+    resourceType: "endpoint",
+    models: {
+      catalog: "live",
+      async list({ resource }, context) {
+        const data = resource.privateData;
+        const response = await context.network.fetch(`${data.origin}${data.path}`, {
+          method: "GET",
+          headers: { authorization: `Bearer ${data.apiKey}` },
+        });
+        if (response.status < 200 || response.status >= 300) {
+          throw new Error(`the endpoint answered HTTP ${response.status}`);
+        }
+        return JSON.parse(response.body).data;
+      },
+    },
+    async invoke() { return { status: "completed" }; },
+  }],
+  resources: [{
+    type: "endpoint",
+    displayName: "Endpoints",
+    add: [{
+      type: "form",
+      id: "connect",
+      displayName: "Connect",
+      fields: [
+        { id: "base-url", label: "URL", type: "url", required: true },
+        { id: "path", label: "Catalog path", type: "text", required: true },
+        { id: "api-key", label: "Key", type: "secret", required: true },
+      ],
+      submit(values) {
+        const origin = new URL(values["base-url"]).origin;
+        return Promise.resolve([{
+          key: origin,
+          privateData: { origin, path: values.path, apiKey: values["api-key"] },
+        }]);
+      },
+    }],
+    present(resource) { return { displayName: resource.privateData.origin }; },
+  }],
+});
+"#;
+
+fn write_contract_plugin_archive(dest: &std::path::Path) {
+    use std::io::Write as _;
+    let opts = zip::write::SimpleFileOptions::default();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>"#;
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(dest).unwrap());
+    for (name, bytes) in [
+        (
+            "plugin.json",
+            serde_json::json!({
+                "apiVersion": 1,
+                "id": CONTRACT_PLUGIN,
+                "name": "Contract",
+                "version": "1.0.0",
+                "icon": "assets/icon.svg",
+                "entry": "main.js",
+                "permissions": { "network": [], "resourceOrigin": true }
+            })
+            .to_string()
+            .into_bytes(),
+        ),
+        ("assets/icon.svg", svg.to_vec()),
+        ("main.js", CONTRACT_PLUGIN_JS.as_bytes().to_vec()),
+    ] {
+        writer.start_file(name, opts).unwrap();
+        writer.write_all(&bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+/// Answers every request with `status`, recording the path it was asked for.
+async fn status_gateway(
+    status_line: &'static str,
+) -> (
+    String,
+    Arc<tokio::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let task = tokio::spawn({
+        let paths = Arc::clone(&paths);
+        async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => request.extend_from_slice(&buffer[..read]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&request);
+                let path = text.split(' ').nth(1).unwrap_or_default().to_owned();
+                paths.lock().await.push(path);
+                let body = "the gateway is unhappy";
+                let response = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        }
+    });
+    (origin, paths, task)
+}
+
+#[tokio::test]
+async fn a_non_magpie_plugin_gets_the_hosts_status_wording_for_its_own_catalog_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = PluginHost::for_test(temp.path()).unwrap();
+    let archive = temp.path().join("contract.byokplugin");
+    write_contract_plugin_archive(&archive);
+    host.install_package(&archive, super::super::RestoreRetained::Discard, None)
+        .await
+        .unwrap();
+
+    let (origin, requested, server) = status_gateway("500 Internal Server Error").await;
+    for path in ["/models", "/api/gateway/v1/models"] {
+        host.form_submit(
+            CONTRACT_PLUGIN,
+            "endpoint",
+            "connect",
+            serde_json::json!({ "base-url": origin, "path": path, "api-key": FAKE_KEY }),
+        )
+        .await
+        .unwrap();
+        let snapshot = host.snapshot().await;
+        let plugin = snapshot
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == CONTRACT_PLUGIN)
+            .unwrap();
+        let error = plugin.providers[0]
+            .catalog_error
+            .as_deref()
+            .expect("a rejected catalog is reported");
+        // The same host wording Magpie gets: the plugin names the path, the
+        // status is what the host observed, and nothing of the body leaks.
+        assert!(
+            error.ends_with("plugin.error.http_status (status=500)"),
+            "path {path}: {error}"
+        );
+        assert!(!error.contains(FAKE_KEY), "path {path}: {error}");
+        assert!(!error.contains("unhappy"), "path {path}: {error}");
+    }
+    assert_eq!(
+        requested.lock().await.clone(),
+        vec!["/models".to_owned(), "/api/gateway/v1/models".to_owned()],
+        "the plugin chose both paths; the host followed them without changing its own behaviour"
+    );
+    server.abort();
+}
+
 async fn invocation_gateway(
     endpoint: &'static str,
     events: &'static str,

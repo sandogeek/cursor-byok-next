@@ -308,7 +308,7 @@ fail-closed：解析或转换有任何 diagnostic 立即 panic，构建失败
 5. **VM 线程不碰 tokio。** VM 线程只发起 `Handle::spawn`、从 `host_done` 队列取结果；tokio 任务只往队列丢结果，不持有任何 QuickJS 值。
 6. **构建期编译，运行期零 TS。** 二进制里没有任何 `.ts` 源码；解析或转换失败让构建失败，绝不静默跳过。
 7. **依赖版本锁死。** `rquickjs = { package = "quickjs-jit", version = "=0.14.2" }`，与 `nsh-js` 相同；**不得开启 `jit-abi`**（会改 C ABI 并要求后端 vtable）。加一条测试断言锁文件里 `quickjs-jit-sys` 只有一个版本。
-8. **失败语义不变。** 目录刷新失败保留旧缓存、无缓存只报宿主观察到的 HTTP 状态、不透传网关响应原文、不回显密钥——这些都在 TS 与 `host_calls.rs` 里，本轮不动。
+8. **失败语义不变。** 目录刷新失败保留旧缓存、无缓存只报宿主观察到的 HTTP 状态、不透传网关响应原文、不回显密钥——这些都在 TS 与 `host_calls.rs` 里，本轮不动。（后续调整：宿主不再按 `magpie` 品牌或 `GET /v1/models` 分派，改由插件判断、宿主措辞；见 `PLUGIN_CATALOG.md` 差异 #18–#20。）
 9. **UI 结构不变。** `PluginSnapshot { runtime_ready, runtime_error, plugins }` 字段形状不变，只是语义从「Bun 在不在」变成「插件 VM 起没起来」。
 10. **删除即完成。** 生产代码、`build.rs`、CI、`tsconfig.json`、`Cargo.toml` 里不再出现 `bun`；`definition.rs`、`bunfig.toml`、`collect.ts`、清理线程全部消失。
 

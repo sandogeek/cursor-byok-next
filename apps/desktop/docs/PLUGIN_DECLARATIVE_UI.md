@@ -215,7 +215,7 @@ View 里的资源与目录操作走桥接的 `plugin.business` 方法，不扩 w
 | `snapshot` | `PluginHost::business_snapshot` | 当前插件的脱敏业务快照（`runtimeReady` / `runtimeError` / `providers` / `resources`），不含 `privateData` |
 | `submit` | `PluginHost::form_submit` | 复用声明校验、origin 处理、持久化与模型目录同步 |
 | `remove` | `PluginHost::delete_resource` | 复用真实写入错误 |
-| `refresh` | `PluginHost::refresh_catalog` | 复用「请求失败写 `catalogError`，旧模型仍可用」语义 |
+| `refresh` | `PluginHost::refresh_catalog` | 复用「请求失败写 `catalogError`，旧模型仍可用」语义；`catalogError` 的措辞由宿主决定（`PLUGIN_CATALOG.md` 差异 #19） |
 
 数据流：
 

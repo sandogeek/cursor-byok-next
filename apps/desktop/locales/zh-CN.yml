@@ -152,6 +152,14 @@ plugin:
     storage_unreadable: 无法读取已保存的网关，请检查插件数据文件后重试。
     storage_save_failed: 无法保存网关，请检查插件数据目录。
     storage_remove_failed: 无法移除网关，请检查插件数据目录。
+    failed: 插件调用失败。
+    http_status: 网关返回 HTTP %{status}。
+    invalid_response: 无法读取网关的响应。
+    network_timeout: 网关没有及时响应。
+    network_connect: 无法连接网关。
+    network_request: 请求网关失败。
+    response_too_large: 网关响应过大。
+    access_denied: 插件无权访问该服务器。
 
 calls:
   error:

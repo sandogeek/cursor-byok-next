@@ -53,7 +53,7 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 | 5 | 运行时安装 | 下载/校验 Deno | 无安装步骤 | 引擎静态链接，模块在构建期编译内嵌 |
 | 6 | SDK 协议 helper | Deno import map 含 openai/anthropic | 已删除；`context.protocol.stream` 走 Rust 适配器 | 见 `PLUGIN_PROTOCOL_ADAPTERS.md` |
 | 7 | 内置插件加载 | 从安装目录发现插件 | JS 静态模块表；collector / worker 各独立 VM | 只执行内嵌模块，不写盘、不扫描安装目录 |
-| 8 | 失败反馈 | 通用插件错误 | 按资源保留旧目录和失败信息；存储读失败单独提示；不回显网关响应体 | 让用户区分离线、未配置与本地存储故障 |
+| 8 | 失败反馈 | 通用插件错误 | 按资源保留旧目录和失败信息；存储读失败单独提示；错误文案由宿主措辞，不回显网关响应体 | 让用户区分离线、未配置与本地存储故障；措辞只有一份，见 #18 |
 | 9 | 插件源类型检查 | 桌面端单独 `tsconfig.node.json`，`include: ["plugins/**/*.ts"]` | 应用 `tsconfig.json` 纳入 `plugins/**` 并映射五个 SDK specifier（含 `:host`） | NSH 应用只有一份 tsconfig；插件源不再落在任何 TS 工程外，编辑器与 `tsc` 才能解析 `cursor-byok-next:*` |
 | 10 | `import` / `actions` 能力 | 资源定义携带导入与动作描述，SDK worker 有 `import.parse` / `resource.action` | 三处一起删除：`ResourceDefinition` 字段、`sdk/plugin.ts` 的 `__descriptor` 输出、`sdk/worker.ts` 的两个 method | beta 不做向后兼容：宿主没有执行路径，保留类型与字段只会让插件以为导入和动作可用。重新移植时按 `resource.ts`/`plugin.ts`/`worker.ts`/`descriptor.rs` 四层一起补 |
 | 11 | 宿主能力与进程隔离 | `registry.rs` 兼办进程管理与 SDK 能力 | `worker.rs` 只管 VM 会话与 JSON 帧，能力在 `host_calls.rs`；live 目录缓存在 `catalog_cache.rs` | 进程传输不应决定插件权限：越权检查集中在 `host_calls.rs`，改权限只改一处；`worker.rs` 从 1760 行降到 ~1240 行，缓存单测不需要起 VM |
@@ -63,6 +63,9 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 | 15 | 写入时的文件权限 | 依赖 OS 默认 | `TemporaryFile` + `create_new` + 显式 mode；未指定 mode 的写保留原文件权限 | 秘密文件（`ca.key`）在 0600 上重写不能变成 0644，也不能因为一次写入失败留下半个临时文件 |
 | 16 | 敏感数据与 `Debug` | `ResourceRecord` / `ResourceDraft` / `ResourcePatch` / `StoredModel` 派生 `Debug` | 手写 `Debug`，`private_data` 打印 `[REDACTED]`（补丁未设置时打印 `<unchanged>`） | 私有数据就是网关密钥；`{:?}` 会出现在日志、断言失败和调试器里 |
 | 17 | provider 的模型来源 | `hasModels` + `catalog` + `resourceType` 三个可冲突字段 | 校验后转成 `ValidatedProvider { models: ModelSource }`，`None` / `Snapshot { resource_type }` / `Live { resource_type }` | 原始 JSON 形状不变，但宿主只读 `ValidatedProvider`：`Live` 必然带资源类型，`Snapshot` 的绑定是可选的，编译器替每个调用点记住这条约束 |
+| 18 | 目录失败由谁判断、由谁措辞 | Magpie `catalog.ts` 请求 `/v1/models` 并自行判非 2xx；宿主只需要把插件抛出的错误字符串转给 UI | 宿主不再识别「`providerType == "magpie"`」或「`GET /v1/models`」：`host_calls::fetch` / `stream_open` 对**每次**响应只记 `observed_status`，正文原样交回插件；插件自行判断哪次请求是目录发现、响应是否有效，并只回一个 `error` 句子 | 原先按品牌与 URL 分派，导致两个后果：插件只改目录路径（如 `/models`）就落回通用「插件调用失败」，另一个实现同一 `models.list` 契约的插件却拿不到相同语义。判断在插件、措辞在宿主，换网关路径不需要改 Rust |
+| 19 | 失败文案的优先级 | 直接展示 worker 错误字符串 | `InvocationState::failure(detail)`：宿主亲见的传输/策略失败 → 亲见的 `3xx..5xx`（`plugin.error.http_status`）→ 亲见的 `2xx`（`plugin.error.invalid_response`）→ 插件自述（须过 `safe_detail`：单行、≤160 字符、不含 `/ \ @ { } < > \| ` 与引号、无超 48 字符的整词）→ `plugin.error.failed` | 保留宿主对状态、超时与脱敏的所有权（不把任意插件字符串直接上屏），同时让插件在宿主确实没观察到任何事实时仍能说清楚原因 |
+| 20 | 文案位置 | 拆字符串在 Rust 中 | `locales/{en-US,zh-CN}.yml` 的 `plugin.error.*`（`failed` / `http_status` / `invalid_response` / `network_*` / `response_too_large` / `access_denied`），Rust 走 `super::text` / `text_args` | 遵守不变量 10：用户可见文案只在 `locales/`；`invalid_response` 与 `failed` 刻意写成 provider 中性措辞，任何插件都适用 |
 
 ## 必须保持的不变量
 
@@ -73,11 +76,12 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 5. 目录刷新失败时保留旧缓存；无缓存则向 UI 报告错误，不抛给 Cursor。
 6. 测试使用临时目录，不读真实 `~/.cursor-byok-next` 或真实 Magpie。
 7. 不改 Cursor 代理白名单，不写 Cursor 文件。
-8. origin 授权只覆盖当前 worker 请求；结果、取消、超时、停止和 VM 退出都会回收授权。网关失败只显示宿主观察到的 HTTP 状态（如有），不透传任意 worker 错误或响应体。
+8. origin 授权只覆盖当前 worker 请求；结果、取消、超时、停止和 VM 退出都会回收授权。目录失败的文案：宿主只报告自己观察到的传输/策略失败与 HTTP 状态；插件的自述只有「宿主什么都没观察到」且通过 `safe_detail` 脱敏检查时才会保留，网关响应体与密钥永不上屏。
+9. 宿主不按 provider 品牌或请求 URL 识别目录发现：`observed_status` 对每次响应都记，正文原样交回；判断哪次请求代表目录、响应是否有效是插件的职责。
 
 ## 验证
 
-无需外部运行时。`magpie_catalog_through_quickjs` 使用临时数据目录、实际 QuickJS collector/worker 和两个本地假网关，覆盖添加、去重与媒体过滤、稳定 ID、HTTP 503 回退与脱敏、按资源失效、移除及损坏存储。NSH 交互测试另覆盖插件加载失败重试和存储异常。
+无需外部运行时。`magpie_catalog_through_quickjs` 使用临时数据目录、实际 QuickJS collector/worker 和两个本地假网关，覆盖添加、去重与媒体过滤、稳定 ID、HTTP 503 回退与脱敏、按资源失效、移除及损坏存储。`a_non_magpie_plugin_gets_the_hosts_status_wording_for_its_own_catalog_path` 用另一个插件从 `/models` 与 `/api/gateway/v1/models` 两个自选路径取目录、网关一律 500：断言两份错误文案都落到同一句 `plugin.error.http_status (status=500)`，且不含密钥或响应体，证明换路径不需要改 Rust。`invocation.rs` 单测另固定文案优先级与 `safe_detail` 的脱敏边界。NSH 交互测试另覆盖插件加载失败重试和存储异常。
 
 ```sh
 cargo test -p nsh-app-cursor-byok-next

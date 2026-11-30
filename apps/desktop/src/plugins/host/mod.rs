@@ -729,7 +729,6 @@ impl PluginHost {
                     recorder,
                     allowed_origins: origins,
                     model: Some(Arc::clone(&invocation)),
-                    catalog_tracking: super::worker::CatalogHttpTracking::Disabled,
                     static_host_override: None,
                 })
                 .await?;
@@ -1141,13 +1140,7 @@ impl PluginHost {
         let params = serde_json::json!({ "providerId": provider.id(), "resource": snapshot });
         let origins = Self::resource_origins(entry, resource);
         let worker = self.worker(entry).await;
-        let value = if provider.definition.provider_type == "magpie" {
-            worker
-                .invoke_catalog("models.list", params, origins)
-                .await?
-        } else {
-            worker.invoke("models.list", params, origins).await?
-        };
+        let value = worker.invoke("models.list", params, origins).await?;
         let definitions = value
             .as_array()
             .ok_or_else(|| Error::Protocol("plugin models.list must return an array".into()))?;

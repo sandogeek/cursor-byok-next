@@ -165,8 +165,9 @@ impl Pending {
         }
     }
 
-    /// Delivers a terminal `Result` frame, waking the consumer with the invocation's
-    /// own failure message when the plugin reported an error.
+    /// Delivers a terminal `Result` frame, waking the consumer with the failure the
+    /// host observed, or the plugin's own explanation when the host saw nothing
+    /// it can classify.
     pub(super) fn complete_result(&self, id: &str, result: serde_json::Value, error: Option<&str>) {
         if let Some(PendingInvocation {
             items,
@@ -177,7 +178,7 @@ impl Pending {
         {
             drop(active);
             let value = if error.is_some() {
-                Err(state.failure())
+                Err(state.failure(error))
             } else {
                 Ok(result)
             };
@@ -277,12 +278,35 @@ impl HostFailureKind {
     }
 }
 
+/// The longest plugin sentence the host repeats, and the longest word in one:
+/// a key or a URL arrives as a single long token, prose does not.
+const MAX_REPORTED_DETAIL: usize = 160;
+const MAX_PLAIN_TOKEN: usize = 48;
+
+/// The status of the last HTTP response one invocation received.
+///
+/// The host records it without deciding which request mattered; the plugin owns
+/// that judgement and the host only repeats what it saw.
+#[derive(Debug, Default)]
+struct ObservedStatus(AtomicU16);
+
+impl ObservedStatus {
+    fn record(&self, status: u16) {
+        self.0.store(status, Ordering::Relaxed);
+    }
+
+    fn last(&self) -> Option<u16> {
+        match self.0.load(Ordering::Relaxed) {
+            0 => None,
+            status => Some(status),
+        }
+    }
+}
+
 pub(super) struct InvocationState {
     allowed_origins: HashSet<String>,
     static_host_override: Option<HashSet<String>>,
-    /// Set only for Magpie's `models.list`, and only its own HTTP status is
-    /// recorded: the app reports that status as `catalogError`.
-    magpie_catalog_status: Option<AtomicU16>,
+    observed_status: ObservedStatus,
     host_failure: AtomicU8,
     cancellation: CancellationToken,
     recorder: Option<CallRecorder>,
@@ -301,7 +325,7 @@ impl InvocationState {
         Self {
             allowed_origins,
             static_host_override: None,
-            magpie_catalog_status: None,
+            observed_status: ObservedStatus::default(),
             host_failure: AtomicU8::new(HostFailureKind::None.into_u8()),
             cancellation,
             recorder,
@@ -321,11 +345,6 @@ impl InvocationState {
 
     pub(super) fn with_static_host_override(mut self, hosts: HashSet<String>) -> Self {
         self.static_host_override = Some(hosts);
-        self
-    }
-
-    pub(super) fn with_magpie_catalog_tracking(mut self) -> Self {
-        self.magpie_catalog_status = Some(AtomicU16::default());
         self
     }
 
@@ -355,27 +374,14 @@ impl InvocationState {
         self.allowed_origins.contains(origin)
     }
 
-    /// Tracks HTTP status for Magpie's `models.list` discovery call; returns
-    /// `true` when the call is that tracked catalog request so the host can
-    /// treat non-2xx replies as an empty catalog with a recorded `catalogError`.
-    pub(super) fn observe_catalog_response(
-        &self,
-        origin: &str,
-        method: &reqwest::Method,
-        path: &str,
-        status: u16,
-    ) -> bool {
-        let Some(slot) = &self.magpie_catalog_status else {
-            return false;
-        };
-        if !self.allowed_origins.contains(origin)
-            || *method != reqwest::Method::GET
-            || path != "/v1/models"
-        {
-            return false;
-        }
-        slot.store(status, Ordering::Relaxed);
-        true
+    /// Records the status of the last HTTP response this invocation received.
+    ///
+    /// The host reports only what it saw; it does not decide which request was
+    /// the provider's catalog lookup. The plugin makes that judgement, and the
+    /// response it gave up on is the last one it got, so that status is the one
+    /// the host repeats.
+    pub(super) fn record_response_status(&self, status: u16) {
+        self.observed_status.record(status);
     }
 
     pub(super) async fn cancelled(&self) {
@@ -429,39 +435,73 @@ impl InvocationState {
         })
     }
 
-    pub(super) fn failure(&self) -> Error {
-        let status = self
-            .magpie_catalog_status
-            .as_ref()
-            .map(|status| status.load(Ordering::Relaxed));
-        let is_magpie_catalog = self.magpie_catalog_status.is_some();
-        let message = match status {
-            Some(status @ (100..=199 | 300..=599)) => {
-                format!("Magpie model discovery failed (HTTP {status})")
+    /// Composes the failure a caller sees when the plugin reported `detail`.
+    ///
+    /// The plugin owns the judgement — which request was its catalog lookup and
+    /// whether the answer was usable — so the host cannot ask it again here. The
+    /// host owns what is *said*: the transport or policy failure it witnessed,
+    /// or the HTTP status it saw. Only when the host observed neither does the
+    /// plugin's own sentence survive, and then only through [`safe_detail`]: one
+    /// short plain line, no URL, path, markup, or key-shaped token.
+    pub(super) fn failure(&self, detail: Option<&str>) -> Error {
+        match self.host_failure() {
+            HostFailureKind::NetworkTimeout => {
+                return Error::Provider(super::text("plugin.error.network_timeout"));
             }
-            Some(200..=299) => "Magpie model discovery returned an invalid response".into(),
-            _ => match self.host_failure() {
-                HostFailureKind::NetworkTimeout if is_magpie_catalog => {
-                    "Magpie model discovery timed out".into()
-                }
-                HostFailureKind::NetworkTimeout => "plugin network request timed out".into(),
-                HostFailureKind::NetworkConnect if is_magpie_catalog => {
-                    "Magpie model discovery connection failed".into()
-                }
-                HostFailureKind::NetworkConnect => "plugin network connection failed".into(),
-                HostFailureKind::NetworkRequest if is_magpie_catalog => {
-                    "Magpie model discovery request failed".into()
-                }
-                HostFailureKind::NetworkRequest => "plugin network request failed".into(),
-                HostFailureKind::ResponseTooLarge => {
-                    "plugin network response exceeded size limit".into()
-                }
-                HostFailureKind::AccessDenied => "plugin network access denied".into(),
-                HostFailureKind::None => "plugin invocation failed".into(),
-            },
-        };
-        Error::Provider(message)
+            HostFailureKind::NetworkConnect => {
+                return Error::Provider(super::text("plugin.error.network_connect"));
+            }
+            HostFailureKind::NetworkRequest => {
+                return Error::Provider(super::text("plugin.error.network_request"));
+            }
+            HostFailureKind::ResponseTooLarge => {
+                return Error::Provider(super::text("plugin.error.response_too_large"));
+            }
+            HostFailureKind::AccessDenied => {
+                return Error::Provider(super::text("plugin.error.access_denied"));
+            }
+            HostFailureKind::None => {}
+        }
+        match self.observed_status.last() {
+            // Statuses that mean "this answer is not usable" come first; a
+            // redirect or a 1xx is a transport oddity, not a bad catalog.
+            Some(status @ (300..=599)) => Error::Provider(super::text_args(
+                "plugin.error.http_status",
+                &[("status", &status)],
+            )),
+            Some(200..=299) => Error::Provider(
+                detail
+                    .and_then(safe_detail)
+                    .unwrap_or_else(|| super::text("plugin.error.invalid_response")),
+            ),
+            Some(_) | None => Error::Provider(
+                detail
+                    .and_then(safe_detail)
+                    .unwrap_or_else(|| super::text("plugin.error.failed")),
+            ),
+        }
     }
+}
+
+/// The plugin's own explanation, kept only when it reads as prose the app may
+/// repeat: one short line, no URL, path, markup, control character, or long
+/// unbroken token (a key or a URL is one token; prose is not).
+fn safe_detail(detail: &str) -> Option<String> {
+    let line = detail.lines().next()?.trim();
+    if line.is_empty() || line.len() > MAX_REPORTED_DETAIL {
+        return None;
+    }
+    let plain = line.chars().all(|character| {
+        !character.is_control()
+            && !matches!(
+                character,
+                '/' | '\\' | '@' | '{' | '}' | '<' | '>' | '|' | '`' | '"'
+            )
+    });
+    let no_secret_token = line
+        .split_whitespace()
+        .all(|token| token.len() <= MAX_PLAIN_TOKEN);
+    (plain && no_secret_token).then(|| line.to_owned())
 }
 
 #[cfg(test)]
@@ -471,6 +511,45 @@ mod tests {
 
     fn empty_invocation() -> InvocationState {
         InvocationState::new(HashSet::new(), CancellationToken::new(), None, None)
+    }
+
+    /// What a caller sees for an invocation that fails with no HTTP response and
+    /// no transport failure of its own: the plugin's explanation, or the host's.
+    fn unexplained_or(detail: &str) -> String {
+        let invocation = empty_invocation();
+        invocation.failure(Some(detail)).to_string()
+    }
+
+    #[test]
+    fn a_plugin_explanation_is_kept_only_when_it_reads_as_plain_sentences() {
+        assert_eq!(
+            unexplained_or("no gateway configured"),
+            "no gateway configured"
+        );
+        // A path, a URL, markup, or a long token is how a body or a key leaks.
+        for unsafe_detail in [
+            "failed near /v1/models",
+            "see https://gateway.example.com/x",
+            "{\"error\":\"quota\"}",
+            "<html>bad gateway</html>",
+            "key sk-abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop",
+        ] {
+            assert_eq!(
+                unexplained_or(unsafe_detail),
+                "plugin.error.failed",
+                "detail: {unsafe_detail}"
+            );
+        }
+        // Only the first line survives; the rest of a stack trace does not.
+        assert_eq!(
+            unexplained_or("gateway offline\n  at catalog line 42"),
+            "gateway offline"
+        );
+        assert_eq!(
+            unexplained_or(&"word ".repeat(40)),
+            "plugin.error.failed",
+            "an over-long message is not repeated"
+        );
     }
 
     #[tokio::test]
@@ -567,45 +646,87 @@ mod tests {
     #[test]
     fn host_observed_failures_surface_safe_categories_without_leaking_secrets() {
         let regular = empty_invocation();
-        assert_eq!(regular.failure().to_string(), "plugin invocation failed");
+        assert_eq!(regular.failure(None).to_string(), "plugin.error.failed");
 
         regular.record_host_failure(HostFailureKind::NetworkTimeout);
         assert_eq!(
-            regular.failure().to_string(),
-            "plugin network request timed out"
+            regular.failure(None).to_string(),
+            "plugin.error.network_timeout"
         );
         regular.record_host_failure(HostFailureKind::NetworkConnect);
         assert_eq!(
-            regular.failure().to_string(),
-            "plugin network connection failed"
+            regular.failure(None).to_string(),
+            "plugin.error.network_connect"
         );
+    }
 
-        let catalog = InvocationState::new(
-            HashSet::from(["http://127.0.0.1:3425".into()]),
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .with_magpie_catalog_tracking();
-        catalog.record_host_failure(HostFailureKind::NetworkTimeout);
+    #[test]
+    fn the_host_reports_the_status_it_saw_and_not_the_path_that_produced_it() {
+        // Whatever path a provider lists its catalog from, a 503 is reported the
+        // same way: the host sees a status, and the plugin decided it was fatal.
+        for _path in ["/v1/models", "/models", "/openai/deployments/models"] {
+            let invocation = empty_invocation();
+            invocation.record_response_status(503);
+            assert_eq!(
+                invocation.failure(None).to_string(),
+                "plugin.error.http_status (status=503)"
+            );
+        }
+    }
+
+    #[test]
+    fn a_status_the_host_saw_outranks_the_plugins_own_wording() {
+        let invocation = empty_invocation();
+        invocation.record_response_status(503);
+        // A plugin that repeats the status would add nothing; one that quotes the
+        // body must not get it onto the screen through this path.
         assert_eq!(
-            catalog.failure().to_string(),
-            "Magpie model discovery timed out"
+            invocation
+                .failure(Some("upstream said FAKE_KEY is invalid"))
+                .to_string(),
+            "plugin.error.http_status (status=503)"
         );
-        catalog.record_host_failure(HostFailureKind::NetworkConnect);
+    }
+
+    #[test]
+    fn a_successful_status_means_the_plugin_rejected_the_content_itself() {
+        let invocation = empty_invocation();
+        invocation.record_response_status(200);
         assert_eq!(
-            catalog.failure().to_string(),
-            "Magpie model discovery connection failed"
+            invocation.failure(None).to_string(),
+            "plugin.error.invalid_response"
         );
-        assert!(catalog.observe_catalog_response(
-            "http://127.0.0.1:3425",
-            &reqwest::Method::GET,
-            "/v1/models",
-            200,
-        ));
         assert_eq!(
-            catalog.failure().to_string(),
-            "Magpie model discovery returned an invalid response"
+            invocation
+                .failure(Some("the model list was empty"))
+                .to_string(),
+            "the model list was empty",
+            "the plugin judges content it read itself"
+        );
+        // Only statuses that mean "this answer is unusable" name themselves.
+        for status in [199_u16, 302, 404, 500] {
+            let invocation = empty_invocation();
+            invocation.record_response_status(status);
+            assert_eq!(
+                invocation.failure(None).to_string(),
+                if (300..=599).contains(&status) {
+                    format!("plugin.error.http_status (status={status})")
+                } else {
+                    "plugin.error.failed".into()
+                },
+                "status {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn transport_failures_outrank_a_status_the_host_also_saw() {
+        let invocation = empty_invocation();
+        invocation.record_response_status(500);
+        invocation.record_host_failure(HostFailureKind::NetworkTimeout);
+        assert_eq!(
+            invocation.failure(None).to_string(),
+            "plugin.error.network_timeout"
         );
     }
 }

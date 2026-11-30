@@ -64,12 +64,10 @@ const HOST_CALL: &str = "plugin host call";
 /// lines they return.
 pub(super) type StreamLines = Arc<Mutex<mpsc::Receiver<Result<String>>>>;
 
-/// A prepared plugin network call: everything `fetch`/`stream_open` needs to
-/// run it and attribute the response.
+/// A prepared plugin network call: the request to send, its optional deadline,
+/// and the call recorder it was claimed for.
 pub(super) struct NetworkRequest {
     pub(super) request: reqwest::RequestBuilder,
-    pub(super) origin: url::Url,
-    pub(super) method: reqwest::Method,
     pub(super) timeout: Option<Duration>,
     pub(super) recorder: Option<CallRecorder>,
 }
@@ -364,8 +362,6 @@ impl HostContext {
         params: &Value,
     ) -> Result<NetworkRequest> {
         let raw_url = wire::required_str(params, "url", HOST_CALL)?;
-        let url = url::Url::parse(raw_url)
-            .map_err(|error| Error::context("invalid plugin network URL".to_owned(), error))?;
         let method = params
             .get("method")
             .and_then(Value::as_str)
@@ -384,12 +380,10 @@ impl HostContext {
         let body = params.get("body").and_then(Value::as_str);
         let timeout = parse_timeout_ms(params)?;
         let (request, recorder) = self
-            .prepare_request(invocation, raw_url, method.clone(), &headers, body)
+            .prepare_request(invocation, raw_url, method, &headers, body)
             .await?;
         Ok(NetworkRequest {
             request,
-            origin: url,
-            method,
             timeout,
             recorder,
         })
@@ -398,14 +392,10 @@ impl HostContext {
     async fn fetch(&self, invocation: &InvocationState, params: Value) -> Result<Value> {
         let NetworkRequest {
             request,
-            origin: url,
-            method,
             timeout,
             recorder,
+            ..
         } = self.request(invocation, &params).await?;
-        let origin = origin::request_origin(&url)?;
-        // Magpie's model discovery is the one call whose status the app reports
-        // as `catalogError`; every other status is the plugin's own business.
         let timeout = timeout.map_or(NETWORK_REQUEST_TIMEOUT, |requested| {
             requested.min(NETWORK_REQUEST_TIMEOUT)
         });
@@ -415,13 +405,12 @@ impl HostContext {
             response = request.send() => response.map_err(|error| provider_error(invocation, error))?,
         };
         let status = response.status().as_u16();
+        // The host reports the status and hands the body back unchanged: which
+        // request was the provider's catalog lookup, and whether the body parses,
+        // is the plugin's judgement, not the host's.
+        invocation.record_response_status(status);
         if let Some(recorder) = &recorder {
             recorder.response_headers(status).await;
-        }
-        if invocation.observe_catalog_response(&origin, &method, url.path(), status)
-            && !response.status().is_success()
-        {
-            return Ok(serde_json::json!({"status": status, "headers": {}, "body": ""}));
         }
         if response
             .content_length()
@@ -458,8 +447,6 @@ impl HostContext {
     async fn stream_open(&self, invocation: &InvocationState, params: Value) -> Result<Value> {
         let NetworkRequest {
             request,
-            origin: _,
-            method: _,
             timeout,
             recorder,
         } = self.request(invocation, &params).await?;
@@ -482,6 +469,7 @@ impl HostContext {
             response = request.send() => response.map_err(|error| provider_error(invocation, error))?,
         };
         let status = response.status().as_u16();
+        invocation.record_response_status(status);
         if let Some(recorder) = &recorder {
             recorder.response_headers(status).await;
         }
