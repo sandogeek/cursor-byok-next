@@ -163,7 +163,7 @@ nsh package --target macos
 - [x] 协议调试器：`crates/cursor-capture/`（见 `apps/desktop/docs/CURSOR_CAPTURE.md`）
 - [x] 接管页 UI（`src/ui/` + `src/screens/Cursor.tsx`）
 - [x] Magpie 插件目录（`src/plugins/` + `src/screens/Plugins.tsx`，见 `apps/desktop/docs/PLUGIN_CATALOG.md`）
-- [x] 插件配置页卡片网格（`plugins.card.*` + `ui/Sheet.tsx`，见 `apps/desktop/docs/PLUGIN_CARD_UI.md`）
+- [x] 插件配置页卡片网格 + 插件自管业务页面（`plugins.card.meta` + `plugin.business` 桥，见 `apps/desktop/docs/PLUGIN_CARD_UI.md`、`PLUGIN_DECLARATIVE_UI.md` §5.3）
 - [x] 界面语言（`locales/` + `nsh/i18n`，见 `apps/desktop/docs/I18N.md`）
 - [ ] 协议字段分析（`docs/protocol/`）
 - [x] local loop 服务端接入（`set_backend_addr`）：只做 `InferenceService/RunInferenceSSE` + `BidiService/BidiAppend`；`AgentService/Run*` 属 backend loop，不接管（见 `docs/protocol/cursor-agent-loop-routing.md`、`apps/desktop/docs/LOCAL_LOOP.md`）

@@ -5,7 +5,6 @@ import type {
   LocalizedText,
   PluginActionDecl,
   PluginCommandResult,
-  PluginFormResult,
   PluginInfo,
   PluginPackagePreview,
   PluginSnapshot,
@@ -15,31 +14,14 @@ import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Menu, MenuItem } from "../ui/Menu";
-import { Sheet } from "../ui/Sheet";
-import type { JsonValue } from "../ui/pluginViewProtocol";
-import { PluginViewTree } from "../ui/PluginViewTree";
 import { Switch } from "../ui/Switch";
 import { localized } from "../ui/localized";
 import { colorMotion, controlMotion, motion } from "../ui/motion";
 import { StatusBadge, Surface } from "../ui/Surface";
-import {
-  buildManifestCatalogTree,
-  buildManifestFormTree,
-  formFieldStorageKey,
-  parseManifestEvent,
-} from "./pluginManifestView";
 import { PluginView, type PluginViewSessionClient } from "./PluginView";
 
 export interface PluginCatalog {
   snapshot(): Promise<PluginSnapshot>;
-  submitForm(
-    pluginId: string,
-    resourceType: string,
-    methodId: string,
-    values: Array<{ id: string; value: string }>,
-  ): Promise<PluginFormResult>;
-  deleteResource(pluginId: string, resourceType: string, resourceId: string): Promise<PluginSnapshot>;
-  refreshCatalog(pluginId: string, providerId: string): Promise<PluginSnapshot>;
   updateBundledPlugin?(pluginId: string): Promise<PluginSnapshot>;
   invokeCommand?(pluginId: string, methodId: string, paramsJson?: string): Promise<PluginCommandResult>;
   previewPackage?(archivePath: string): Promise<PluginPackagePreview>;
@@ -134,9 +116,6 @@ function PluginCard(props: {
   plugin: () => PluginInfo;
   catalog: PluginCatalog;
   busy: () => boolean;
-  formValues: () => Record<string, string>;
-  onOpenAdd: () => void;
-  onOpenManage: () => void;
   onSnapshot: (snapshot: PluginSnapshot) => void;
   onNotice: (notice: NoticeState) => void;
   onError: (message: string) => void;
@@ -152,7 +131,6 @@ function PluginCard(props: {
   const storageError = () => resources().find((item) => item.storageError)?.storageError;
   const accountCount = () => resources().reduce((total, item) => total + item.resources.length, 0);
   const modelCount = () => providers().reduce((total, item) => total + item.models.length, 0);
-  const addable = () => resources().some((item) => item.add.length > 0);
   const subtitle = () =>
     providers().map((item) => localized(item.displayName)).filter(Boolean).join(" · ") || plugin().id;
   const statusLabel = () =>
@@ -233,18 +211,6 @@ function PluginCard(props: {
 
       <View class="w-full flex-row items-center gap-2">
         <View class="min-w-0 flex-1 flex-row items-center gap-2">
-          <If when={addable()}>
-            <Button
-              label={t("plugins.card.addAccount")}
-              variant="primary"
-              size="sm"
-              disabled={props.busy() || !plugin().runtimeReady}
-              onPress={props.onOpenAdd}
-            />
-          </If>
-          <If when={configured() || accountCount() > 0 || Boolean(storageError())}>
-            <Button label={t("plugins.card.manageAccounts")} size="sm" disabled={props.busy()} onPress={props.onOpenManage} />
-          </If>
           <Each of={cardButtons()} key={(action) => action.id}>
             {(action) => (
               <Button
@@ -321,11 +287,6 @@ export function Plugins(props: {
   const state = resource(() => props.catalog.snapshot(), { initialValue: emptySnapshot });
   const busy = signal(false);
   const error = signal("");
-  const formValues = signal<Record<string, string>>({});
-  const addTarget = signal<string | null>(null);
-  const manageTarget = signal<string | null>(null);
-  const activeManifestAction = signal<string | null>(null);
-  const removing = signal<{ pluginId: string; resourceType: string; resourceId: string } | null>(null);
   const archivePath = signal("");
   const pendingInstall = signal<{
     path: string;
@@ -342,13 +303,21 @@ export function Plugins(props: {
   const current = () => state() ?? emptySnapshot;
   const hasPlugins = () => current().plugins.length > 0;
   const canInstall = () => Boolean(props.catalog.previewPackage && props.catalog.installPackage);
-  const pluginById = (pluginId: string | null) =>
-    pluginId === null ? undefined : current().plugins.find((item) => item.id === pluginId);
+  let viewWasOpen = false;
 
   // The path dialog is opened from the page header, so a stale failure from a
   // previous attempt must not greet the next one.
   effect(() => {
     if (props.installOpen()) error.set("");
+  });
+
+  // Resource and catalog mutations happen inside the plugin's own view VM. The
+  // card summary is read again exactly once, when the view closes, so accounts,
+  // models and the configured/degraded badge match what the view just showed.
+  effect(() => {
+    const open = props.view() !== null;
+    if (viewWasOpen && !open) state.refetch();
+    viewWasOpen = open;
   });
 
   const setNotice = (pluginId: string, message: LocalizedText, level: string) => {
@@ -366,102 +335,6 @@ export function Plugins(props: {
       state.refetch();
     } finally {
       busy.set(false);
-    }
-  };
-
-  const submitResource = (
-    plugin: PluginInfo,
-    resourceType: string,
-    methodId: string,
-    fields: Array<{ id: string; required: boolean; label: LocalizedText }>,
-  ) => {
-    if (busy()) return;
-    const values = fields.map((field) => ({
-      id: field.id,
-      value: (formValues()[formFieldStorageKey(plugin.id, resourceType, field.id)] ?? "").trim(),
-    }));
-    const missing = fields.find(
-      (field) => field.required && !values.find((value) => value.id === field.id)?.value,
-    );
-    if (missing) {
-      error.set(t("plugins.form.required", { field: localized(missing.label) }));
-      return;
-    }
-    const token = `submit:${resourceType}:${methodId}`;
-    activeManifestAction.set(token);
-    busy.set(true);
-    error.set("");
-    void (async () => {
-      try {
-        await props.catalog.submitForm(plugin.id, resourceType, methodId, values);
-        state.mutate(await props.catalog.snapshot());
-        addTarget.set(null);
-      } catch (cause) {
-        error.set(errorText(cause));
-      } finally {
-        activeManifestAction.set(null);
-        busy.set(false);
-      }
-    })();
-  };
-
-  const handleManifestEvent = (
-    pluginId: string,
-    _nodeId: string,
-    handlerId: string,
-    data?: Record<string, JsonValue>,
-  ) => {
-    // Manifest handlers are action tokens produced by `pluginManifestView.ts`, not
-    // SDK handler IDs from the plugin VM.
-    const parsed = parseManifestEvent(handlerId, data);
-    const plugin = pluginById(pluginId);
-    if (!parsed || !plugin) return;
-    switch (parsed.kind) {
-      case "change":
-        formValues.update((currentValues) => ({ ...currentValues, [parsed.fieldKey]: parsed.value }));
-        break;
-      case "submit": {
-        const resourceDef = (plugin.resources ?? []).find((item) => item.resourceType === parsed.resourceType);
-        const methodDef = resourceDef?.add.find((item) => item.id === parsed.methodId);
-        if (methodDef) submitResource(plugin, parsed.resourceType, parsed.methodId, methodDef.fields);
-        break;
-      }
-      case "refresh":
-        if (busy()) return;
-        activeManifestAction.set(`refresh:${parsed.providerId}`);
-        busy.set(true);
-        error.set("");
-        void (async () => {
-          try {
-            state.mutate(await props.catalog.refreshCatalog(plugin.id, parsed.providerId));
-          } catch (cause) {
-            error.set(errorText(cause));
-          } finally {
-            activeManifestAction.set(null);
-            busy.set(false);
-          }
-        })();
-        break;
-      case "remove":
-        if (busy()) return;
-        removing.set({ pluginId: plugin.id, resourceType: parsed.resourceType, resourceId: parsed.resourceId });
-        break;
-      case "retry":
-        if (busy()) return;
-        activeManifestAction.set("retry");
-        busy.set(true);
-        error.set("");
-        void (async () => {
-          try {
-            state.mutate(await props.catalog.snapshot());
-          } catch (cause) {
-            error.set(errorText(cause));
-          } finally {
-            activeManifestAction.set(null);
-            busy.set(false);
-          }
-        })();
-        break;
     }
   };
 
@@ -509,9 +382,6 @@ export function Plugins(props: {
         }
       : undefined;
 
-  const addPlugin = () => pluginById(addTarget());
-  const managePlugin = () => pluginById(manageTarget());
-
   return (
     <View class="min-h-0 flex-1 gap-4">
       <If when={props.view()}>
@@ -558,15 +428,6 @@ export function Plugins(props: {
                   plugin={plugin}
                   catalog={props.catalog}
                   busy={busy}
-                  formValues={formValues}
-                  onOpenAdd={() => {
-                    error.set("");
-                    addTarget.set(plugin().id);
-                  }}
-                  onOpenManage={() => {
-                    error.set("");
-                    manageTarget.set(plugin().id);
-                  }}
                   onSnapshot={(snapshot) => state.mutate(snapshot)}
                   onNotice={(notice) => setNotice(plugin().id, notice.message, notice.level)}
                   onError={(message) => error.set(message)}
@@ -620,69 +481,6 @@ export function Plugins(props: {
           <Text role="alert" class="text-sm text-warning">{error()}</Text>
         </If>
       </Dialog>
-
-      <Dialog
-        open={addPlugin() !== undefined}
-        title={t("plugins.card.addTitle", { name: addPlugin()?.name ?? "" })}
-        cancelLabel={t("common.close")}
-        onCancel={() => addTarget.set(null)}
-      >
-        <Scroll style={{ maxHeight: 420 }} contentClass="gap-3 pb-1">
-          <If when={addPlugin()}>
-            <PluginViewTree
-              tree={() => {
-                const plugin = addPlugin();
-                return plugin ? buildManifestFormTree(plugin, formValues(), busy(), activeManifestAction()) : null;
-              }}
-              loadingTimeoutMs={null}
-              onEvent={(nodeId, handlerId, data) =>
-                handleManifestEvent(addPlugin()?.id ?? "", nodeId, handlerId, data)}
-            />
-          </If>
-          <If when={error()}>
-            <Text role="alert" class="text-sm text-warning">{error()}</Text>
-          </If>
-        </Scroll>
-      </Dialog>
-
-      <Sheet
-        open={managePlugin() !== undefined}
-        title={managePlugin() ? t("plugins.card.manageTitle", { name: managePlugin()!.name }) : ""}
-        description={managePlugin()?.author ?? undefined}
-        onClose={() => manageTarget.set(null)}
-      >
-        <Scroll class="min-h-0 flex-1" contentClass="gap-4 px-5 pb-5">
-          <If when={managePlugin()}>
-            <PluginViewTree
-              tree={() => {
-                const plugin = managePlugin();
-                return plugin ? buildManifestCatalogTree(plugin, busy(), activeManifestAction()) : null;
-              }}
-              loadingTimeoutMs={null}
-              onEvent={(nodeId, handlerId, data) =>
-                handleManifestEvent(managePlugin()?.id ?? "", nodeId, handlerId, data)}
-            />
-          </If>
-          <If when={error()}>
-            <Text role="alert" class="text-sm text-warning">{error()}</Text>
-          </If>
-        </Scroll>
-      </Sheet>
-
-      <Dialog
-        open={removing() !== null}
-        title={t("plugins.dialog.remove.title")}
-        description={t("plugins.dialog.remove.body")}
-        cancelLabel={t("common.cancel")}
-        confirmLabel={t("common.remove")}
-        onCancel={() => removing.set(null)}
-        onConfirm={() => {
-          const target = removing();
-          removing.set(null);
-          if (!target) return;
-          void perform(() => props.catalog.deleteResource(target.pluginId, target.resourceType, target.resourceId));
-        }}
-      />
 
       <Dialog
         open={pendingInstall() !== null}

@@ -44,6 +44,15 @@ pub(crate) type ViewCommandFn = Arc<
         + Send
         + Sync,
 >;
+/// The host-side business bridge a plugin View may reach: one plugin id, one
+/// operation name (`snapshot` / `submit` / `remove` / `refresh`), one params
+/// object. The host resolves the plugin from the session, so the request
+/// cannot name another plugin.
+pub(crate) type ViewBusinessFn = Arc<
+    dyn Fn(String, String, JsonValue, CancellationToken) -> BoxFuture<'static, Result<JsonValue>>
+        + Send
+        + Sync,
+>;
 pub(crate) type UrlOpenerFn = Arc<dyn Fn(&str) -> Result<()> + Send + Sync>;
 
 enum PushOutcome {
@@ -284,6 +293,7 @@ pub(crate) struct PluginViewRegistry {
     session_index: Mutex<HashMap<String, String>>,
     manifests: RwLock<HashMap<String, Arc<PluginManifest>>>,
     runner: ViewCommandFn,
+    business: ViewBusinessFn,
     url_opener: RwLock<UrlOpenerFn>,
 }
 
@@ -300,7 +310,21 @@ fn fallback_bridge_runtime() -> &'static Runtime {
 }
 
 impl PluginViewRegistry {
+    #[cfg(test)]
     pub(crate) fn with_runner(runner: ViewCommandFn) -> Self {
+        let unavailable: ViewBusinessFn = Arc::new(|_plugin, _operation, _params, _cancel| {
+            Box::pin(async {
+                Err(Error::NotFound(
+                    "business: this view host has no business bridge".into(),
+                ))
+            })
+        });
+        Self::with_business(runner, unavailable)
+    }
+
+    /// Builds the registry the app uses: the plugin worker path and its
+    /// session-scoped business path, both resolved from the owning host.
+    pub(crate) fn new(runner: ViewCommandFn, business: ViewBusinessFn) -> Self {
         let system_open: UrlOpenerFn = Arc::new(|raw_url: &str| {
             open::that(raw_url)
                 .map_err(|error| Error::Runtime(format!("failed to open browser URL: {error}")))
@@ -315,8 +339,14 @@ impl PluginViewRegistry {
             session_index: Mutex::new(HashMap::new()),
             manifests: RwLock::new(HashMap::new()),
             runner,
+            business,
             url_opener: RwLock::new(system_open),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_business(runner: ViewCommandFn, business: ViewBusinessFn) -> Self {
+        Self::new(runner, business)
     }
 
     pub(crate) fn register_manifest(&self, manifest: Arc<PluginManifest>) {
@@ -387,6 +417,7 @@ impl PluginViewRegistry {
         let context = BridgeContext {
             runtime: self.runtime_handle(),
             runner: self.runner(),
+            business: Arc::clone(&self.business),
             url_opener: self.url_opener(),
             url_limiter,
             vm_tx: Arc::new(OnceLock::new()),
@@ -634,6 +665,12 @@ impl PluginViewRegistry {
         Ok(())
     }
 
+    /// Pushes the current business snapshot to a plugin's active View when it
+    /// subscribed to `resources.changed`; the View applies the newest one.
+    pub(crate) fn emit_view_snapshot(&self, plugin_id: &str, payload: &JsonValue) -> Result<()> {
+        self.emit(plugin_id, "resources.changed", payload)
+    }
+
     /// Cancels and closes any active View for `plugin_id` (e.g. during uninstall or update).
     pub(crate) fn close_plugin(&self, plugin_id: &str) {
         let mut to_close: Option<ActiveViewSession> = None;
@@ -749,6 +786,7 @@ impl PluginViewRegistry {
 struct BridgeContext {
     runtime: Handle,
     runner: ViewCommandFn,
+    business: ViewBusinessFn,
     url_opener: UrlOpenerFn,
     url_limiter: Arc<Mutex<UrlLimiter>>,
     vm_tx: Arc<OnceLock<std_mpsc::Sender<VmInbound>>>,
@@ -920,6 +958,7 @@ fn handle_vm_call(
 
     match method {
         "plugin.call" => handle_plugin_call(ctx, id, &payload, reply_to),
+        "plugin.business" => handle_plugin_business(ctx, id, &payload, reply_to),
         "plugin.sub" => handle_plugin_sub(ctx, id, &payload, reply_to),
         "plugin.openUrl" => handle_open_url(ctx, id, &payload, reply_to),
         _ => reply_err(
@@ -1203,9 +1242,316 @@ fn payload_exceeds_limit(value: &JsonValue) -> bool {
     serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() > MAX_BRIDGE_PAYLOAD_BYTES)
 }
 
+/// Checks one business-bridge payload, hands it to the host, and replies with
+/// the operation result. Every stored snapshot change maps a single `seq`, so
+/// a View can drop echoes it already applied.
+fn handle_plugin_business(
+    ctx: &BridgeContext,
+    id: u64,
+    payload: &JsonValue,
+    reply_to: &std_mpsc::Sender<VmInbound>,
+) {
+    let JsonValue::Object(obj) = payload else {
+        reply_err(
+            reply_to,
+            id,
+            "invalid_params: business call payload must be a JSON object",
+        );
+        return;
+    };
+    let mut operation = None;
+    let mut params = JsonValue::Null;
+    for (key, value) in obj {
+        if key == "operation" {
+            let Some(name) = value.as_str() else {
+                reply_err(
+                    reply_to,
+                    id,
+                    "invalid_params: business 'operation' must be a string",
+                );
+                return;
+            };
+            operation = Some(name);
+        } else if key == "params" {
+            params = value.clone();
+        } else {
+            reply_err(
+                reply_to,
+                id,
+                format!("invalid_params: unexpected business field '{key}'"),
+            );
+            return;
+        }
+    }
+    let Some(operation) = operation else {
+        reply_err(
+            reply_to,
+            id,
+            "invalid_params: missing string 'operation' in business call",
+        );
+        return;
+    };
+    let Some(operation) = parse_business_operation(operation) else {
+        reply_err(
+            reply_to,
+            id,
+            format!("denied: business operation '{operation}' is not permitted"),
+        );
+        return;
+    };
+    if let Err(error) = validate_business_params(operation, &params) {
+        reply_err(reply_to, id, format_bridge_error(&error));
+        return;
+    }
+
+    let Some(permit) = reply_permit(ctx, reply_to, id) else {
+        return;
+    };
+    let task = BusinessTask {
+        id,
+        reply_to: reply_to.clone(),
+        permit,
+        business: Arc::clone(&ctx.business),
+        plugin_id: ctx.manifest.id.clone(),
+        view_id: ctx.view_id.clone(),
+        operation,
+        params,
+        seq: Arc::clone(&ctx.seq),
+        session_cancel: ctx.cancel.clone(),
+    };
+    ctx.runtime.spawn(execute_business_task(task));
+}
+
+fn reply_permit(
+    ctx: &BridgeContext,
+    reply_to: &std_mpsc::Sender<VmInbound>,
+    id: u64,
+) -> Option<OwnedSemaphorePermit> {
+    if let Ok(permit) = Arc::clone(&ctx.semaphore).try_acquire_owned() {
+        return Some(permit);
+    }
+    reply_err(reply_to, id, "busy: concurrent plugin call limit reached");
+    None
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BusinessOperation {
+    Snapshot,
+    Submit,
+    Remove,
+    Refresh,
+}
+
+impl BusinessOperation {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Snapshot => "snapshot",
+            Self::Submit => "submit",
+            Self::Remove => "remove",
+            Self::Refresh => "refresh",
+        }
+    }
+}
+
+fn parse_business_operation(raw: &str) -> Option<BusinessOperation> {
+    match raw {
+        "snapshot" => Some(BusinessOperation::Snapshot),
+        "submit" => Some(BusinessOperation::Submit),
+        "remove" => Some(BusinessOperation::Remove),
+        "refresh" => Some(BusinessOperation::Refresh),
+        _ => None,
+    }
+}
+
+fn validate_business_params(operation: BusinessOperation, params: &JsonValue) -> Result<()> {
+    match operation {
+        BusinessOperation::Snapshot => match params {
+            JsonValue::Null => Ok(()),
+            JsonValue::Object(obj) if obj.is_empty() => Ok(()),
+            _ => Err(Error::Config(
+                "invalid_params: snapshot takes no parameters".into(),
+            )),
+        },
+        BusinessOperation::Submit => {
+            let Some(obj) = params.as_object() else {
+                return Err(Error::Config(
+                    "invalid_params: submit params must be a JSON object".into(),
+                ));
+            };
+            expect_object_fields(obj, &["resourceType", "methodId", "values"])?;
+            required_string_field(obj, "resourceType")?;
+            required_string_field(obj, "methodId")?;
+            let Some(values) = obj.get("values").and_then(JsonValue::as_object) else {
+                return Err(Error::Config(
+                    "invalid_params: submit 'values' must be a JSON object".into(),
+                ));
+            };
+            if !values.iter().all(|(_key, value)| value.is_string()) {
+                return Err(Error::Config(
+                    "invalid_params: submit fields must be strings".into(),
+                ));
+            }
+            Ok(())
+        }
+        BusinessOperation::Remove => {
+            let Some(obj) = params.as_object() else {
+                return Err(Error::Config(
+                    "invalid_params: remove params must be a JSON object".into(),
+                ));
+            };
+            expect_object_fields(obj, &["resourceType", "resourceId"])?;
+            required_string_field(obj, "resourceType")?;
+            required_string_field(obj, "resourceId")?;
+            Ok(())
+        }
+        BusinessOperation::Refresh => {
+            let Some(obj) = params.as_object() else {
+                return Err(Error::Config(
+                    "invalid_params: refresh params must be a JSON object".into(),
+                ));
+            };
+            expect_object_fields(obj, &["providerId"])?;
+            required_string_field(obj, "providerId")?;
+            Ok(())
+        }
+    }
+}
+
+fn expect_object_fields(obj: &serde_json::Map<String, JsonValue>, allowed: &[&str]) -> Result<()> {
+    if let Some(key) = obj.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(leak_free(format!(
+            "invalid_params: unexpected business field '{key}'"
+        )));
+    }
+    Ok(())
+}
+
+fn required_string_field(obj: &serde_json::Map<String, JsonValue>, name: &str) -> Result<String> {
+    match obj.get(name) {
+        Some(JsonValue::String(value)) if !value.trim().is_empty() => Ok(value.clone()),
+        Some(JsonValue::String(_)) => Err(leak_free(format!(
+            "invalid_params: '{name}' must not be empty"
+        ))),
+        Some(_) => Err(leak_free(format!(
+            "invalid_params: '{name}' must be a string"
+        ))),
+        None => Err(leak_free(format!("invalid_params: missing '{name}'"))),
+    }
+}
+
+fn leak_free(message: String) -> Error {
+    Error::Config(message)
+}
+
+struct BusinessTask {
+    id: u64,
+    reply_to: std_mpsc::Sender<VmInbound>,
+    permit: OwnedSemaphorePermit,
+    business: ViewBusinessFn,
+    plugin_id: String,
+    view_id: String,
+    operation: BusinessOperation,
+    params: JsonValue,
+    seq: Arc<AtomicU64>,
+    session_cancel: CancellationToken,
+}
+
+async fn execute_business_task(task: BusinessTask) {
+    let BusinessTask {
+        id,
+        reply_to,
+        permit,
+        business,
+        plugin_id,
+        view_id,
+        operation,
+        params,
+        seq,
+        session_cancel,
+    } = task;
+    let started = Instant::now();
+    let call_cancel = session_cancel.child_token();
+    let future = business(
+        plugin_id.clone(),
+        operation.name().to_owned(),
+        params,
+        call_cancel.clone(),
+    );
+
+    let status: &'static str;
+    tokio::select! {
+        biased;
+        () = session_cancel.cancelled() => {
+            call_cancel.cancel();
+            drop(permit);
+            status = "closed";
+            reply_err(&reply_to, id, "closed: plugin view was closed or replaced");
+        }
+        outcome = tokio::time::timeout(std_bridge_timeout(), future) => {
+            if session_cancel.is_cancelled() {
+                call_cancel.cancel();
+                drop(permit);
+                status = "closed";
+                reply_err(&reply_to, id, "closed: plugin view was closed or replaced");
+            } else {
+                drop(permit);
+                match outcome {
+                    Ok(Ok(result)) => {
+                        match serde_json::to_vec(&result) {
+                            Ok(bytes) if bytes.len() <= MAX_BRIDGE_PAYLOAD_BYTES => {
+                                status = "ok";
+                                let seq = seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                reply_ok(&reply_to, id, &json!({ "ok": true, "seq": seq, "snapshot": result }));
+                            }
+                            Ok(_) => {
+                                status = "payload_too_large";
+                                reply_err(&reply_to, id, "payload_too_large: business response exceeds 1 MiB limit");
+                            }
+                            Err(error) => {
+                                status = "error";
+                                reply_err(&reply_to, id, format!("protocol: invalid business result: {error}"));
+                            }
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        status = match error {
+                            Error::Timeout(_) => "timeout",
+                            Error::Busy(_) => "busy",
+                            Error::Cancelled => "closed",
+                            _ => "error",
+                        };
+                        reply_err(&reply_to, id, format_bridge_error(&error));
+                    }
+                    Err(_) => {
+                        call_cancel.cancel();
+                        status = "timeout";
+                        reply_err(&reply_to, id, "timeout: business call timed out");
+                    }
+                }
+            }
+        }
+    }
+
+    tracing::info!(
+        target: "plugin_bridge",
+        plugin_id = %plugin_id,
+        view_id = %view_id,
+        operation = %operation.name(),
+        status,
+        duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "plugin view business call finished"
+    );
+}
+
+/// Business calls get the worker's invocation ceiling: a catalog refresh has its
+/// own network deadline underneath it, and a shorter cap would abort it early.
+fn std_bridge_timeout() -> std::time::Duration {
+    std::time::Duration::from_secs(90)
+}
+
 fn format_bridge_error(error: &Error) -> String {
     match error {
-        Error::Timeout(_) => "timeout: plugin method call timed out".into(),
+        Error::Timeout(_) => "timeout: plugin call timed out".into(),
         Error::Busy(_) => "busy: plugin is busy".into(),
         Error::Cancelled => "closed: plugin view was cancelled".into(),
         Error::NotFound(message)
@@ -1214,7 +1560,7 @@ fn format_bridge_error(error: &Error) -> String {
         | Error::Provider(message)
         | Error::Runtime(message)
         | Error::Storage(message) => sanitize_bridge_message(message),
-        _ => "error: plugin method failed".into(),
+        _ => "error: plugin call failed".into(),
     }
 }
 

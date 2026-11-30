@@ -24,10 +24,10 @@ use super::{
         install::{InstallOutcome, PackagePreview, RestoreRetained, RetainedAction, StagedInstall},
     },
     descriptor::{
-        ActionNotice, CommandExecutionResult, FormFieldKind, ModelSource, PluginDescriptor,
-        PluginModelDescriptor, PluginProviderDescriptor, PluginResourceDescriptor,
-        PluginResourceView, ResourceDefinition, ResourcePresentation, ValidatedProvider,
-        describe_ui, parse_model_id,
+        ActionNotice, CommandExecutionResult, FormFieldKind, ModelSource, PluginBusinessSnapshot,
+        PluginDescriptor, PluginModelDescriptor, PluginProviderDescriptor,
+        PluginResourceDescriptor, PluginResourceView, ResourceDefinition, ResourcePresentation,
+        ValidatedProvider, describe_ui, parse_model_id,
     },
     invocation::WorkerStreamItem,
     manifest::{HOST_DATA_DIR, WhenContext},
@@ -126,13 +126,26 @@ impl PluginHost {
                             .await
                     })
                 });
+            let business_weak = std::sync::Weak::clone(weak);
+            let business: super::view_host::bridge::ViewBusinessFn =
+                Arc::new(move |plugin_id, operation, params, cancellation| {
+                    let weak = std::sync::Weak::clone(&business_weak);
+                    Box::pin(async move {
+                        let Some(inner) = weak.upgrade() else {
+                            return Err(Error::Runtime("plugin host stopped".into()));
+                        };
+                        let host = PluginHost { inner };
+                        host.view_business(&plugin_id, &operation, params, cancellation)
+                            .await
+                    })
+                });
             HostInner {
                 catalog,
                 state: PluginStateStore::new(data),
                 scan: RwLock::new(None),
                 workers: Mutex::new(HashMap::new()),
                 catalogs: CatalogCache::default(),
-                view_registry: Arc::new(PluginViewRegistry::with_runner(runner)),
+                view_registry: Arc::new(PluginViewRegistry::new(runner, business)),
                 operations: Mutex::new(()),
                 command_tokens: Mutex::new(HashMap::new()),
             }
@@ -515,6 +528,82 @@ impl PluginHost {
         self.provider_models(&entry, provider, CatalogRefresh::Forced, None)
             .await;
         Ok(())
+    }
+
+    /// Re-reads the current plugin's resource and catalog state for a picture
+    /// its own View can render. Credentials never appear in it.
+    pub async fn business_snapshot(&self, plugin_id: &str) -> PluginBusinessSnapshot {
+        match self.find_entry(plugin_id).await {
+            Ok(entry) => PluginBusinessSnapshot::from_descriptor(self.descriptor(&entry).await),
+            Err(error) => PluginBusinessSnapshot {
+                runtime_ready: true,
+                runtime_error: Some(error.to_string()),
+                providers: Vec::new(),
+                resources: Vec::new(),
+            },
+        }
+    }
+
+    /// Dispatches one operation from a plugin's own View. The plugin is the
+    /// session's, never a name from the request, so a View cannot reach another
+    /// plugin's resources. Every mutation answers with a fresh business
+    /// snapshot and tells the View the state changed.
+    pub(crate) async fn view_business(
+        &self,
+        plugin_id: &str,
+        operation: &str,
+        params: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> Result<serde_json::Value> {
+        if cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        match operation {
+            "snapshot" => {
+                let snapshot = self.business_snapshot(plugin_id).await;
+                return serde_json::to_value(snapshot).map_err(Error::from);
+            }
+            "submit" => {
+                let object = params
+                    .as_object()
+                    .ok_or_else(|| Error::Config("invalid_params: submit params".into()))?;
+                let resource_type = business_string(object, "resourceType")?;
+                let method_id = business_string(object, "methodId")?;
+                let values = object
+                    .get("values")
+                    .cloned()
+                    .ok_or_else(|| Error::Config("invalid_params: missing 'values'".into()))?;
+                self.form_submit(plugin_id, &resource_type, &method_id, values)
+                    .await?;
+            }
+            "remove" => {
+                let object = params
+                    .as_object()
+                    .ok_or_else(|| Error::Config("invalid_params: remove params".into()))?;
+                let resource_type = business_string(object, "resourceType")?;
+                let resource_id = business_string(object, "resourceId")?;
+                self.delete_resource(plugin_id, &resource_type, &resource_id)
+                    .await?;
+            }
+            "refresh" => {
+                let object = params
+                    .as_object()
+                    .ok_or_else(|| Error::Config("invalid_params: refresh params".into()))?;
+                let provider_id = business_string(object, "providerId")?;
+                self.refresh_catalog(plugin_id, &provider_id).await?;
+            }
+            other => {
+                return Err(Error::Config(format!(
+                    "denied: business operation '{other}' is not permitted"
+                )));
+            }
+        }
+        let snapshot = self.business_snapshot(plugin_id).await;
+        let payload = serde_json::to_value(snapshot)?;
+        self.inner
+            .view_registry
+            .emit_view_snapshot(plugin_id, &payload)?;
+        Ok(payload)
     }
 
     /// Every model of every configured provider, in plugin-declared order.
@@ -1288,6 +1377,22 @@ fn resource_storage_error(plugin_id: &str, error: &Error) -> String {
         "plugin resource storage unavailable"
     );
     super::text("plugin.error.storage_unreadable")
+}
+
+fn business_string(
+    object: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Result<String> {
+    match object.get(name) {
+        Some(serde_json::Value::String(value)) if !value.trim().is_empty() => Ok(value.clone()),
+        Some(serde_json::Value::String(_)) => Err(Error::Config(format!(
+            "invalid_params: '{name}' must not be empty"
+        ))),
+        Some(_) => Err(Error::Config(format!(
+            "invalid_params: '{name}' must be a string"
+        ))),
+        None => Err(Error::Config(format!("invalid_params: missing '{name}'"))),
+    }
 }
 
 fn find_provider<'a>(entry: &'a PluginEntry, provider_id: &str) -> Result<&'a ValidatedProvider> {

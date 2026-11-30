@@ -274,6 +274,30 @@ pub struct PluginDescriptor {
     pub actions: Vec<PluginActionDescriptor>,
 }
 
+/// What a plugin's own View may read about its business state.
+///
+/// It is derived from [`PluginDescriptor`] and therefore carries no saved
+/// credentials: `privateData` only ever reaches the plugin worker.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginBusinessSnapshot {
+    pub runtime_ready: bool,
+    pub runtime_error: Option<String>,
+    pub providers: Vec<PluginProviderDescriptor>,
+    pub resources: Vec<PluginResourceDescriptor>,
+}
+
+impl PluginBusinessSnapshot {
+    pub(crate) fn from_descriptor(descriptor: PluginDescriptor) -> Self {
+        Self {
+            runtime_ready: descriptor.runtime_ready,
+            runtime_error: descriptor.runtime_error,
+            providers: descriptor.providers,
+            resources: descriptor.resources,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginViewDescriptor {

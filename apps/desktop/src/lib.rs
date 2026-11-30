@@ -48,13 +48,13 @@ use self::harness::{
 };
 use self::plugins::{
     ActionTarget as HostActionTarget, CommandExecutionResult as HostCommandResult,
-    FormSubmitResponse as HostFormSubmit, PackagePreview as HostPackagePreview,
-    PermissionChangeKind as HostPermissionChangeKind, PermissionDiff as HostPermissionDiff,
-    PermissionFingerprint as HostPermissionFingerprint, PluginActionDescriptor as HostAction,
-    PluginDescriptor as HostPlugin, PluginHost, PluginModelDescriptor as HostModel,
-    PluginProviderDescriptor as HostProvider, PluginResourceDescriptor as HostResource,
-    PluginResourceView as HostResourceView, PluginSnapshot as HostSnapshot,
-    PluginViewDescriptor as HostView, ResourceState as HostResourceState,
+    PackagePreview as HostPackagePreview, PermissionChangeKind as HostPermissionChangeKind,
+    PermissionDiff as HostPermissionDiff, PermissionFingerprint as HostPermissionFingerprint,
+    PluginActionDescriptor as HostAction, PluginDescriptor as HostPlugin, PluginHost,
+    PluginModelDescriptor as HostModel, PluginProviderDescriptor as HostProvider,
+    PluginResourceDescriptor as HostResource, PluginResourceView as HostResourceView,
+    PluginSnapshot as HostSnapshot, PluginViewDescriptor as HostView,
+    ResourceState as HostResourceState,
 };
 
 /// The crate's UI set (`nsh.json` `"rust"`).
@@ -619,16 +619,6 @@ impl From<HostResourceView> for PluginResourceView {
     }
 }
 
-impl From<HostFormSubmit> for PluginFormResult {
-    fn from(value: HostFormSubmit) -> Self {
-        Self {
-            added: saturating::u32_from_usize(value.added),
-            updated: saturating::u32_from_usize(value.updated),
-            model_sync_error: value.model_sync_error,
-        }
-    }
-}
-
 impl From<HostView> for PluginViewDecl {
     fn from(value: HostView) -> Self {
         Self {
@@ -869,17 +859,6 @@ pub struct PluginResourceView {
     pub description: LocalizedText,
 }
 
-/// Result of submitting a plugin form.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct PluginFormResult {
-    /// Newly created resources.
-    pub added: u32,
-    /// Updated existing resources.
-    pub updated: u32,
-    /// Catalog refresh error after the resource was saved, if any.
-    pub model_sync_error: Option<String>,
-}
-
 /// One view entry declared in a plugin manifest.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct PluginViewDecl {
@@ -950,15 +929,6 @@ pub struct PluginPackagePreview {
     pub archive_sha256: String,
 }
 
-/// One form field value.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct PluginFormValue {
-    /// Field id.
-    pub id: String,
-    /// Submitted text.
-    pub value: String,
-}
-
 /// Plugin catalog and Magpie gateway configuration.
 ///
 /// Create one and keep it for the app's lifetime: it owns plugin workers.
@@ -990,53 +960,6 @@ impl Plugins {
         let inner = this.with(|plugins| Arc::clone(&plugins.inner));
         start_backend((*inner).clone());
         Ok(inner.snapshot().await.into())
-    }
-
-    /// Submits a plugin form. Magpie uses this to save a gateway.
-    pub async fn submit_form(
-        this: Instance<Self>,
-        plugin_id: String,
-        resource_type: String,
-        method_id: String,
-        values: Vec<PluginFormValue>,
-    ) -> Result<PluginFormResult, plugins::Error> {
-        let mut object = serde_json::Map::new();
-        for value in values {
-            object.insert(value.id, serde_json::Value::String(value.value));
-        }
-        this.with(|plugins| Arc::clone(&plugins.inner))
-            .form_submit(
-                &plugin_id,
-                &resource_type,
-                &method_id,
-                serde_json::Value::Object(object),
-            )
-            .await
-            .map(Into::into)
-    }
-
-    /// Removes a saved plugin resource.
-    pub async fn delete_resource(
-        this: Instance<Self>,
-        plugin_id: String,
-        resource_type: String,
-        resource_id: String,
-    ) -> Result<PluginSnapshot, plugins::Error> {
-        let host = this.with(|plugins| Arc::clone(&plugins.inner));
-        host.delete_resource(&plugin_id, &resource_type, &resource_id)
-            .await?;
-        Ok(host.snapshot().await.into())
-    }
-
-    /// Refreshes a live catalog without changing resources.
-    pub async fn refresh_catalog(
-        this: Instance<Self>,
-        plugin_id: String,
-        provider_id: String,
-    ) -> Result<PluginSnapshot, plugins::Error> {
-        let host = this.with(|plugins| Arc::clone(&plugins.inner));
-        host.refresh_catalog(&plugin_id, &provider_id).await?;
-        Ok(host.snapshot().await.into())
     }
 
     /// Previews a local `.byokplugin` archive and computes its permission fingerprint and diff.

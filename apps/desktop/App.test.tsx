@@ -80,14 +80,15 @@ const magpieReady: PluginSnapshot = {
       }],
     }],
     actions: [{
-      id: "open-overview",
+      id: "open-gateways",
       placement: "action",
-      displayName: { "en-US": "Workspace View…", "zh-CN": "工作区视图…" },
+      displayName: { "en-US": "Manage gateways…", "zh-CN": "管理网关…" },
       visible: true,
       enabled: true,
       targetType: "view",
-      targetId: "overview",
+      targetId: "gateways",
     }],
+    views: [{ id: "gateways", displayName: { "en-US": "Gateways", "zh-CN": "网关管理" } }],
   }],
 };
 
@@ -194,26 +195,6 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
           calls.push(`appearance:${appearance}`);
         },
         "plugins.snapshot": () => catalog,
-        "plugins.submitForm": () => {
-          calls.push("submitForm");
-          return { added: 1, updated: 0 };
-        },
-        "plugins.deleteResource": ({ resourceId }: { resourceId: string }) => {
-          calls.push(`delete:${resourceId}`);
-          catalog = {
-            ...catalog,
-            plugins: catalog.plugins.map((plugin) => ({
-              ...plugin,
-              resources: plugin.resources.map((resource) => ({ ...resource, resources: [] })),
-              providers: plugin.providers.map((provider) => ({ ...provider, configured: false, models: [] })),
-            })),
-          };
-          return catalog;
-        },
-        "plugins.refreshCatalog": () => {
-          calls.push("refreshCatalog");
-          return catalog;
-        },
         "plugins.invokeCommand": ({ pluginId, methodId }: { pluginId: string; methodId: string }) => {
           calls.push(`command:${pluginId}:${methodId}`);
           return { notice: { level: "success", message: { "en-US": "Synced", "zh-CN": "已同步" } } };
@@ -256,7 +237,7 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
           const seenKey = `polled:${sessionId}`;
           if (calls.includes(seenKey)) return [];
           calls.push(seenKey);
-          const viewId = sessionId.split(":")[1] ?? "overview";
+          const viewId = sessionId.split(":")[1] ?? "gateways";
           return [
             JSON.stringify({
               type: "ui.render",
@@ -389,14 +370,13 @@ test("代理与设置不一致时显示降级状态", async () => {
   expect(app.texts()).toContain("本地代理与 Cursor 配置不一致，请刷新状态或重新开启接管。");
 });
 
-test("插件卡片按状态显示胶囊、计数、作者与入口", async () => {
+test("插件卡片按状态显示胶囊、计数、作者与声明入口", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready, [], magpieReady));
   await app.press("插件配置");
   expect(app.texts()).toContain("已配置");
   expect(app.texts()).toContain("1 个账号 · 1 个模型");
   expect(app.texts()).toContain("@leookun");
-  expect(app.texts()).toContain("添加账号");
-  expect(app.texts()).toContain("账号管理");
+  expect(app.texts()).toContain("管理网关…");
   expect(app.texts()).toContain("更多操作");
   await app.press("更多操作");
   expect(app.texts()).toContain("v0.1.0");
@@ -417,55 +397,64 @@ test("插件卡片按状态显示胶囊、计数、作者与入口", async () =>
   expect(degraded.texts()).toContain("状态异常");
   expect(degraded.texts()).toContain("0 个账号 · 0 个模型");
   expect(degraded.texts()).toContain("插件虚拟机初始化失败");
-  expect(degraded.texts()).not.toContain("添加账号");
-  expect(degraded.texts()).not.toContain("账号管理");
 });
 
-test("插件页显示 Magpie 目录且不含密钥", async () => {
+test("插件页按声明动作打开网关视图，卡片不含密钥", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(ready, calls, magpieReady));
   await app.press("插件配置");
   expect(app.texts()).toContain("Magpie");
   expect(app.texts()).toContain("1 个账号 · 1 个模型");
-  await app.press("账号管理");
-  expect(app.texts()).toContain("GPT-5");
-  expect(app.texts()).toContain("plugin:dev.cursorbyoknext.plugins.magpie/magpie/resource-1/openai/gpt-5");
-  expect(app.texts()).toContain("1 个模型 · 已加入 Cursor 模型选择器");
   expect(app.texts().join("\n")).not.toContain("sk-");
   expect(app.texts().join("\n")).not.toContain("privateData");
-  await app.press("刷新目录");
-  expect(calls).toEqual(["refreshCatalog"]);
+  await app.press("管理网关…");
+  expect(calls).toContain("view:dev.cursorbyoknext.plugins.magpie:gateways");
+  await app.waitUntil(() => app.texts().includes("Declarative:gateways:0"));
+  expect(app.texts()).toContain("管理网关…");
 });
 
-test("插件页刷新目录进行中时仅刷新按钮显示加载且禁用保存与视图入口", async () => {
-  const calls: string[] = [];
-  const setup = options(ready, calls, magpieReady);
-  let finishRefresh: ((snapshot: PluginSnapshot) => void) | undefined;
-  (setup.host.handlers as Record<string, unknown>)["plugins.refreshCatalog"] = () => {
-    calls.push("refreshCatalog");
-    return new Promise<PluginSnapshot>((resolve) => {
-      finishRefresh = resolve;
-    });
+test("未声明视图的插件没有管理入口", async () => {
+  const silent: PluginSnapshot = {
+    runtimeReady: true,
+    plugins: [{
+      id: "dev.example.sync",
+      name: "ThirdPartySync",
+      version: "0.3.0",
+      icon: "",
+      origin: "user_installed",
+      runtimeReady: true,
+      providers: [],
+      resources: [],
+      views: [],
+      actions: [],
+    }],
+  };
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], silent));
+  await app.press("插件配置");
+  expect(app.texts()).toContain("ThirdPartySync");
+  expect(app.texts()).toContain("更多操作");
+  expect(app.texts()).not.toContain("管理网关…");
+  expect(app.texts()).not.toContain("添加账号");
+  expect(app.texts()).not.toContain("账号管理");
+});
+
+test("返回卡片列表时重新读取一次插件摘要", async () => {
+  const setup = options(ready, [], magpieReady);
+  let snapshots = 0;
+  const snapshot = setup.host.handlers["plugins.snapshot"] as () => PluginSnapshot;
+  setup.host.handlers["plugins.snapshot"] = () => {
+    snapshots += 1;
+    return snapshot();
   };
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("插件配置");
-  await app.press("账号管理");
-  const pressing = app.press("刷新目录");
-  try {
-    await app.waitUntil(() => app.texts().includes("处理中…"));
-    expect(calls).toEqual(["refreshCatalog"]);
-    expect(app.enabled("工作区视图…")).toBe(false);
-    expect(app.texts()).toContain("处理中…");
-  } finally {
-    finishRefresh?.(magpieReady);
-    await pressing;
-  }
-  await app.waitUntil(() => app.enabled("工作区视图…"));
-  expect(app.texts()).toContain("刷新目录");
-  expect(app.texts()).not.toContain("操作响应超时，已重置状态。");
-  await app.keyboard.press("Escape");
-  await app.press("添加账号");
-  expect(app.enabled("保存连接")).toBe(true);
+  expect(snapshots).toBe(1);
+  await app.press("管理网关…");
+  await app.waitUntil(() => app.texts().includes("Declarative:gateways:0"));
+  expect(snapshots).toBe(1);
+  await app.press("返回");
+  await app.waitUntil(() => app.texts().includes("1 个账号 · 1 个模型"));
+  expect(snapshots).toBe(2);
 });
 
 test("插件虚拟机加载失败可重试", async () => {
@@ -487,13 +476,13 @@ test("安装插件入口在标题栏，打开插件视图时隐藏", async () =>
   const app = await open("./test-fixtures/App.tsx", options(ready, [], magpieReady));
   await app.press("插件配置");
   expect(app.shows("安装插件")).toBe(true);
-  await app.press("工作区视图…");
+  await app.press("管理网关…");
   expect(app.shows("安装插件")).toBe(false);
   await app.press("返回");
   expect(app.shows("安装插件")).toBe(true);
 });
 
-test("网关数据读取失败时不显示首次配置的空状态", async () => {
+test("网关数据读取失败时卡片显示降级且视图入口仍可用", async () => {
   const plugin = magpieReady.plugins[0]!;
   const gatewayType = plugin.resources[0]!;
   const app = await open("./test-fixtures/App.tsx", options(ready, [], {
@@ -502,12 +491,7 @@ test("网关数据读取失败时不显示首次配置的空状态", async () =>
   }));
   await app.press("插件配置");
   expect(app.texts()).toContain("状态异常");
-  await app.press("账号管理");
-  expect(app.texts()).toContain("无法读取已保存的网关");
-  expect(app.texts()).not.toContain("还没有 Magpie 网关。填写地址和 API 密钥后保存。");
-  await app.keyboard.press("Escape");
-  await app.press("添加账号");
-  expect(app.enabled("保存连接")).toBe(false);
+  expect(app.texts()).toContain("管理网关…");
 });
 
 test("界面语言跟随设备，切换后立即翻译并记住选择", async () => {
@@ -804,7 +788,7 @@ test("插件页可打开声明式视图、交互并安全返回卡片", async ()
       JSON.stringify({
         type: "ui.render",
         version: 1,
-        viewId: "overview",
+        viewId: "gateways",
         rev: 1,
         tree: {
           type: "Stack",
@@ -825,7 +809,7 @@ test("插件页可打开声明式视图、交互并安全返回卡片", async ()
       JSON.stringify({
         type: "ui.patch",
         version: 1,
-        viewId: "overview",
+        viewId: "gateways",
         baseRev: 1,
         rev: 2,
         ops: [
@@ -839,14 +823,14 @@ test("插件页可打开声明式视图、交互并安全返回卡片", async ()
 
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("插件配置");
-  await app.press("工作区视图…");
-  expect(app.texts()).toContain("工作区视图…");
+  await app.press("管理网关…");
+  expect(app.texts()).toContain("管理网关…");
   expect(app.texts()).toContain("Declarative:1");
   expect(app.texts()).not.toContain("Declarative:0");
   await app.press("增量更新");
-  expect(calls).toContain("viewDispatch:dev.cursorbyoknext.plugins.magpie:overview:session-1:2:h_inc");
+  expect(calls).toContain("viewDispatch:dev.cursorbyoknext.plugins.magpie:gateways:session-1:2:h_inc");
   await app.press("返回");
-  expect(calls).toContain("viewClose:dev.cursorbyoknext.plugins.magpie:overview:session-1");
+  expect(calls).toContain("viewClose:dev.cursorbyoknext.plugins.magpie:gateways:session-1");
   expect(app.texts()).toContain("Magpie");
 });
 
@@ -1147,7 +1131,7 @@ test("PluginView patch failure triggers single resync recovery and stops on repe
 
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("插件配置");
-  await app.press("工作区视图…");
+  await app.press("管理网关…");
   await app.waitUntil(() => app.texts().includes("UpdatedAfterResync"));
   expect(calls.filter((c) => c.startsWith("viewResync:"))).toHaveLength(1);
 
@@ -1175,7 +1159,7 @@ test("PluginView patch failure triggers single resync recovery and stops on repe
   };
   const failApp = await open("./test-fixtures/App.tsx", failSetup);
   await failApp.press("插件配置");
-  await failApp.press("工作区视图…");
+  await failApp.press("管理网关…");
   await failApp.waitUntil(() => failApp.texts().includes("插件视图已停止"));
   expect(failCalls.filter((c) => c.startsWith("viewResync:"))).toHaveLength(1);
 });
@@ -1236,7 +1220,7 @@ test("Form 提交由 Input Enter 和显式 submit 按钮触发，普通 Button �
 
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("插件配置");
-  await app.press("工作区视图…");
+  await app.press("管理网关…");
   await app.waitUntil(() => app.texts().includes("SubmitForm"));
 
   // Plain Button inside Form fires only its own onPress (never Form.onSubmit)

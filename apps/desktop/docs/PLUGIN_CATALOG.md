@@ -32,14 +32,14 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 └── magpie_test.ts                            生产解析与表单由 QuickJS 集成测试覆盖
 ```
 
-按 `wc -l` 统计，含测试和空行、不含生成代码：Rust 宿主（不含 adapters）约 5000 行，协议适配器约 2892 行，Magpie 插件 TS 312 行，SDK 核心/worker TS 787 行。nsh 侧新增 `src/screens/Plugins.tsx`：NSH mixed 应用当前没有 `.nshpkg` 加载 API，插件配置页先做在宿主 TSX 里；`PluginHost` 的 native 导出仍是后续签名包可复用的边界。协议转发见 `PLUGIN_PROTOCOL_ADAPTERS.md`。
+按 `wc -l` 统计，含测试和空行、不含生成代码：Rust 宿主（不含 adapters）约 5000 行，协议适配器约 2892 行，Magpie 插件 TS 312 行，SDK 核心/worker TS 787 行。nsh 侧由 `src/screens/Plugins.tsx`（卡片）与 Magpie 自己声明的 `gateways` View（资源与目录页面，`crates/builtin-magpie/ui/App.tsx`）组成：管理页面归插件，宿主只渲染声明式树并通过 `plugin.business` 暴露限定的业务方法（`PLUGIN_DECLARATIVE_UI.md` §5.3）。`PluginHost` 的 native 导出仍是后续签名包可复用的边界。协议转发见 `PLUGIN_PROTOCOL_ADAPTERS.md`。
 
 ## 本步边界
 
 - Rust 拥有资源凭证、live 目录缓存、worker 生命周期；TSX 只镜像 `PluginHost.snapshot()`。
 - Magpie `catalog: "live"`：目录不落盘，按资源短缓存 `models.list`。缓存同时保留旧模型与最近一次刷新错误；资源变更仅失效对应条目。
 - 首期只执行随应用分发的 Magpie，不扫描任意第三方插件。QuickJS VM 不提供文件/进程/环境网络能力；origin 权限检查由 Rust SDK 网络接口统一执行。
-- 连接表单属于插件自有资源配置，不是核心模型 CRUD。
+- 连接表单属于插件自有资源配置，不是核心模型 CRUD；表单由插件在自己的 `gateways` View 里实现，宿主只提供 `plugin.business` 桥。
 - Cursor picker 与 local loop 在后续步骤接入：见 `LOCAL_LOOP.md`。本步只保证目录页能列出 Magpie 模型。
 
 ## 差异清单
@@ -47,7 +47,7 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 | # | 主题 | 上游 | nsh 版 | 原因 |
 |---|---|---|---|---|
 | 1 | 运行时 | Deno 子进程 | 进程内独立 QuickJS VM / 插件线程 | 无外部运行时依赖，能力只经 Rust native 边界 |
-| 2 | UI 交付 | React 插件页 | 宿主 TSX 插件页，native API 预留给 `.nshpkg` | NSH 签名包是 TSX-only，当前没有 headless package runner |
+| 2 | UI 交付 | React 插件页渲染在宿主 TSX | 插件声明 `gateways` View 并自带业务 UI；宿主 `Plugins.tsx` 只有卡片，`PluginView` 渲染插件发来的声明式树 | 页面归属插件；宿主不再维护第二套资源/目录表单，入口由 manifest 决定 |
 | 3 | 能力范围 | `models.list` + `provider.invoke` + OAuth/import | form 添加、present、remove、`models.list`、invoke | invoke 接到 `LOCAL_LOOP.md`；协议适配器见 `PLUGIN_PROTOCOL_ADAPTERS.md` |
 | 4 | 模型广告 | 追加到 Cursor AvailableModels | 本步只在插件页展示 | 广告接到 `LOCAL_LOOP.md` |
 | 5 | 运行时安装 | 下载/校验 Deno | 无安装步骤 | 引擎静态链接，模块在构建期编译内嵌 |
@@ -66,7 +66,7 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 
 ## 必须保持的不变量
 
-1. 凭证只出现在 Rust 私有资源存储和对应 worker 调用里；`PluginResourceView` / 日志 / 测试快照不含 API key。
+1. 凭证只出现在 Rust 私有资源存储和对应 worker 调用里；`PluginResourceView` / `PluginBusinessSnapshot` / 日志 / 测试快照不含 API key。
 2. Magpie URL 只保留 origin；拒绝凭证、非 http(s)。
 3. live catalog 按 `(plugin, provider, resource)` 缓存，TTL 15s；资源变更使缓存失效。缓存实现在 `catalog_cache.rs`，`host.rs` 只决定何时读、何时强制刷新。
 4. 稳定模型 ID：`plugin:<plugin>/<provider>/<resource>/<upstream>`；发给 Magpie 的是裸上游 ID。

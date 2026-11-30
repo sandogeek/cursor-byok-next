@@ -1,6 +1,6 @@
 # 插件 View：声明式 UI 方案
 
-状态：**已实施**（2026-11-28）。对应 [PLUGIN_UI_EXTENSIONS_REVIEW.md](PLUGIN_UI_EXTENSIONS_REVIEW.md) §3.1 P0-1 的终态方案，替代「vendor NSH 0.7.2 + `inline_root` + 子 `AppView`」。
+- 状态：**已实施**（2026-11-28）；2026-11-29 业务页面改为插件自管的 `gateways` View（§5.3）。对应 [PLUGIN_UI_EXTENSIONS_REVIEW.md](PLUGIN_UI_EXTENSIONS_REVIEW.md) §3.1 P0-1 的终态方案，替代「vendor NSH 0.7.2 + `inline_root` + 子 `AppView`」。
 
 ## 1. 背景与动机
 
@@ -32,7 +32,7 @@
 
 - **隔离**：插件拿不到 NSH 的 `nativeModule` / `import`，P0-1 消失；`IsolationGuard`、NSH fork、`inline_root` 可删除。
 - **渲染**：无子窗口，遮挡与浮层问题消失；主题、语言、无障碍与宿主天然一致。
-- **统一**：`Plugins.tsx` 里 Magpie 的写死表单可改为同一套 schema 渲染（P1-5）。
+- **统一**：Magpie 的资源与目录页面改为插件自己声明的 View（§5.3），宿主只留卡片与通用 View 渲染。
 - **开发体验**：插件作者用标准 React（`useState`/`useEffect`/闭包事件）写界面，第一版即走 reconciler，不需要先学一套自定义的命令式 `render`/`on` API（见 §6）。
 
 代价：表达能力受组件白名单限制，自绘画布、复杂动画等不支持。需要时再按 §8 的逃生口评估。
@@ -51,12 +51,7 @@ type ViewNode = {
 };
 ```
 
-`events` 的值是 **handler ID**，不是事件名：SDK reconciler 在 commit 阶段把 `onPress={() => …}` 这类闭包登记进 `handlerId → fn` 表，节点上只留不透明 ID（`h_N` 形式），宿主回传时原样带回，插件 VM 用该 ID 找回闭包。命名上两层必须区分：
-
-| 层 | `events` 的键 | `events` 的值 |
-| --- | --- | --- |
-| 插件 SDK 视图树 | 宿主事件名（`onPress` / `onChange` / `onSubmit`） | reconciler 生成的 handler ID（`h_N`） |
-| 宿主清单树（`pluginManifestView.ts`） | 宿主事件名 | 宿主动作 token（`submit:<key>` / `change:<key>` / `retry:<key>`），由宿主直接处理，不进插件 VM |
+`events` 的值是 **handler ID**，不是事件名：SDK reconciler 在 commit 阶段把 `onPress={() => …}` 这类闭包登记进 `handlerId → fn` 表，节点上只留不透明 ID（`h_N` 形式），宿主回传时原样带回，插件 VM 用该 ID 找回闭包。`events` 的键是宿主事件名（`onPress` / `onChange` / `onSubmit`），值只有插件 SDK 视图树这一层来源；宿主不生成视图树，只渲染插件发来的树。
 
 wire 字段名统一为 `handlerId`（`ui.event` 消息、Rust 入口参数、`dispatchViewEvent` 边界），避免与「事件名」混淆。
 
@@ -97,7 +92,7 @@ type PatchOp =
 
 ## 4. 组件白名单（第一版）
 
-基于 `crates/builtin-magpie/ui/App.tsx` 与 `Plugins.tsx` 清单表单的审计，最终核定 **13 个白名单组件**：
+基于 `crates/builtin-magpie/ui/App.tsx` 与卡片页面的审计，最终核定 **13 个白名单组件**：
 
 | 类型 | 关键 props | 事件 |
 | --- | --- | --- |
@@ -119,7 +114,7 @@ type PatchOp =
 
 审计缺口与取舍记录：
 - `crates/builtin-magpie/ui/App.tsx` 原使用 `Scroll` / `View` / `Text` / `Input` / `Button` / `Each` / `If` 与 `host.*`（`notes.*`、`notes.changed`）；`PluginView` 外层统一提供 `<Scroll>` 容器，不再向插件暴露独立 `Scroll` 组件，`Each` / `If` 由 React JSX 与 `@cursor-byok/plugin-ui` reconciler 直接承担。
-- `Stack` 增加 `surface: "none" | "card" | "inset"` 与 `wrap`、`Text` 增加 `variant: "mono"` 与 `role`、`List` 增加 `emptyText`，以覆盖 Magpie 备注卡片、模型列表与 `Plugins.tsx` 清单声明视图。
+- `Stack` 增加 `surface: "none" | "card" | "inset"` 与 `wrap`、`Text` 增加 `variant: "mono"` 与 `role`、`List` 增加 `emptyText`，以覆盖 Magpie 网关卡片、模型列表与插件自绘表单。
 
 规则：
 
@@ -194,11 +189,57 @@ function applyPatch(tree: ViewNode, ops: PatchOp[]): ViewNode {
 - `hidden` 没有 wire 表示：`react-reconciler` 的 `hideInstance` / `unhideInstance` / `hideTextInstance` / `unhideTextInstance`（Suspense / Offscreen 可见性）在 SDK 里是空实现。这些 hook 不产生 `ui.patch`，若在其中改写 shadow `props`，后续任何 `update` 都会把该 prop 带进 `ops`，被 Rust 的 props schema 校验整体回滚；整树 `ui.render` 也会与宿主树不一致。Suspense 的可见性因此改为正常的挂载/卸载路径。
 - 删除 `view_host/{macos,linux,windows}.rs`、`IsolationGuard`、`plugin-nsh-view` 组件注册；`view_host/mod.rs` 只保留 View 注册与通道管理。
 
-### 5.3 清单表单统一（P1-5）
+### 5.3 业务页面归属：插件自己声明与实现
 
-`providers` / `resources` 声明在宿主侧先转换成 `ViewNode` 树，再交给 `PluginViewTree`。`Plugins.tsx` 中的 `magpie()` / `otherPlugins()` 特判删除；验收：`grep -n "plugins.magpie" src/` 在宿主 TSX 中无结果。
+宿主不再有任何资源/目录表单。`providers` / `resources` 只作为数据声明用于卡片摘要（账号数、模型数、状态）与模型广告，不再转换成 `ViewNode` 树。
 
-这类宿主树与插件 SDK 树共用 `PluginViewTree`，但 `events` 的值是宿主动作 token（`submit:<resourceType>:<methodId>`、`change:<fieldKey>`、`refresh:<providerId>`、`remove:<resourceType>:<resourceId>`、`retry:<resourceType>`），由 `parseManifestEvent` 解析后本地执行，从不经 `host.call("plugins.dispatchViewEvent", …)` 进入插件 VM。`PluginViewTree` 只把它们当作不透明字符串透传给 `onEvent`，两层语义因此可以共存而不混淆。
+```text
+crates/builtin-magpie/
+├── plugin.json        ui.views[gateways] + ui.actions[open-gateways → view:gateways]
+├── magpie/main.ts     defineProviderPlugin({ providers, resources })：网关协议与目录请求
+└── ui/App.tsx         createRoot("gateways")：添加 / 删除确认 / 目录刷新 / 错误与空态
+
+apps/desktop/src/
+├── screens/Plugins.tsx        卡片、安装、卸载、命令 action、通用 PluginView（无业务表单）
+├── screens/PluginView.tsx     View 会话：open/poll/patch/dispatch/setEnv/close
+├── ui/pluginViewProtocol.ts   白名单校验与 applyPatch
+└── plugins/view_host/bridge.rs  plugin.business 的入站校验与限流
+```
+
+入口只由 manifest 决定：没有 `ui.actions → targetType: "view"` 就没有管理入口，宿主不为 `resources` 自动生成按钮。
+
+View 里的资源与目录操作走桥接的 `plugin.business` 方法，不扩 worker `PluginContext`：
+
+| operation | 宿主路径 | 说明 |
+| --- | --- | --- |
+| `snapshot` | `PluginHost::business_snapshot` | 当前插件的脱敏业务快照（`runtimeReady` / `runtimeError` / `providers` / `resources`），不含 `privateData` |
+| `submit` | `PluginHost::form_submit` | 复用声明校验、origin 处理、持久化与模型目录同步 |
+| `remove` | `PluginHost::delete_resource` | 复用真实写入错误 |
+| `refresh` | `PluginHost::refresh_catalog` | 复用「请求失败写 `catalogError`，旧模型仍可用」语义 |
+
+数据流：
+
+```text
+Magpie ui/App.tsx
+  ├─ plugin.sub(["resources.changed"])  先订阅
+  ├─ plugin.business("snapshot")        再读取；按 seq 合并期间排队的事件
+  ├─ plugin.business("submit" | "remove" | "refresh")
+  │     └─ view_host/bridge.rs 校验 operation 与参数 → PluginHost（会话绑定的 plugin id）
+  │            ├─ 变更后重新读 business_snapshot
+  │            ├─ 向该 View 会话 emit "resources.changed"（脱敏完整快照）
+  │            └─ 响应同一个 { ok, seq, snapshot }
+  └─ 返回卡片列表时 Plugins.tsx 重新读一次 plugins.snapshot()
+```
+
+不可变条件：
+
+1. **插件身份来自会话**：bridge 用 `open_view` 时绑定的 `manifest.id` 调用宿主，请求里不接受 `pluginId`；伪造 `pluginId` 字段按 `invalid_params` 拒绝。
+2. **快照脱敏**：响应与事件都只带 `PluginBusinessSnapshot`，已保存的 `privateData`（API key）永不出现；密钥单方向从 View 提交到宿主。
+3. **快照是唯一真相**：宿主只读；View 只持表单草稿、校验、忙碌、删除确认与错误文案。
+4. **限制沿用 View 通道**：1 MiB 载荷、每 View 并发信号量、90 秒上限、View 关闭即取消、日志不记参数与响应；目录刷新自己的网络超时不被外层超时清空旧目录。
+5. **卡片摘要不轮询**：View 打开期间宿主不刷新卡片；只在 View 关闭、回到列表时重读一次 `snapshot()`。
+
+SDK 侧（`packages/plugin-ui/test/bridge.test.ts`）覆盖：`plugin.business` 的 operation/params 透传、响应形状、拒绝时抛错，以及「先订阅、再读取」时排队事件以 `seq` 较大者为准。
 
 ## 6. 插件侧 SDK
 
@@ -267,7 +308,7 @@ reconciler 按微任务批量 commit，同一轮状态更新只产生一次 `ui.
 | 2 | `ViewNode`/`PatchOp` 类型、SDK（`react-reconciler` host config、jsx-runtime） | SDK 单测：组件树 → `ui.render`/`ui.patch`、白名单外标签编译报错 |
 | 3 | 宿主 `PluginViewTree`、`applyPatch`、`sanitize`、`bridge.rs` 的 `ui.render`/`ui.patch`/`ui.event`/`ui.resync` | 超限树/非法 `baseRev` 被拒并触发 resync；未知类型/属性被丢弃 |
 | 4 | Magpie 迁移：组件换成 SDK 白名单组件、事件改普通 React props、原生调用改走 `plugin.*` 桥 | Magpie 功能回归通过 |
-| 5 | 清单表单改为视图树渲染，删除 `Plugins.tsx` 特判 | 评审 §11.4 两个样例通过 |
+| 5 | 业务页面改为插件 View：Magpie 声明 `gateways` 并自己实现表单、删除确认与目录刷新 | Magpie 端到端增删刷新通过；宿主 TSX 无业务表单 |
 | 6 | 删除 `view_host` 平台文件、`IsolationGuard`、`vendor/nsh` 补丁，回到上游 NSH | `cargo test -p desktop` 三端通过；`vendor/nsh` 移除 |
 
 第 6 步完成后，评审 P0-1、P1-6 关闭，第三方 View 可按正常权限流程开放。

@@ -10,10 +10,7 @@ const pkgRoot = resolve(here, "..");
 const outDir = mkdtempSync(join(tmpdir(), "plugin-ui-test-"));
 
 try {
-  const outfile = join(outDir, "reconciler.test.cjs");
-  await build({
-    entryPoints: [join(here, "reconciler.test.tsx")],
-    outfile,
+  const shared = {
     bundle: true,
     format: "cjs",
     platform: "node",
@@ -26,12 +23,24 @@ try {
       "@cursor-byok/plugin-ui/jsx-dev-runtime": join(pkgRoot, "src/jsx-dev-runtime.ts"),
     },
     external: ["node:*"],
-  });
+  };
 
-  const result = spawnSync(process.execPath, ["--test", outfile], {
-    stdio: "inherit",
-    env: { ...process.env, PLUGIN_UI_PKG_ROOT: pkgRoot },
-  });
+  const targets = [
+    ["bridge.test.ts", join(outDir, "bridge.test.cjs")],
+    ["reconciler.test.tsx", join(outDir, "reconciler.test.cjs")],
+  ];
+  for (const [entry, outfile] of targets) {
+    await build({ ...shared, entryPoints: [join(here, entry)], outfile });
+  }
+
+  const result = spawnSync(
+    process.execPath,
+    ["--test", join(outDir, "bridge.test.cjs"), join(outDir, "reconciler.test.cjs")],
+    {
+      stdio: "inherit",
+      env: { ...process.env, PLUGIN_UI_PKG_ROOT: pkgRoot },
+    },
+  );
   process.exitCode = result.status ?? 1;
 } finally {
   rmSync(outDir, { recursive: true, force: true });

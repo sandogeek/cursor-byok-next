@@ -95,16 +95,16 @@ key  := configured | hasError | runtimeReady
     "assetsDir": "ui/assets",
     "views": [
       {
-        "id": "accounts",
-        "displayName": { "en-US": "Accounts", "zh-CN": "账号管理" }
+        "id": "gateways",
+        "displayName": { "en-US": "Gateways", "zh-CN": "网关管理" }
       }
     ],
     "actions": [
       {
-        "id": "open-accounts",
+        "id": "open-gateways",
         "placement": "action",
-        "displayName": { "en-US": "Accounts", "zh-CN": "账号管理" },
-        "target": { "type": "view", "view": "accounts" }
+        "displayName": { "en-US": "Manage gateways…", "zh-CN": "管理网关…" },
+        "target": { "type": "view", "view": "gateways" }
       },
       {
         "id": "refresh",
@@ -376,7 +376,7 @@ plugin.call(读取状态方法)    → 响应附带 seq₀
 | 1. 原型 | 在独立分支上三端各嵌入一个子 NSH 视图，加载预编译 bundle；实现 `ui_sets` 隔离（过渡：`IsolationGuard` 快照；终态：§9 方案 ①）；验证弹窗遮挡兜底 | §11.2 中隔离、资源上限、遮挡三类用例三端全部通过；否则停下重新决策，不动主干 |
 | 2. 统一加载路径 | `.byokplugin` 解包（§5）；`install.rs`、目录扫描、`loader.rs` 按包解析；Magpie 改为随附普通包；删除 `builtin.rs`；迁移测试 | §11.1 全部通过；Magpie 现有表单行为不变 |
 | 3. 卡片动作 | `ui.actions` 的 `command` 目标、`when`、结果提示、`methods` 校验与权限指纹 | 第三方测试包可只靠清单增加按钮与菜单 |
-| 4. View 与插件文件 | `plugin-nsh-view`、`bridge.rs`、`context.fs`（§7.1）、Magpie 账号管理 View | §11.2、§11.3、§11.4 全部通过 |
+| 4. View 与插件文件 | `plugin-nsh-view`、`bridge.rs`、`context.fs`（§7.1）、Magpie 自己的 `gateways` View（资源与目录页面） | §11.2、§11.3、§11.4 全部通过；宿主无业务表单 |
 
 阶段 2、3 不依赖子视图，即使阶段 1 结论是改回 WebView，也可保留。
 

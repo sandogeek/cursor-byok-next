@@ -1036,10 +1036,91 @@ where
     .expect("plugin view frame timeout")
 }
 
+fn gateway_business_script(origin: &str) -> String {
+    format!(
+        r#"
+        const bridge = globalThis.__byokViewHost;
+        const events = [];
+        bridge.onHostMessage(raw => {{
+          const msg = JSON.parse(raw);
+          if (msg.type === "plugin.event") events.push(msg);
+        }});
+        (async () => {{
+          await bridge.callHost("plugin.sub", JSON.stringify({{ events: ["resources.changed"] }}));
+          const initial = JSON.parse(await bridge.callHost("plugin.business", JSON.stringify({{ operation: "snapshot" }})));
+          const denied = await bridge.callHost("plugin.business", JSON.stringify({{ operation: "install" }})).then(() => null, e => String(e?.message ?? e));
+          const submitted = JSON.parse(await bridge.callHost("plugin.business", JSON.stringify({{
+            operation: "submit",
+            params: {{ resourceType: "gateway", methodId: "connect", values: {{ "base-url": "{origin}/ignored", "api-key": "{FAKE_KEY}" }} }},
+          }})));
+          const refreshed = JSON.parse(await bridge.callHost("plugin.business", JSON.stringify({{
+            operation: "refresh",
+            params: {{ providerId: "magpie" }},
+          }})));
+          const removed = JSON.parse(await bridge.callHost("plugin.business", JSON.stringify({{
+            operation: "remove",
+            params: {{ resourceType: "gateway", resourceId: submitted.snapshot.resources[0].resources[0].id }},
+          }})));
+          await new Promise(resolve => setTimeout(resolve, 40));
+          bridge.sendUi(JSON.stringify({{
+            type: "ui.render",
+            version: 1,
+            viewId: "gateways",
+            rev: 1,
+            tree: {{ type: "Text", children: [JSON.stringify({{ initial, denied, submitted, refreshed, removed, events }})] }},
+          }}));
+        }})();
+        "#
+    )
+}
+
+fn assert_gateway_business_report(
+    report: &serde_json::Value,
+    origin: &str,
+    render: &serde_json::Value,
+) {
+    assert_eq!(
+        report["initial"]["snapshot"]["resources"][0]["resources"],
+        serde_json::json!([])
+    );
+    assert!(
+        report["denied"]
+            .as_str()
+            .is_some_and(|m| m.contains("denied")),
+        "unknown operations are denied: {report}"
+    );
+    let submitted = &report["submitted"];
+    assert_eq!(submitted["ok"], true);
+    assert_eq!(
+        submitted["snapshot"]["resources"][0]["resources"][0]["displayName"],
+        origin
+    );
+    assert!(submitted["seq"].as_u64().unwrap() > report["initial"]["seq"].as_u64().unwrap());
+    assert_eq!(
+        report["refreshed"]["snapshot"]["providers"][0]["models"][0]["displayName"],
+        "GPT-5"
+    );
+    assert_eq!(
+        report["removed"]["snapshot"]["resources"][0]["resources"],
+        serde_json::json!([])
+    );
+    let events = report["events"].as_array().unwrap();
+    assert_eq!(
+        events.len(),
+        3,
+        "submit, refresh and remove each emit: {report}"
+    );
+    assert!(events.iter().all(
+        |event| event["event"] == "resources.changed" && !event.to_string().contains(FAKE_KEY)
+    ));
+    assert!(!render.to_string().contains(FAKE_KEY));
+}
+
 #[tokio::test]
-async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
+async fn magpie_bundled_ui_view_drives_gateway_business_through_view_bridge() {
     let temp = tempfile::tempdir().unwrap();
     let host = PluginHost::for_test(temp.path()).unwrap();
+    let (origin, _offline, _calls, server) = fake_gateway().await;
     let snap = host.snapshot().await;
     let magpie = snap
         .plugins
@@ -1047,12 +1128,12 @@ async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
         .find(|item| item.id == MAGPIE)
         .expect("bundled magpie loads");
     assert_eq!(magpie.views.len(), 1);
-    assert_eq!(magpie.views[0].id, "overview");
+    assert_eq!(magpie.views[0].id, "gateways");
     assert_eq!(magpie.actions.len(), 1);
     assert_eq!(
         magpie.actions[0].target,
         super::super::manifest::ActionTarget::View {
-            view: "overview".into()
+            view: "gateways".into()
         }
     );
 
@@ -1065,149 +1146,79 @@ async fn magpie_bundled_ui_view_persists_notes_and_emits_events() {
             .clone(),
     );
     let guard = registry
-        .open_session_guard(
-            manifest,
-            "overview",
-            r#"
-            const bridge = globalThis.__byokViewHost;
-            const events = [];
-            bridge.onHostMessage(raw => {
-              const msg = JSON.parse(raw);
-              if (msg.type === "plugin.event") events.push(msg);
-            });
-            (async () => {
-              await bridge.callHost("plugin.sub", JSON.stringify({ events: ["notes.changed"] }));
-              const initial = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "notes.list", params: {} })));
-              const saved = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({
-                method: "notes.save",
-                params: { title: "Primary gateway", body: "Ready for traffic" },
-              })));
-              await new Promise(resolve => setTimeout(resolve, 40));
-              bridge.sendUi(JSON.stringify({
-                type: "ui.render",
-                version: 1,
-                viewId: "overview",
-                rev: 1,
-                tree: {
-                  type: "Text",
-                  children: [JSON.stringify({ initial, saved, events })],
-                },
-              }));
-            })();
-            "#
-            .into(),
-        )
+        .open_session_guard(manifest, "gateways", gateway_business_script(&origin))
         .unwrap();
 
     let render = poll_view_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
     let report: serde_json::Value =
         serde_json::from_str(render["tree"]["children"][0].as_str().unwrap()).unwrap();
-    assert_eq!(report["initial"]["result"]["notes"], serde_json::json!([]));
-    assert_eq!(
-        report["saved"]["result"]["notes"][0]["title"],
-        "Primary gateway"
-    );
-    let events = report["events"].as_array().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["event"], "notes.changed");
-    assert!(events[0]["seq"].as_u64().unwrap() > report["initial"]["seq"].as_u64().unwrap());
-
-    let notes_path = temp
-        .path()
-        .join("plugins")
-        .join(MAGPIE)
-        .join("state/notes.json");
-    assert!(notes_path.is_file());
-    assert!(
-        std::fs::read_to_string(notes_path)
-            .unwrap()
-            .contains("Primary gateway")
-    );
+    assert_gateway_business_report(&report, &origin, &render);
+    server.abort();
 }
 
 #[tokio::test]
-async fn magpie_bundled_release_ui_renders_under_declarative_vm() {
+async fn magpie_bundled_release_ui_renders_gateway_view_under_declarative_vm() {
     let temp = tempfile::tempdir().unwrap();
     let host = PluginHost::for_test(temp.path()).unwrap();
+    let snap = host.snapshot().await;
+    let magpie = snap
+        .plugins
+        .iter()
+        .find(|item| item.id == MAGPIE)
+        .expect("bundled magpie loads");
+    assert_eq!(magpie.views.len(), 1);
+    assert_eq!(magpie.views[0].id, "gateways");
+    assert_eq!(magpie.actions.len(), 1);
+    assert_eq!(
+        magpie.actions[0].target,
+        super::super::manifest::ActionTarget::View {
+            view: "gateways".into()
+        }
+    );
+
     let session_id = host
-        .open_view(MAGPIE, "overview", "light", "zh-CN")
+        .open_view(MAGPIE, "gateways", "light", "zh-CN")
         .await
         .unwrap();
-    let frame = poll_view_until(&host.view_registry(), &session_id, |v| {
+    let loading = poll_view_until(&host.view_registry(), &session_id, |v| {
         v["type"] == "ui.render"
     })
     .await;
-    assert_eq!(frame["viewId"], "overview");
-    assert_eq!(frame["rev"], 1);
-    assert_eq!(frame["tree"]["type"], "Stack");
-
-    let overview_stack = &frame["tree"]["children"][0];
-    let title_input = &overview_stack["children"][1]["children"][0];
-    let save_button = &overview_stack["children"][1]["children"][2]["children"][0];
-    assert_eq!(save_button["props"]["label"], "保存备注");
-    assert_eq!(save_button["props"]["disabled"], true);
-    let title_change_handler = title_input["events"]["onChange"]
-        .as_str()
-        .expect("title input has onChange")
-        .to_owned();
-    let save_press_handler = save_button["events"]["onPress"]
-        .as_str()
-        .expect("save button has onPress")
-        .to_owned();
-
-    host.dispatch_view_event(
-        &session_id,
-        1,
-        "root/0/1/0",
-        &title_change_handler,
-        &serde_json::json!({ "value": "主网关备注" }),
-    );
-    let enable_patch = poll_view_until(&host.view_registry(), &session_id, |v| {
-        v["type"] == "ui.patch"
-    })
-    .await;
-    assert_eq!(enable_patch["baseRev"], 1);
-    let enable_rev = enable_patch["rev"].as_u64().unwrap();
-    let button_update = enable_patch["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|op| op["op"] == "update" && op["path"] == "root/0/1/2/0")
-        .expect("save button updated when title becomes non-empty");
-    assert_eq!(button_update["props"]["disabled"], false);
-
-    host.dispatch_view_event(
-        &session_id,
-        enable_rev,
-        "root/0/1/2/0",
-        &save_press_handler,
-        &serde_json::json!({}),
-    );
-
-    let inserted_note = poll_view_until(&host.view_registry(), &session_id, |v| {
-        v["type"] == "ui.patch"
-            && v["ops"].as_array().is_some_and(|ops| {
-                ops.iter().any(|op| {
-                    op["op"] == "insert"
-                        && op["node"]["type"] == "ListItem"
-                        && op["node"]["props"]["title"] == "主网关备注"
-                })
-            })
-    })
-    .await;
-    assert!(inserted_note["rev"].as_u64().unwrap() > enable_rev);
-
-    let notes_path = temp
-        .path()
-        .join("plugins")
-        .join(MAGPIE)
-        .join("state/notes.json");
-    assert!(notes_path.is_file());
+    assert_eq!(loading["viewId"], "gateways");
+    assert_eq!(loading["rev"], 1);
+    assert_eq!(loading["tree"]["type"], "Stack");
+    let initial = loading.to_string();
+    assert!(initial.contains("Magpie 网关"), "Chinese copy: {initial}");
     assert!(
-        std::fs::read_to_string(notes_path)
-            .unwrap()
-            .contains("主网关备注")
+        initial.contains("正在读取插件状态"),
+        "loading state before the snapshot arrives: {initial}"
     );
+    assert!(
+        !initial.contains("工作区备注"),
+        "notes view is gone: {initial}"
+    );
+
+    let loaded = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = initial.clone();
+        loop {
+            let frames = host.view_registry().poll_session(&session_id).await;
+            assert!(
+                !frames.is_empty(),
+                "view session closed before the loaded state arrived: {seen}"
+            );
+            for raw in frames {
+                seen.push_str(&raw);
+                if seen.contains("添加上游网关") && seen.contains("模型目录") {
+                    return seen;
+                }
+            }
+        }
+    })
+    .await
+    .expect("gateway form did not appear after the snapshot arrived");
+    assert!(loaded.contains("还没有网关"), "empty list: {loaded}");
+    assert!(loaded.contains("模型目录"), "catalog section: {loaded}");
+    assert!(!loaded.contains("工作区备注"));
 
     host.close_view(&session_id);
 }

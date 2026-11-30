@@ -37,7 +37,16 @@ export type {
   TextChildren,
   TextProps,
 } from "./components.ts";
-export { plugin, useHostParams, usePluginEvent, type PluginCallResult, type ViewTransport } from "./bridge.ts";
+export {
+  BUSINESS_EVENT,
+  plugin,
+  useHostParams,
+  usePluginEvent,
+  type BusinessOperation,
+  type BusinessResult,
+  type PluginCallResult,
+  type ViewTransport,
+} from "./bridge.ts";
 export { createRoot, type PluginUiRoot } from "./reconciler.ts";
 export {
   decodePathSegment,

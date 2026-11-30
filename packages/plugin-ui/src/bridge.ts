@@ -101,6 +101,22 @@ export type PluginCallResult<T = JsonValue> = {
   result: T;
 };
 
+/** One operation a plugin View may run against its own plugin's business state. */
+export type BusinessOperation = "snapshot" | "submit" | "remove" | "refresh";
+
+/**
+ * The reply to a business call. A mutation answers with the fresh, credential-free
+ * snapshot; `seq` orders it against `resources.changed` events.
+ */
+export type BusinessResult<T = JsonValue> = {
+  ok: boolean;
+  seq: number;
+  snapshot: T;
+};
+
+/** The event a View subscribes to for business state changes. */
+export const BUSINESS_EVENT = "resources.changed";
+
 let overrideTransport: ViewTransport | null = null;
 
 export function __setDefaultTransport(transport: ViewTransport | null): void {
@@ -134,6 +150,20 @@ export const plugin = {
   async sub(events: string[]): Promise<{ ok: boolean; events: string[] }> {
     const reply = await getTransport().callHost("plugin.sub", { events });
     return reply as unknown as { ok: boolean; events: string[] };
+  },
+
+  /**
+   * Runs one business operation scoped to this plugin: read its resources and
+   * state (`snapshot`), add a resource (`submit`), remove one (`remove`), or
+   * refresh a live catalog (`refresh`). Only the session's own plugin is
+   * reachable, and saved credentials never come back.
+   */
+  async business<T = JsonValue>(
+    operation: BusinessOperation,
+    params: Record<string, JsonValue> = {},
+  ): Promise<BusinessResult<T>> {
+    const reply = await getTransport().callHost("plugin.business", { operation, params });
+    return reply as unknown as BusinessResult<T>;
   },
 
   on(event: string, listener: EventListener): () => void {

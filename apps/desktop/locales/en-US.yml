@@ -76,16 +76,12 @@ plugins:
     failed: Magpie could not load
     retry: Try loading the built-in plugin again.
     refresh: Refresh
-  magpie:
-    description: Live model catalog from a Magpie gateway.
   status:
     degraded: Degraded
     configured: Configured
     unconfigured: Not configured
     unverified: Publisher unverified
   action:
-    save: Save connection
-    refreshCatalog: Refresh catalog
     updateBundled: Update plugin
     more: More actions
   command:
@@ -146,36 +142,8 @@ plugins:
     reload: Reload
     errorTitle: Plugin view stopped
     actionTimeout: Action took longer than expected and was reset.
-  resources:
-    retry: Retry reading saved items
-    empty: Nothing saved yet. Fill in the form and save.
-  gateways:
-    title: Gateways
-    retry: Retry reading gateways
-    empty: No Magpie gateway yet. Fill in the address and API key, then save.
-  gateway:
-    ready: Ready
-    cooling: Cooling down
-    invalid: Invalid
-  models:
-    title: Model catalog
-    count: "%{count} models · %{note}"
-    stale: some entries may be outdated
-    local: also in Cursor's model picker
-    empty: Models appear here once a gateway is connected and refreshed, and Cursor's picker adds them too.
-  form:
-    required: "%{field} is required"
   card:
-    addAccount: Add account
-    manageAccounts: Manage accounts
-    addTitle: "Add a %{name} account"
-    manageTitle: "%{name} accounts"
     meta: "%{accounts} accounts · %{models} models"
-    resourceCount: "%{count} saved"
-  dialog:
-    remove:
-      title: Remove this saved item?
-      body: Removes only the credentials and catalog cache this app saved for this plugin. Cursor's own settings stay as they are.
 
 plugin:
   error:

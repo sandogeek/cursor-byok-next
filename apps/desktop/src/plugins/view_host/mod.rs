@@ -851,6 +851,103 @@ bridge.onHostMessage(async raw => {
     "#;
 
     #[tokio::test]
+    async fn business_bridge_is_scoped_to_the_session_plugin_and_rejects_bad_params() {
+        let calls = Arc::new(Mutex::new(Vec::<JsonValue>::new()));
+        let seen = Arc::clone(&calls);
+        let registry = Arc::new(PluginViewRegistry::with_business(
+            Arc::new(|_plugin, _method, _params, _cancel| {
+                Box::pin(async { Ok(json!({ "ok": true })) })
+            }),
+            Arc::new(move |plugin_id, operation, params, _cancel| {
+                seen.lock()
+                    .push(json!({ "plugin": plugin_id, "operation": operation, "params": params }));
+                Box::pin(async move {
+                    Ok(json!({
+                        "runtimeReady": true,
+                        "runtimeError": null,
+                        "providers": [],
+                        "resources": [],
+                    }))
+                })
+            }),
+        ));
+        let manifest = test_manifest(&json!([]), &[]);
+
+        let guard = registry
+            .open_session_guard(
+                Arc::clone(&manifest),
+                "main",
+                r#"
+                const bridge = globalThis.__byokViewHost;
+                async function run() {
+                  const out = [];
+                  for (const call of [
+                    { operation: "install", params: {} },
+                    { operation: "submit", params: { resourceType: "gateway", methodId: "connect", values: { "api-key": "plain" } } },
+                    { operation: "submit", params: { resourceType: "gateway", methodId: "connect", values: { "api-key": 1 } } },
+                    { operation: "submit", params: { resourceType: "gateway", methodId: "connect", values: {}, pluginId: "dev.example.other" } },
+                    { operation: "refresh", params: { providerId: "magpie" } },
+                  ]) {
+                    try {
+                      out.push({ ok: true, reply: JSON.parse(await bridge.callHost("plugin.business", JSON.stringify(call))) });
+                    } catch (e) {
+                      out.push({ ok: false, err: String(e?.message ?? e) });
+                    }
+                  }
+                  bridge.sendUi(JSON.stringify({
+                    type: "ui.render",
+                    version: 1,
+                    viewId: "main",
+                    rev: 1,
+                    tree: { type: "Text", children: [JSON.stringify(out)] }
+                  }));
+                }
+                void run();
+                "#
+                .into(),
+            )
+            .unwrap();
+
+        let frame = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
+        let report: JsonValue =
+            serde_json::from_str(frame["tree"]["children"][0].as_str().unwrap()).unwrap();
+        assert!(
+            report[0]["err"].as_str().unwrap().contains("denied"),
+            "unknown operation must be denied: {report}"
+        );
+        assert_eq!(report[1]["ok"], true);
+        assert_eq!(report[1]["reply"]["ok"], true);
+        assert_eq!(report[1]["reply"]["seq"], 1);
+        assert_eq!(report[1]["reply"]["snapshot"]["runtimeReady"], true);
+        assert!(
+            report[2]["err"]
+                .as_str()
+                .unwrap()
+                .contains("invalid_params")
+        );
+        assert!(
+            report[3]["err"]
+                .as_str()
+                .unwrap()
+                .contains("invalid_params")
+        );
+        assert_eq!(report[4]["ok"], true);
+        assert_eq!(report[4]["reply"]["seq"], 2);
+
+        let recorded = calls.lock().clone();
+        assert_eq!(recorded.len(), 2, "only valid calls reach the host");
+        assert_eq!(recorded[0]["plugin"], "dev.example.bridge");
+        assert_eq!(recorded[0]["operation"], "submit");
+        assert_eq!(recorded[1]["operation"], "refresh");
+        assert!(
+            !serde_json::to_string(&recorded)
+                .unwrap()
+                .contains("dev.example.other"),
+            "a requested pluginId must not reach the host"
+        );
+    }
+
+    #[tokio::test]
     async fn outbound_queue_overflow_bounds_backlog_and_ends_session_for_paused_consumer() {
         let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
             |_plugin, _method, _params, _cancel| Box::pin(async { Ok(json!({ "ok": true })) }),

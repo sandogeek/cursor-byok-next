@@ -76,16 +76,12 @@ plugins:
     failed: 无法加载 Magpie 插件
     retry: 请重试加载内置插件。
     refresh: 刷新状态
-  magpie:
-    description: 从 Magpie 网关读取实时模型目录。
   status:
     degraded: 状态异常
     configured: 已配置
     unconfigured: 未配置
     unverified: 来源未验证
   action:
-    save: 保存连接
-    refreshCatalog: 刷新目录
     updateBundled: 更新插件
     more: 更多操作
   command:
@@ -146,36 +142,8 @@ plugins:
     reload: 重新加载
     errorTitle: 插件视图已停止
     actionTimeout: 操作响应超时，已重置状态。
-  resources:
-    retry: 重试读取已保存项
-    empty: 还没有保存项。填写表单后保存。
-  gateways:
-    title: 网关
-    retry: 重试读取网关
-    empty: 还没有 Magpie 网关。填写地址和 API 密钥后保存。
-  gateway:
-    ready: 可用
-    cooling: 冷却中
-    invalid: 无效
-  models:
-    title: 模型目录
-    count: "%{count} 个模型 · %{note}"
-    stale: 部分目录可能不是最新
-    local: 已加入 Cursor 模型选择器
-    empty: 连接网关并刷新后，Magpie 模型会出现在这里，并加入 Cursor 的模型选择器。
-  form:
-    required: 请填写%{field}
   card:
-    addAccount: 添加账号
-    manageAccounts: 账号管理
-    addTitle: "添加 %{name} 账号"
-    manageTitle: "%{name} 账号管理"
     meta: "%{accounts} 个账号 · %{models} 个模型"
-    resourceCount: "%{count} 个"
-  dialog:
-    remove:
-      title: 移除这项保存的内容？
-      body: 只会删除本应用为该插件保存的凭证和目录缓存，不影响 Cursor 官方配置。
 
 plugin:
   error:

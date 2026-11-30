@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "dev.cursorbyoknext.plugins.magpie",
   "name": "Magpie",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "@leookun",
   "minAppVersion": "0.0.1",
   "icon": "assets/magpie.svg",
@@ -11,34 +11,20 @@
     "entry": "ui/bundle.js",
     "views": [
       {
-        "id": "overview",
-        "displayName": { "en-US": "Workspace Notes", "zh-CN": "工作区备注" }
+        "id": "gateways",
+        "displayName": { "en-US": "Gateways", "zh-CN": "网关管理" }
       }
     ],
     "actions": [
       {
-        "id": "open-overview",
+        "id": "open-gateways",
         "placement": "action",
-        "displayName": { "en-US": "Workspace View…", "zh-CN": "工作区视图…" },
-        "target": { "type": "view", "view": "overview" }
+        "displayName": { "en-US": "Manage gateways…", "zh-CN": "管理网关…" },
+        "target": { "type": "view", "view": "gateways" }
       }
     ]
   },
-  "methods": [
-    {
-      "id": "notes.list"
-    },
-    {
-      "id": "notes.save",
-      "params": {
-        "title": { "type": "string", "required": true },
-        "body": { "type": "string", "required": false }
-      }
-    },
-    {
-      "id": "notes.clear"
-    }
-  ],
+  "methods": [],
   "permissions": {
     "network": [],
     "resourceOrigin": true

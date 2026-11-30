@@ -19,9 +19,9 @@ pub use crate::{Error, Result};
 pub(crate) use catalog::install::{PackagePreview, RestoreRetained};
 pub use descriptor::{
     ADAPTER_ID_PREFIX, ActionNotice, AddMethodDefinition, CommandExecutionResult,
-    FormFieldDefinition, ModelId, NoticeLevel, PluginActionDescriptor, PluginDescriptor,
-    PluginModelDescriptor, PluginProviderDescriptor, PluginResourceDescriptor, PluginResourceView,
-    PluginViewDescriptor, parse_model_id,
+    FormFieldDefinition, ModelId, NoticeLevel, PluginActionDescriptor, PluginBusinessSnapshot,
+    PluginDescriptor, PluginModelDescriptor, PluginProviderDescriptor, PluginResourceDescriptor,
+    PluginResourceView, PluginViewDescriptor, parse_model_id,
 };
 pub(crate) use host::UninstallData;
 pub use host::{FormSubmitResponse, PluginHost, PluginSnapshot};
