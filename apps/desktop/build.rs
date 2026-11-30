@@ -66,6 +66,7 @@ fn main() {
             ],
         )
         .expect("compile Cursor protobuf schema");
+    publish_bindings(&manifest, &out_dir);
 
     let aiserver_source = std::fs::read_to_string(&aiserver_src).expect("read aiserver_v1.proto");
     for required in [
@@ -88,6 +89,40 @@ fn main() {
             aiserver_source.contains(required),
             "aiserver Bidi wire schema changed: missing {required}"
         );
+    }
+}
+
+/// Directory, inside the crate, where the prost output is published under a
+/// stable path (`OUT_DIR` is `target/…/build/<crate>-<hash>/out`, and the hash
+/// changes whenever the build script or its inputs change, so an editor tab
+/// opened on one hash goes stale).
+const BINDINGS_DIR: &str = "src/protocol/.generated";
+
+/// Copies prost output into [`BINDINGS_DIR`] with the file name `proto.rs`
+/// includes. Writes only when the content differs, so a no-op rebuild leaves
+/// the source tree untouched.
+fn publish_bindings(manifest: &Path, out_dir: &Path) {
+    let target = manifest.join(BINDINGS_DIR);
+    for name in ["agent.v1.rs", "aiserver.v1.rs"] {
+        let source = out_dir.join(name);
+        let contents = fs::read(&source).unwrap_or_else(|error| {
+            panic!("read prost output {}: {error}", source.display());
+        });
+        let published = target.join(name);
+        if fs::read(&published).is_ok_and(|existing| existing == contents) {
+            continue;
+        }
+        // Cargo runs the build script of each configuration it checks, and two
+        // can run at once, so the temporary name carries this process's id and
+        // the rename is what makes the published file appear complete rather
+        // than cut short.
+        let temporary = published.with_extension(format!("rs.{}.tmp", std::process::id()));
+        fs::create_dir_all(&target)
+            .unwrap_or_else(|error| panic!("create {}: {error}", target.display()));
+        fs::write(&temporary, contents)
+            .unwrap_or_else(|error| panic!("write {}: {error}", temporary.display()));
+        fs::rename(&temporary, &published)
+            .unwrap_or_else(|error| panic!("replace {}: {error}", published.display()));
     }
 }
 

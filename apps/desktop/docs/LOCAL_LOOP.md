@@ -35,6 +35,8 @@ cursor-byok/server/src/                         apps/desktop/src/
 
 行数为 `wc -l` 实测，含测试和空行、不含生成代码。proto 由 `apps/desktop/build.rs` 从 `protocols/cursor/{agent_v1,run_inference}.proto` 编译；`aiserver_v1.proto` 不全量编译（重复消息名），Bidi / IsConnected 手写，schema 用字符串断言守住。
 
+生成产物发布在 `apps/desktop/src/protocol/.generated/{agent,aiserver}.v1.rs`，`proto.rs` 直接 `include!` 这两个稳定路径。不用 `OUT_DIR`：`target/…/build/<crate>-<hash>/out` 的 hash 每次重建都会变，且共享构建缓存会回收旧目录，编辑器里打开的标签页就指向已消失的文件。`.generated/` 是构建输出、被 git 忽略，内容不变时不重写，所以正常构建不会脏工作区；要重新生成就 `touch apps/desktop/build.rs && cargo check -p nsh-app-cursor-byok-next`。
+
 ## 主路径
 
 ```text

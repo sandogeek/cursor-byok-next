@@ -141,7 +141,7 @@ nsh package --target macos
 
 - 目标形态已经达成：`cargo clippy --workspace --all-targets --all-features -- -D warnings` 全绿，改动后必须保持全绿。
 - 关掉一条要写原因：`#[expect(clippy::unwrap_used, reason = "…")]`；`#[allow]` 会被 `allow_attributes` 拦下。`#[expect]` 只在真正还会触发时写，多余的 expectation 本身也是一条告警。
-- 生成代码（prost 输出）在 `src/protocol/proto.rs` 的 `include!` 外层统一豁免，不在 crate 根放宽。
+- 生成代码（prost 输出）在 `src/protocol/proto.rs` 的 `include!` 外层统一豁免，不在 crate 根放宽。产物落在 `src/protocol/.generated/`（git 忽略的构建输出），不写 `OUT_DIR`：hash 目录会随重建失效，编辑器标签页跟着变成“文件不存在”。
 - 三个成员都是应用（桌面 app + 两个 CLI），所以 BeautifulRust 标注 `[lib]` 的 lint（`missing_docs`、`missing_errors_doc`、`missing_panics_doc`、`unreachable_pub`、`exhaustive_enums`）已按表内说明去掉；哪天真出库 crate 再加回来。
 - CLI 入口用 `#![expect(clippy::print_stdout, clippy::print_stderr, reason = …)]` 显式豁免打印。
 - `cargo fmt --all` 之后再提交；本仓库没有自定义 `rustfmt.toml`，用默认风格。

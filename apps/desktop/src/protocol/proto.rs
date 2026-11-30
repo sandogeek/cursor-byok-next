@@ -1,5 +1,12 @@
 //! Includes generated Cursor protobuf types.
 //!
+//! `build.rs` compiles `protocols/cursor/{agent_v1,run_inference}.proto` and
+//! publishes the prost output into `.generated/` beside this file, with the
+//! same names prost gives it. The directory is build output, not source: it is
+//! ignored by git and rewritten only when the schemas change. `OUT_DIR` is not
+//! used because its `<crate>-<hash>` directory changes on every rebuild, which
+//! leaves an editor tab on the old path pointing at nothing.
+//!
 //! prost output is not hand-written, so the style lints that only make sense for
 //! authored code are exempted here rather than in the crate root.
 
@@ -11,7 +18,7 @@ pub mod agent {
         reason = "prost-generated bindings"
     )]
     pub mod v1 {
-        include!(concat!(env!("OUT_DIR"), "/agent.v1.rs"));
+        include!(".generated/agent.v1.rs");
     }
 }
 
@@ -23,7 +30,7 @@ pub mod inference {
         reason = "prost-generated bindings"
     )]
     pub mod v1 {
-        include!(concat!(env!("OUT_DIR"), "/aiserver.v1.rs"));
+        include!(".generated/aiserver.v1.rs");
     }
 }
 
