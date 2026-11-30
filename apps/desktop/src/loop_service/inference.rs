@@ -1,6 +1,10 @@
 //! Owns one client-loop inference stream per Cursor request ID.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::{Arc, Weak},
+};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -36,6 +40,12 @@ const SUMMARY_UNUSED_WINDOW_PERCENT: f64 = 0.1;
 const DEFAULT_SUMMARY_PROMPT_CHARS: u64 = 2_800_000;
 const SUMMARY_PROMPT_SCALE_WINDOW: u64 = 1_000_000;
 const DISCONNECTED_RUN_GRACE: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long `RunInferenceSSE` waits for `BidiAppend` to record a route, and
+/// how long a local Run may exist with no SSE subscriber. Matches Cursor's
+/// `StallDetector` default `failTimeoutMs` (30 s): past that the client has
+/// already given up, so hanging here only leaks the serve task and any
+/// in-flight plugin HTTP.
+const RUN_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Cursor's local-loop `StallDetector` resets only on inbound server frames
 /// (default `failTimeoutMs` is 30 s). Emitting heartbeats at 10 s matches
 /// Cursor's `SERVER_HEARTBEAT_INTERVAL_MS` so slow TTFT or long local tools do
@@ -121,20 +131,7 @@ impl Drop for Subscription {
             let (Some(state), Some(run)) = (state.upgrade(), run.upgrade()) else {
                 return;
             };
-            let expired = {
-                let subscriptions = run.subscriptions.lock();
-                subscriptions.active == 0 && subscriptions.generation == generation
-            };
-            if !expired {
-                return;
-            }
-            run.cancellation.cancel();
-            run.output.close();
-            let mut routes = state.lock();
-            if matches!(routes.get(&request_id), Some(InferenceRoute::Local(current)) if Arc::ptr_eq(current, &run))
-            {
-                routes.remove(&request_id);
-            }
+            expire_local(&state, &request_id, &run, generation);
         });
     }
 }
@@ -155,6 +152,8 @@ struct ServeContext {
     model_id: String,
     model: Option<LocalModel>,
     knowledge: KnowledgeService,
+    state: Arc<Mutex<HashMap<String, InferenceRoute>>>,
+    run: Weak<Run>,
 }
 
 impl InferenceService {
@@ -175,15 +174,33 @@ impl InferenceService {
     }
 
     /// Waits until `request_id` has a route, which is how the SSE handler learns that `BidiAppend` started a run.
-    pub async fn wait_route(&self, request_id: &str) -> InferenceRoute {
+    ///
+    /// # Errors
+    ///
+    /// Times out if no `BidiAppend` records a route within [`RUN_HANDSHAKE_TIMEOUT`].
+    pub async fn wait_route(&self, request_id: &str) -> Result<InferenceRoute> {
+        let deadline = tokio::time::sleep(RUN_HANDSHAKE_TIMEOUT);
+        tokio::pin!(deadline);
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             if let Some(route) = self.route(request_id) {
-                return route;
+                return Ok(route);
             }
-            changed.await;
+            tokio::select! {
+                biased;
+                () = changed => {}
+                () = deadline.as_mut() => {
+                    if let Some(route) = self.route(request_id) {
+                        return Ok(route);
+                    }
+                    return Err(Error::Timeout(format!(
+                        "RunInferenceSSE waited for BidiAppend route {request_id} for {}s",
+                        RUN_HANDSHAKE_TIMEOUT.as_secs()
+                    )));
+                }
+            }
         }
     }
 
@@ -264,6 +281,8 @@ impl InferenceService {
                         vendor: model.provider_type,
                     }),
                     knowledge: self.knowledge.clone(),
+                    state: Arc::clone(&self.state),
+                    run: Arc::downgrade(&run),
                 },
                 receiver,
                 run.cancellation.clone(),
@@ -363,6 +382,49 @@ impl Run {
         *next += 1;
         sent.map_err(|_| Error::Protocol("RunInference stream has ended".into()))
     }
+
+    fn never_subscribed(&self) -> bool {
+        let subscriptions = self.subscriptions.lock();
+        subscriptions.active == 0 && subscriptions.generation == 0
+    }
+}
+
+/// Cancels a local run and forgets its route when the subscription generation
+/// still matches. Generation `0` is the never-subscribed handshake.
+fn expire_local(
+    state: &Mutex<HashMap<String, InferenceRoute>>,
+    request_id: &str,
+    run: &Arc<Run>,
+    generation: u64,
+) {
+    let expired = {
+        let subscriptions = run.subscriptions.lock();
+        subscriptions.active == 0 && subscriptions.generation == generation
+    };
+    if !expired {
+        return;
+    }
+    run.cancellation.cancel();
+    run.output.close();
+    let mut routes = state.lock();
+    if matches!(routes.get(request_id), Some(InferenceRoute::Local(current)) if Arc::ptr_eq(current, run))
+    {
+        routes.remove(request_id);
+    }
+}
+
+fn never_subscribed(run: &Weak<Run>) -> bool {
+    run.upgrade().is_some_and(|run| run.never_subscribed())
+}
+
+fn expire_upgraded(
+    state: &Mutex<HashMap<String, InferenceRoute>>,
+    request_id: &str,
+    run: &Weak<Run>,
+) {
+    if let Some(run) = run.upgrade() {
+        expire_local(state, request_id, &run, 0);
+    }
 }
 
 async fn serve(
@@ -379,8 +441,23 @@ async fn serve(
         model_id,
         model,
         knowledge,
+        state,
+        run,
     } = context;
-    let models = plugins.configured_models().await;
+    let handshake = tokio::time::sleep(RUN_HANDSHAKE_TIMEOUT);
+    tokio::pin!(handshake);
+    let Some(models) = load_models(
+        &plugins,
+        &cancellation,
+        handshake.as_mut(),
+        &state,
+        &run_id,
+        &run,
+    )
+    .await
+    else {
+        return;
+    };
     let run_setup = RunSetup {
         run_id: &run_id,
         conversation_id: &conversation_id,
@@ -399,68 +476,35 @@ async fn serve(
         // solely from the client's requested model when available.
         run_context_window: None,
     };
-    {
-        use pb::run_inference_client_message::Message;
-        let mut heartbeat = tokio::time::interval(SERVER_HEARTBEAT_INTERVAL);
-        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Consume the immediate tick at t=0 so `RunReady` is still emitted first.
-        heartbeat.tick().await;
-        loop {
-            let message = tokio::select! {
-                () = loop_state.cancellation.cancelled() => {
-                    loop_state.exit = Some(RunExit::Disconnected);
-                    break;
-                }
-                _ = heartbeat.tick() => {
-                    emit_heartbeat(&output);
-                    continue;
-                }
-                message = input.recv() => message,
-            };
-            let Some(message) = message else {
+    let mut heartbeat = tokio::time::interval(SERVER_HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume the immediate tick at t=0 so `RunReady` is still emitted first.
+    heartbeat.tick().await;
+    loop {
+        let message = tokio::select! {
+            biased;
+            () = loop_state.cancellation.cancelled() => {
+                loop_state.exit = Some(RunExit::Disconnected);
                 break;
-            };
-            match message.message {
-                Some(Message::RunRequest(request)) => {
-                    let ready = loop_state.run_ready_message(
-                        &run_setup,
-                        &request,
-                        knowledge.local_cursor_rules().await,
-                    );
-                    emit(&output, ready);
-                }
-                Some(Message::InvokeModel(invoke)) => {
-                    loop_state
-                        .start_invocation(&run_setup, &plugins, &calls, &models, invoke)
-                        .await;
-                }
-                Some(Message::CancelInvocation(cancel)) => {
-                    loop_state.cancel_invocation(&cancel.invocation_id);
-                }
-                Some(Message::FinishRun(finish)) => {
-                    loop_state.exit = Some(if finish.aborted {
-                        RunExit::Aborted
-                    } else {
-                        RunExit::Finished
-                    });
-                    break;
-                }
-                Some(Message::ResolveSubagentModels(resolve)) => {
-                    emit(
-                        &output,
-                        pb::run_inference_server_message::Message::SubagentModelsResolved(
-                            resolve_subagent_models(resolve, &models),
-                        ),
-                    );
-                }
-                Some(
-                    Message::ClientHeartbeat(_)
-                    | Message::AgentEvent(_)
-                    | Message::RunRequestLog(_)
-                    | Message::ClientFirstCallTimings(_),
-                )
-                | None => {}
             }
+            () = handshake.as_mut(), if never_subscribed(&run) => {
+                loop_state.exit = Some(RunExit::Disconnected);
+                break;
+            }
+            _ = heartbeat.tick() => {
+                emit_heartbeat(&output);
+                continue;
+            }
+            message = input.recv() => message,
+        };
+        let Some(message) = message else {
+            break;
+        };
+        if loop_state
+            .handle(&run_setup, &plugins, &calls, &knowledge, message)
+            .await
+        {
+            break;
         }
     }
     let exit = loop_state.exit.unwrap_or(RunExit::Disconnected);
@@ -469,6 +513,33 @@ async fn serve(
     }
     loop_state.finish(exit).await;
     output.close();
+    if never_subscribed(&run) {
+        expire_upgraded(&state, &run_id, &run);
+    }
+}
+
+/// Loads the plugin catalog, or expires an unsubscribed run if the handshake
+/// deadline or cancellation wins first.
+async fn load_models(
+    plugins: &PluginHost,
+    cancellation: &CancellationToken,
+    handshake: impl Future<Output = ()>,
+    state: &Mutex<HashMap<String, InferenceRoute>>,
+    run_id: &str,
+    run: &Weak<Run>,
+) -> Option<Vec<PluginModelDescriptor>> {
+    tokio::select! {
+        biased;
+        models = plugins.configured_models() => Some(models),
+        () = cancellation.cancelled() => {
+            expire_upgraded(state, run_id, run);
+            None
+        }
+        () = handshake, if never_subscribed(run) => {
+            expire_upgraded(state, run_id, run);
+            None
+        }
+    }
 }
 
 /// How a Run's client loop ended, decided inside the loop and acted on once.
@@ -511,6 +582,59 @@ struct LoopState {
 }
 
 impl LoopState {
+    /// Applies one client frame. Returns whether the run loop should stop.
+    async fn handle(
+        &mut self,
+        setup: &RunSetup<'_>,
+        plugins: &PluginHost,
+        calls: &CallStore,
+        knowledge: &KnowledgeService,
+        message: pb::RunInferenceClientMessage,
+    ) -> bool {
+        use pb::run_inference_client_message::Message;
+        match message.message {
+            Some(Message::RunRequest(request)) => {
+                let ready =
+                    self.run_ready_message(setup, &request, knowledge.local_cursor_rules().await);
+                emit(&self.output, ready);
+                false
+            }
+            Some(Message::InvokeModel(invoke)) => {
+                self.start_invocation(setup, plugins, calls, setup.models, invoke)
+                    .await;
+                false
+            }
+            Some(Message::CancelInvocation(cancel)) => {
+                self.cancel_invocation(&cancel.invocation_id);
+                false
+            }
+            Some(Message::FinishRun(finish)) => {
+                self.exit = Some(if finish.aborted {
+                    RunExit::Aborted
+                } else {
+                    RunExit::Finished
+                });
+                true
+            }
+            Some(Message::ResolveSubagentModels(resolve)) => {
+                emit(
+                    &self.output,
+                    pb::run_inference_server_message::Message::SubagentModelsResolved(
+                        resolve_subagent_models(resolve, setup.models),
+                    ),
+                );
+                false
+            }
+            Some(
+                Message::ClientHeartbeat(_)
+                | Message::AgentEvent(_)
+                | Message::RunRequestLog(_)
+                | Message::ClientFirstCallTimings(_),
+            )
+            | None => false,
+        }
+    }
+
     fn run_ready_message(
         &mut self,
         setup: &RunSetup<'_>,
@@ -1253,6 +1377,140 @@ mod tests {
         assert!(run.cancellation.is_cancelled());
         assert!(run.output.is_closed());
         assert!(service.route("run").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_route_times_out_when_no_bidi_append_arrives() {
+        let root = tempfile::tempdir().unwrap();
+        let service = InferenceService::new(
+            PluginHost::for_test(root.path()).unwrap(),
+            KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+            CallStore::at(root.path().join("calls.db")),
+        );
+        let mut waiting = std::pin::pin!(service.wait_route("missing"));
+        tokio::select! {
+            biased;
+            result = &mut waiting => panic!("wait_route resolved too early: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        tokio::time::advance(RUN_HANDSHAKE_TIMEOUT).await;
+        let error = waiting.await.expect_err("must time out");
+        assert!(matches!(error, Error::Timeout(_)), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_local_run_without_a_subscriber_expires_after_the_handshake() {
+        let root = tempfile::tempdir().unwrap();
+        let service = InferenceService::new(
+            PluginHost::for_test(root.path()).unwrap(),
+            KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+            CallStore::at(root.path().join("calls.db")),
+        );
+        let route = service
+            .begin("orphaned", &plugin_run_message())
+            .await
+            .unwrap();
+        let InferenceRoute::Local(run) = route else {
+            panic!("plugin model must start a local run");
+        };
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(service.route("orphaned").is_some());
+        assert!(!run.cancellation.is_cancelled());
+        tokio::time::advance(RUN_HANDSHAKE_TIMEOUT).await;
+        for _ in 0..32 {
+            if run.cancellation.is_cancelled() && service.route("orphaned").is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(run.cancellation.is_cancelled());
+        assert!(run.output.is_closed());
+        assert!(service.route("orphaned").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn subscribing_before_the_handshake_deadline_keeps_the_run() {
+        let root = tempfile::tempdir().unwrap();
+        let service = InferenceService::new(
+            PluginHost::for_test(root.path()).unwrap(),
+            KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+            CallStore::at(root.path().join("calls.db")),
+        );
+        let route = service
+            .begin("subscribed", &plugin_run_message())
+            .await
+            .unwrap();
+        let InferenceRoute::Local(run) = route else {
+            panic!("plugin model must start a local run");
+        };
+        let (_receiver, subscription) = service.subscribe("subscribed".into(), Arc::clone(&run));
+        tokio::time::advance(RUN_HANDSHAKE_TIMEOUT).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !run.cancellation.is_cancelled(),
+            "an attached SSE stream must outlive the handshake deadline"
+        );
+        assert!(service.route("subscribed").is_some());
+        drop(subscription);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn finishing_an_unsubscribed_run_forgets_its_route() {
+        let root = tempfile::tempdir().unwrap();
+        let service = InferenceService::new(
+            PluginHost::for_test(root.path()).unwrap(),
+            KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+            CallStore::at(root.path().join("calls.db")),
+        );
+        let route = service
+            .begin("finished-unsubscribed", &plugin_run_message())
+            .await
+            .unwrap();
+        let InferenceRoute::Local(run) = route else {
+            panic!("plugin model must start a local run");
+        };
+        run.append(
+            0,
+            pb::RunInferenceClientMessage {
+                message: Some(pb::run_inference_client_message::Message::FinishRun(
+                    pb::RunInferenceFinishRun {
+                        aborted: false,
+                        ..Default::default()
+                    },
+                )),
+            },
+        )
+        .await
+        .unwrap();
+        for _ in 0..32 {
+            if service.route("finished-unsubscribed").is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            service.route("finished-unsubscribed").is_none(),
+            "an unsubscribed FinishRun must drop the route"
+        );
+        assert!(run.output.is_closed());
+    }
+
+    fn plugin_run_message() -> pb::RunInferenceClientMessage {
+        pb::RunInferenceClientMessage {
+            message: Some(pb::run_inference_client_message::Message::RunRequest(
+                pb::RunInferenceRunRequest {
+                    conversation_id: "conversation".into(),
+                    requested_model: Some(pb::InferenceRequestedModel {
+                        model_id: "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model"
+                            .into(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )),
+        }
     }
 
     #[tokio::test]

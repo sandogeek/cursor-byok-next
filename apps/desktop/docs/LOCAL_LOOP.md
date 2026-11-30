@@ -9,7 +9,7 @@
 
 ```text
 cursor-byok/server/src/                         apps/desktop/src/
-├── cursor/inference/service.rs                 loop_service/inference.rs   1212  按 request_id 路由 Local/Upstream
+├── cursor/inference/service.rs                 loop_service/inference.rs   1652  按 request_id 路由 Local/Upstream
 ├── cursor/inference/project.rs                 loop_service/project.rs     537  InferenceStreamRequest → ModelRequest
 ├── cursor/inference/output.rs                  loop_service/output.rs       88  可重放的 Connect 帧广播
 ├── cursor/inference/overflow.rs                loop_service/overflow.rs     26  context overflow 分类
@@ -23,7 +23,7 @@ cursor-byok/server/src/                         apps/desktop/src/
 ├── plugin/registry.rs live 目录                plugins/catalog_cache.rs    196  TTL 缓存、失败保留旧目录、按资源失效
 ├── plugin/registry.rs stream_model             plugins/host.rs            1712  Magpie invoke + 登记 Arc<ModelInvocation>
 ├── plugin/sdk/protocol/*.ts                    plugins/adapters/          3763  Chat / Responses / Anthropic
-├── api/cursor/handlers.rs                      backend/mod.rs              548  路由、`PROVIDED_PATHS` 白名单、RunInferenceSSE、BidiAppend
+├── api/cursor/handlers.rs                      backend/mod.rs              628  路由、`PROVIDED_PATHS` 白名单、RunInferenceSSE、BidiAppend
 ├── api/cursor/proxy.rs                         backend/proxy.rs            276  只转发 *.cursor.sh HTTPS
 ├── cursor/services/account.rs                  backend/account.rs          351  本地 token → Ultra stub
 ├── cursor/services/analytics.rs                backend/analytics.rs        157  Statsig agent_host_local_loop
@@ -57,6 +57,7 @@ Local serve()
 │                  → protocol.stream → Rust 适配器从登记项读核心请求 → HTTP/SSE
 │                  → ModelEvent → InferenceStreamResponse
 ├── CancelInvocation / FinishRun → CancellationToken
+├── 从未订阅的本地 Run → 30s 握手超时后按断开清理（取消 invocation、关输出、删 route）
 ├── 最后读流断开 → 300s 重连宽限期；超时取消 Run / 插件 HTTP 并释放输出
 └── ResolveSubagentModels → 已配置 Magpie hash
 ```
@@ -97,6 +98,7 @@ Local serve()
 | 28 | 后端 serve 的生命周期 | 只保存 `JoinHandle`，没有停止语义 | 显式 `Backend::shutdown()` 发 graceful 信号并等待；`Drop` 只发信号 + `abort`，不阻塞 | 丢弃 `JoinHandle` 是 detach 不是取消；端口会在“已停止”的对象后面继续监听 |
 | 29 | 后端地址的读取 | `if let Some(addr) = backend.borrow().clone()`，`watch::Ref` 临时值活在分支里 | 先 `let addr = { backend.borrow().clone() };` 再进分支 | 分支内的 await 会让 `watch` 读锁跨越 `.await`，阻塞其他发送方 |
 | 30 | 后端启动的失败重试 | 启动失败后状态停在不可再试 | 失败后回到 `Idle`，下一次 `status()` / `setEnabled` 会重试 | 应用可以在引擎尚未就绪时被调用；一次失败不该让 local loop 永久关着 |
+| 31 | 握手超时 | `wait_route` 无限等；从未订阅的本地 Run 只靠 300s 读流宽限，而宽限只在 `Subscription::drop` 上 | `wait_route` 30s 超时返回 `Error::Timeout`；本地 Run 创建后 30s 无人订阅则走断开清理，`FinishRun` 后若仍无订阅也删 route | Cursor `StallDetector` 默认 30s；SSE 等不到 route 或 BidiAppend 开了 Run 却从不订阅时，不能静默挂起或把 `serve` / 插件 HTTP 留到进程结束 |
 
 ## 必须保持的不变量
 
@@ -111,8 +113,8 @@ Local serve()
 9. 测试用临时目录，不读 `~/Library/Application Support/Cursor` 或 `~/.cursor-byok-next`。
 10. Statsig bootstrap 必须把 `agent_host_local_loop=true`，否则 Cursor 不会走 local loop。
 11. `NetworkService/IsConnected` 必须空 proto 成功，否则 Cursor 会当断网并取消在途生成。
-12. 多个读流订阅并存时不能互相取消；只有最后一个订阅断开且超过重连宽限期，才允许取消整个 Run。
-13. Run 正常结束仍保留末帧供迟到的读流重放；超时断开则关闭输出并释放历史，不能留下可重连的空 Run。
+12. 多个读流订阅并存时不能互相取消；只有最后一个订阅断开且超过重连宽限期，才允许取消整个 Run。从未订阅的 Run 不走这条宽限，改用握手超时。
+13. Run 正常结束仍保留末帧供迟到的读流重放；超时断开则关闭输出并释放历史，不能留下可重连的空 Run。从未订阅就结束的 Run 没有迟到读流，route 必须立刻删除。
 14. backend 只在 Tokio 上下文内启动，并发调用只能有一个启动任务；启动失败或任务 panic 必须回到 `Idle` 并唤醒地址等待者，不能永久卡住后续重试。
 
 ## 刻意不做
@@ -131,4 +133,4 @@ cargo test -p nsh-app-cursor-byok-next --lib
 cd apps/desktop && nsh check && nsh test
 ```
 
-`plugin_model_starts_a_local_inference_run` 覆盖：`plugin:` id 的 BidiAppend 开本地 Run，RunInferenceSSE 立刻给出 `RunReady`。`the_last_subscription_cancels_a_disconnected_run_after_its_grace_period` 用虚拟时钟覆盖重连与超时清理；`magpie_invocation_serializes_files_per_protocol` 与 `magpie_invocation_propagates_cancellation` 走真实 QuickJS 插件 + 本地假网关，验证 Responses / Chat 的 PDF、Messages 的纯文本文档，以及取消后关闭上游 HTTP。`magpie_invocation_marks_resource_invalid_on_http_401` 覆盖鉴权失败把资源标为 `invalid`。`magpie_invoke_frame_does_not_include_or_grow_with_the_model_body` 固定模型 / 资源 / 等长 ID，比较短历史、长历史和 1 MiB 附件的 `provider.invoke` 帧：帧大小不变，且无正文、工具定义或附件标记，标准路径 SDK 投影次数为 0。`magpie_catalog_through_quickjs` 继续覆盖模型目录 worker 路径；协议请求体与 SSE 等价性见 `PLUGIN_PROTOCOL_ADAPTERS.md`。真实 Cursor + 已配置 Magpie 网关的端到端 turn 仍需单独验收。
+`plugin_model_starts_a_local_inference_run` 覆盖：`plugin:` id 的 BidiAppend 开本地 Run，RunInferenceSSE 立刻给出 `RunReady`。`wait_route_times_out_when_no_bidi_append_arrives` / `a_local_run_without_a_subscriber_expires_after_the_handshake` / `subscribing_before_the_handshake_deadline_keeps_the_run` / `finishing_an_unsubscribed_run_forgets_its_route` 用虚拟时钟覆盖握手超时、从未订阅的回收、订阅后保活，以及未订阅 `FinishRun` 删 route。`the_last_subscription_cancels_a_disconnected_run_after_its_grace_period` 用虚拟时钟覆盖重连与超时清理；`magpie_invocation_serializes_files_per_protocol` 与 `magpie_invocation_propagates_cancellation` 走真实 QuickJS 插件 + 本地假网关，验证 Responses / Chat 的 PDF、Messages 的纯文本文档，以及取消后关闭上游 HTTP。`magpie_invocation_marks_resource_invalid_on_http_401` 覆盖鉴权失败把资源标为 `invalid`。`magpie_invoke_frame_does_not_include_or_grow_with_the_model_body` 固定模型 / 资源 / 等长 ID，比较短历史、长历史和 1 MiB 附件的 `provider.invoke` 帧：帧大小不变，且无正文、工具定义或附件标记，标准路径 SDK 投影次数为 0。`magpie_catalog_through_quickjs` 继续覆盖模型目录 worker 路径；协议请求体与 SSE 等价性见 `PLUGIN_PROTOCOL_ADAPTERS.md`。真实 Cursor + 已配置 Magpie 网关的端到端 turn 仍需单独验收。

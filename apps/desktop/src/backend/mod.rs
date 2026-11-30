@@ -288,7 +288,7 @@ async fn run_inference_sse(
     let (parts, body) = buffered(request).await?;
     let request: agent::BidiRequestId = protocol::decode_unary(&body)?;
     let request_id = request.request_id;
-    match inference_service.wait_route(&request_id).await {
+    match inference_service.wait_route(&request_id).await? {
         InferenceRoute::Upstream => {
             proxy::forward_request(&proxy, Request::from_parts(parts, Body::from(body))).await
         }
