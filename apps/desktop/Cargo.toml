@@ -28,7 +28,7 @@ nsh-core = "=0.7.2"
 # platform entry under `.nsh/rust/` calls `nsh_base::registry()`, so removing it
 # breaks `nsh run`/`nsh package` on every target.
 nsh-base = "=0.7.2"
-parking_lot = "0.12"
+parking_lot = "0.13"
 pem = "3"
 prost = "0.14"
 prost-types = "0.14"
