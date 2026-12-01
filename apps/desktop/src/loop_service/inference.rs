@@ -1456,7 +1456,7 @@ mod tests {
         drop(subscription);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn finishing_an_unsubscribed_run_forgets_its_route() {
         let root = tempfile::tempdir().unwrap();
         let service = InferenceService::new(
@@ -1484,15 +1484,20 @@ mod tests {
         )
         .await
         .unwrap();
-        for _ in 0..32 {
-            if service.route("finished-unsubscribed").is_none() {
-                break;
+        // The route is dropped by the spawned serve task only after its
+        // one-time catalog scan (real async filesystem I/O) finishes. A fixed
+        // count of `yield_now` turns spins without waiting for that I/O and
+        // raced the scan under CI load, so poll against a real-time deadline
+        // instead: it still fails the instant the route never drops.
+        let dropped = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while service.route("finished-unsubscribed").is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
-            tokio::task::yield_now().await;
-        }
+        })
+        .await;
         assert!(
-            service.route("finished-unsubscribed").is_none(),
-            "an unsubscribed FinishRun must drop the route"
+            dropped.is_ok(),
+            "an unsubscribed FinishRun must drop the route within 5s"
         );
         assert!(run.output.is_closed());
     }

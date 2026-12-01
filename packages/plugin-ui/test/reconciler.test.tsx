@@ -71,7 +71,14 @@ function createMockTransport(params: HostParams = { pluginId: "dev.example.test"
 }
 
 async function flushMicrotasks(): Promise<void> {
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 5));
+  // React's scheduler commits on later macrotasks, not within a single short
+  // timer. A fixed 5ms wait was not enough under CI load (the initial render
+  // had not been committed yet), which made these reconciler tests flaky.
+  // Drain several event-loop turns, then settle once more with a 0ms timer.
+  for (let turn = 0; turn < 8; turn += 1) {
+    await new Promise<void>((resolvePromise) => setImmediate(resolvePromise));
+  }
+  await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 0));
 }
 
 test("reconciler emits ui.render then incremental ui.patch ops and handles events, resync, and close", async () => {
