@@ -4,9 +4,12 @@ mod account;
 mod analytics;
 pub(crate) mod catalog;
 mod compatibility;
+mod context;
 mod knowledge;
 mod proxy;
 mod server_config;
+
+pub use context::ContextPreset;
 
 use std::{net::SocketAddr, sync::Arc};
 
