@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Result,
+    backend::ContextPreset,
     backend::proxy::{self, CursorProxy},
-    model::ContextPreset,
     plugins::{PluginHost, PluginModelDescriptor},
     protocol::{self, proto::agent::v1 as agent},
 };

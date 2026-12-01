@@ -712,7 +712,12 @@ test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush,
     assert.equal(coalMock.sent[2]!.type, "ui.patch");
     assert.equal(coalMock.sent[2]!.rev, 3);
 
-    // Manual flush() cancels pending coalescing timer and emits immediately
+    // Manual flush() cancels pending coalescing timer and emits immediately.
+    // Wait a full coalescing window first: the flush above fired at ~16ms into
+    // the previous wait, so `elapsed` since that send can still be < 16ms here
+    // and the update would be buffered instead of sent eagerly. That race is
+    // exactly what made this case flake under CI load.
+    await new Promise((r) => setTimeout(r, 25));
     setVal(4);
     await flushSoon();
     assert.equal(coalMock.sent.length, 4); // elapsed >= 16ms, flushes immediately and resets window

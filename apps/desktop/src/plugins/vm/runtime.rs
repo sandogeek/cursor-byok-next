@@ -321,10 +321,14 @@ pub(in crate::plugins) fn charged_now() -> Duration {
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
-    // SAFETY: pseudo-handle of the current thread and four writable FILETIMEs.
+    // SAFETY: `GetCurrentThread` returns a pseudo-handle that is always valid for
+    // the calling thread and needs no cleanup.
+    let thread = unsafe { GetCurrentThread() };
+    // SAFETY: `thread` is the current-thread pseudo-handle; the four `FILETIME`
+    // locals are writable for the duration of the call.
     let success = unsafe {
         GetThreadTimes(
-            GetCurrentThread(),
+            thread,
             &raw mut creation,
             &raw mut exit,
             &raw mut kernel,
