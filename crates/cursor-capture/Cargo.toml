@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 async-stream = "0.3"
 axum = { version = "0.8", features = ["http1", "http2"] }
-brotli = "8"
+brotli = "9"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dirs = "7"
