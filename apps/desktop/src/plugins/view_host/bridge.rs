@@ -1608,7 +1608,7 @@ mod tests {
         );
 
         assert_eq!(queue.queued_bytes(), 0);
-        assert!(queue.pop_batch().await.is_empty());
+        assert_eq!(queue.pop_batch().await.len(), 0);
     }
 
     #[tokio::test]
@@ -1624,6 +1624,6 @@ mod tests {
             .await
             .expect("waiter should wake on close")
             .expect("waiter task should succeed");
-        assert!(batch.is_empty());
+        assert_eq!(batch.len(), 0);
     }
 }

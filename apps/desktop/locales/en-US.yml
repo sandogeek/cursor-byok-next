@@ -192,6 +192,9 @@ calls:
     total: Total
     error: Error
   dialog:
+    captures:
+      title: Clear all recorded requests?
+      confirm: Clear captures
     details:
       title: Clear request and response details?
       body: Deletes stored request and response payloads. Call summaries and token usage stay.
@@ -262,6 +265,13 @@ settings:
     current: "Now: %{port}"
     unbound: not bound
     invalid: Enter a whole number from 0 to 65535
+  debug:
+    title: Debug
+    capture_enabled: Capture upstream traffic
+    capture_enabled_hint: Record outbound requests to api2.cursor.sh in a local database
+    open_debugger: Open debugger
+    clear_captures: Clear captures
+    clear_captures_confirm: Clear all recorded requests?
   calls:
     title: Call records
     count: "%{calls} calls · %{requests} requests · %{chunks} response chunks"

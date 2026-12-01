@@ -26,6 +26,27 @@ export interface SettingsCallLog {
   clearAll(): Promise<CallsSnapshot>;
 }
 
+/** Present only when the desktop crate is compiled with `cursor-capture`. */
+interface CaptureControls {
+  captureEnabled(): boolean;
+  setCaptureEnabled(enabled: boolean): Promise<void>;
+  clearCaptures(): Promise<void> | void;
+  debuggerUrl(): string | null;
+}
+
+function captureControls(takeover: object): CaptureControls | null {
+  const candidate = takeover as Partial<CaptureControls>;
+  if (
+    typeof candidate.captureEnabled === "function" &&
+    typeof candidate.setCaptureEnabled === "function" &&
+    typeof candidate.clearCaptures === "function" &&
+    typeof candidate.debuggerUrl === "function"
+  ) {
+    return candidate as CaptureControls;
+  }
+  return null;
+}
+
 const initialTracking: HarnessState = {
   platform: "unknown",
   ca: "missing",
@@ -79,7 +100,9 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
   const aboutNotice = signal("");
   const autostartApprovalPending = signal(false);
   const portDraft = signal<string | null>(null);
-  const confirmClear = signal<"details" | "all" | null>(null);
+  const confirmClear = signal<"details" | "all" | "captures" | null>(null);
+  const capture = captureControls(props.takeover);
+  const captureEnabled = signal(capture?.captureEnabled() ?? false);
   const reveal = createMotion({
     enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
   });
@@ -143,6 +166,35 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
   const toggleDetailed = (enabled: boolean) => {
     void perform(async () => {
       calls.mutate(await props.calls.setDetailed(enabled));
+    });
+  };
+
+  const toggleCapture = (enabled: boolean) => {
+    const controls = captureControls(props.takeover);
+    if (!controls) return;
+    void perform(async () => {
+      await controls.setCaptureEnabled(enabled);
+      captureEnabled.set(controls.captureEnabled());
+    });
+  };
+
+  const openDebugger = async () => {
+    const controls = captureControls(props.takeover);
+    const url = controls?.debuggerUrl();
+    if (!url) return;
+    try {
+      await openUrl(url);
+    } catch (cause) {
+      error.set(errorText(cause));
+    }
+  };
+
+  const clearCaptures = () => {
+    confirmClear.set(null);
+    const controls = captureControls(props.takeover);
+    if (!controls) return;
+    void perform(async () => {
+      await controls.clearCaptures();
     });
   };
 
@@ -287,6 +339,38 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
             />
           </SettingRow>
         </SettingGroup>
+
+        <If when={capture !== null}>
+          <SettingGroup label={t("settings.debug.title")}>
+            <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
+              <Switch
+                checked={captureEnabled()}
+                testID="settings-capture"
+                label={t("settings.debug.capture_enabled")}
+                disabled={busy()}
+                onChange={({ checked }) => toggleCapture(checked)}
+              />
+            </SettingRow>
+            <SettingRow title={t("settings.debug.open_debugger")}>
+              <Button
+                label={t("settings.debug.open_debugger")}
+                size="sm"
+                testID="settings-open-debugger"
+                disabled={busy() || !captureEnabled()}
+                onPress={() => void openDebugger()}
+              />
+            </SettingRow>
+            <SettingRow title={t("settings.debug.clear_captures")}>
+              <Button
+                label={t("settings.debug.clear_captures")}
+                size="sm"
+                testID="settings-clear-captures"
+                disabled={busy()}
+                onPress={() => confirmClear.set("captures")}
+              />
+            </SettingRow>
+          </SettingGroup>
+        </If>
 
         <SettingGroup label={t("settings.models.title")}>
           <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
@@ -467,6 +551,14 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
         confirmLabel={t("settings.dialog.all.confirm")}
         onCancel={() => confirmClear.set(null)}
         onConfirm={() => clear("all")}
+      />
+      <Dialog
+        open={confirmClear() === "captures"}
+        title={t("settings.debug.clear_captures_confirm")}
+        cancelLabel={t("common.cancel")}
+        confirmLabel={t("settings.debug.clear_captures")}
+        onCancel={() => confirmClear.set(null)}
+        onConfirm={clearCaptures}
       />
     </Scroll>
   );

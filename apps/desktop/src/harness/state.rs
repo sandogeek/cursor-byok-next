@@ -84,6 +84,12 @@ pub struct HarnessState {
     /// survives a run that could not bind it.
     #[serde(default)]
     pub preferred_port: PortChoice,
+    /// Whether outbound Cursor API traffic should be recorded. Only present
+    /// when the `cursor-capture` feature is compiled in; older files without
+    /// the key load as `false`. The JSON key is `captureEnabled`.
+    #[cfg(feature = "cursor-capture")]
+    #[serde(default)]
+    pub capture_enabled: bool,
 }
 
 #[derive(Debug)]
@@ -170,6 +176,8 @@ mod tests {
             enabled: true,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Fixed(NonZeroU16::new(41000).unwrap()),
+            #[cfg(feature = "cursor-capture")]
+            capture_enabled: false,
         };
 
         store.save(state).unwrap();
@@ -185,6 +193,8 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            #[cfg(feature = "cursor-capture")]
+            capture_enabled: false,
         };
 
         store.save(state).unwrap();
@@ -207,6 +217,8 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                #[cfg(feature = "cursor-capture")]
+                capture_enabled: false,
             }
         );
     }
@@ -251,6 +263,8 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: choice,
+                #[cfg(feature = "cursor-capture")]
+                capture_enabled: false,
             };
             store.save(state).unwrap();
             assert_eq!(store.load().preferred_port, choice, "{choice:?}");
@@ -269,5 +283,50 @@ mod tests {
             PortChoice::from_boundary(Some(1))
         );
         assert_ne!(PortChoice::from_boundary(Some(1)), PortChoice::OsAssigned);
+    }
+
+    #[cfg(not(feature = "cursor-capture"))]
+    #[test]
+    fn harness_json_without_the_feature_omits_capture_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HarnessStateStore::at(dir.path().join("harness.json"));
+        store
+            .save(HarnessState {
+                enabled: true,
+                proxy_port: Some(41000),
+                preferred_port: PortChoice::Unset,
+            })
+            .unwrap();
+        let raw = std::fs::read_to_string(&store.path).unwrap();
+        assert!(
+            !raw.contains("captureEnabled"),
+            "default builds must not write captureEnabled: {raw}"
+        );
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    #[test]
+    fn a_file_without_capture_enabled_reads_as_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HarnessStateStore::at(dir.path().join("harness.json"));
+        std::fs::write(&store.path, r#"{"enabled": true, "proxyPort": 41000}"#).unwrap();
+        assert!(!store.load().capture_enabled);
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    #[test]
+    fn capture_enabled_true_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HarnessStateStore::at(dir.path().join("harness.json"));
+        let state = HarnessState {
+            enabled: false,
+            proxy_port: None,
+            preferred_port: PortChoice::Unset,
+            capture_enabled: true,
+        };
+        store.save(state).unwrap();
+        assert!(store.load().capture_enabled);
+        let raw = std::fs::read_to_string(&store.path).unwrap();
+        assert!(raw.contains("\"captureEnabled\": true"), "{raw}");
     }
 }

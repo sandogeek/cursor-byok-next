@@ -2233,6 +2233,7 @@ dependencies = [
  "builtin-magpie",
  "bytes",
  "chrono",
+ "cursor-capture",
  "dirs",
  "futures-util",
  "hex",

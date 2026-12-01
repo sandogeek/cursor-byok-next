@@ -160,7 +160,7 @@ nsh package --target macos
 
 - [x] 让 Cursor 走本地：`harness/`（见 `apps/desktop/docs/CURSOR_TAKEOVER.md`）
 - [x] 协议提取器：`crates/cursor-protocol-extractor/`（见 `apps/desktop/docs/PROTOCOL_EXTRACTOR.md`）
-- [x] 协议调试器：`crates/cursor-capture/`（见 `apps/desktop/docs/CURSOR_CAPTURE.md`）
+- [x] 协议调试器：`crates/cursor-capture/`（见 `apps/desktop/docs/CURSOR_CAPTURE.md`）；桌面可选 feature `cursor-capture` 把同一套存储和 `/__debuger__/` 编进 backend
 - [x] 接管页 UI（`src/ui/` + `src/screens/Cursor.tsx`）
 - [x] Magpie 插件目录（`src/plugins/` + `src/screens/Plugins.tsx`，见 `apps/desktop/docs/PLUGIN_CATALOG.md`）
 - [x] 插件配置页卡片网格 + 插件自管业务页面（`plugins.card.meta` + `plugin.business` 桥，见 `apps/desktop/docs/PLUGIN_CARD_UI.md`、`PLUGIN_DECLARATIVE_UI.md` §5.3）

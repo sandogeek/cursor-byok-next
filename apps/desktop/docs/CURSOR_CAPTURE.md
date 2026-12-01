@@ -3,7 +3,7 @@
 上游实现：`cursor-byok/support/cursor-capture/`（2338 行 Go + 2179 行原版 web，无 Go 单测）。
 本移植：`crates/cursor-capture/`（3219 行 Rust，含单测 + 188 行 build.rs；web 原样拷贝 2179 行）。
 
-范围只有一件事：**独立进程把 Cursor API 流量转到 `api2.cursor.sh`，边转发边抓包，并用原版调试页查看**。不接入 nsh 桌面应用，不改 harness 代理，不重写 web。
+范围原来只有一件事：**独立进程把 Cursor API 流量转到 `api2.cursor.sh`，边转发边抓包，并用原版调试页查看**。独立 CLI 仍是这个模型（不改 harness MITM，不重写 web）。桌面应用可在可选 Cargo feature `cursor-capture` 下把同一套存储和调试页编进 backend，见文末「桌面接入」。
 
 ## 目录映射
 
@@ -140,3 +140,56 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 ```
 
 把 Cursor 的 API 流量指到该地址后，页面会列出 RunSSE / BidiAppend 等捕获。
+
+## 桌面接入
+
+桌面 app 在 Cargo feature `cursor-capture` 打开时，把 backend 的出站 `forward_request` / `forward_buffered` 流量同时录到 `cursor-capture` 的 `ExchangeStore`。系统设置出现 Debug 分组（运行时开关 + 清空），调试 Web UI 挂在 backend 同一端口的 `/__debuger__/`。feature 关闭时：相关代码不进二进制，设置页没有 Debug 分组。**Release / 默认 `nsh` 构建关闭此 feature。**
+
+不碰 CA、接管启停顺序、harness.json 读写路径，也不改 `harness/proxy.rs` 的 MITM TLS relay。只 MITM `*.cursor.sh` 的上游校验不变。本地应答不经 `forward_*`，因此不会被录制。
+
+### 与独立 CLI 的差异
+
+原差异清单 1–27 只比较上游 Go 与本仓库的独立 Rust CLI。下面几行是 **独立 CLI 对桌面 feature** 的差异；编号接着写，避免覆盖已有行。
+
+| # | 主题 | 独立 CLI | 桌面 feature | 原因 |
+|---|---|---|---|---|
+| 28 | 进程边界 | 独立进程监听自己的端口 | feature 条件编译进 desktop，与 backend 同进程，省 IPC、共享 backend 端口 | 计划原拟 14 |
+| 29 | upstream 来源 | 拦截发往该进程的全部 TLS/HTTP | 只 tee `backend/proxy.rs` 的 `forward_request` / `forward_buffered`；本地应答不经此 | 计划原拟 15 |
+| 30 | 开关 | CLI 参数，进程级 | `harness.json` 的 `captureEnabled` + 设置页 Switch，`AtomicBool` 无锁热切换 | 计划原拟 16 |
+| 31 | debug UI 端口 | 独立 loopback 端口上的 `/__debuger__/` | 与 backend 同端口，前缀 `/__debuger__/` | 计划原拟 17 |
+
+`ExchangeStore` 本身是廉价 `Clone`（内部已是 `Arc`），所以公开的 `debug_router(store)` 直接接受 `ExchangeStore` 而不是 `Arc<ExchangeStore>`。需要把真实监听地址写进 status 页时用 `debug_router_with`。
+
+### 参考表
+
+| 项 | 值 |
+|---|---|
+| Feature 名 | `cursor-capture`（`apps/desktop/Cargo.toml`，`default` 为空） |
+| 启用 | `cargo check/test/clippy -p nsh-app-cursor-byok-next --features cursor-capture` |
+| 捕获点 | `apps/desktop/src/backend/proxy.rs`：`forward_request`（流式 tee，不缓冲完整响应）与 `forward_buffered`（组装后再入队） |
+| 录制对象 | 出站到 `api2.cursor.sh`（或请求头指定的 Cursor HTTPS 上游）的转发 |
+| 存储 | `~/.cursor-byok-next/cursor-proxy-debugger.db`（`storage::data_dir()` 失败时退到临时目录；打不开 SQLite 时退到内存窗口，并记日志） |
+| 与 CLI 共用 db | 是，库文件名与路径约定相同 |
+| 调试 UI | `http://127.0.0.1:{backend_port}/__debuger__/` |
+| 运行时开关 | `Arc<AtomicBool>`，`Relaxed` 读写，无锁热切换。初值来自 `harness.json` 的 `captureEnabled`，在构造 `CursorProxy` 时注入同一 `Arc`，不是启动后再 `store(false)` |
+| 敏感头 | 沿用 crate 的 `sorted_headers`：`authorization` / `cookie` / `set-cookie` / `proxy-authorization` / `x-api-key` 记为 `[已隐藏]`。与独立 CLI 共用同一个库，不能一侧原样录入、一侧脱敏；调用记录本身也是省略敏感头。库文件仍依赖本地目录权限 |
+| 清空 | 关掉开关不删库、不清空；只通过设置页「清空捕获」按钮（或调试页 DELETE API）清空 |
+| `nsh.json` | 当前 nsh 0.7.2 **没有** `features` / `env` / 多 profile 字段，写入会变成 unknown key 并让 `nsh check` 失败。因此默认 `nsh check` / `nsh build` / `nsh package` / `nsh run` 都不启用此 feature。设置页用运行时探测 `Harness.captureEnabled` 等方法是否存在来决定是否渲染 Debug 分组（默认生成的 `native.d.ts` 不含这些方法）。预览 UI 需要先用 `--features cursor-capture` 编过 Rust，或临时在 nsh 生成的 host crate 依赖上加上该 feature（下次 nsh 生成会被覆盖） |
+
+### Rust / TSX 边界
+
+- `Harness.captureEnabled()` / `setCaptureEnabled(enabled)` / `clearCaptures()` / `debuggerUrl()` 只在 feature 打开时生成。
+- `debuggerUrl()` 返回 `http://{backend_addr}/__debuger__/`，backend 尚未监听时为 `null`；打开调试页走已有的 `openUrl`。
+- 持久化字段是 Rust 的 `capture_enabled`，JSON 键遵循 `HarnessState` 的 `rename_all = "camelCase"`，所以是 `captureEnabled`。旧 `harness.json` 缺字段时默认为 `false`。feature 关闭时该字段不参与序列化。
+
+### 验证
+
+```sh
+cargo check -p nsh-app-cursor-byok-next
+cargo check -p nsh-app-cursor-byok-next --features cursor-capture
+cargo test -p nsh-app-cursor-byok-next
+cargo test -p nsh-app-cursor-byok-next --features cursor-capture
+cargo test -p cursor-capture
+```
+
+新增测试（一律 `tempdir`，不读真实数据目录）：state 往返、开关热切换、`forward_*` 在开/关时录/不录、清空、`debug_router` 可 merge 且 `/__debuger__/` 有响应、未传 store 的 `Backend::start` 使用 memory、无 feature 时 harness.json 不含新字段且 `/__debuger__/` 为 404。
