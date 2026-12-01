@@ -271,6 +271,10 @@ settings:
     cleanup: Clean up stored content
     clearDetails: Clear details
     clearAll: Clear all
+  models:
+    title: Model picker
+    defaultContext: Default context size
+    defaultContextHint: The context size Cursor preselects for local models; a new chat starts at this preset and can still change it in the picker.
   startup:
     title: Startup & window
   interface:

@@ -64,7 +64,70 @@ fn native(registry: &mut Registry) {
         .class::<Harness>()
         .class::<Plugins>()
         .class::<Calls>()
-        .class::<Desktop>();
+        .class::<Desktop>()
+        .class::<Models>();
+}
+
+/// The model picker's own settings, as the settings screen shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
+pub struct ModelsState {
+    /// The context-size preset Cursor preselects for local models.
+    pub default_context: model::ContextPreset,
+}
+
+/// Model picker settings shared with the local loop.
+///
+/// Create one and keep it for the app's lifetime: it owns the settings the
+/// catalog handlers read.
+#[class]
+pub struct Models {
+    settings: Arc<backend::catalog::CatalogSettings>,
+}
+
+impl std::fmt::Debug for Models {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Models")
+            .field("default_context", &self.settings.default_context())
+            .finish()
+    }
+}
+
+#[class]
+impl Models {
+    /// Opens the picker settings the catalog handlers already read.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            settings: backend::catalog::shared_settings()?,
+        })
+    }
+
+    /// The saved preset.
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
+    )]
+    pub async fn snapshot(this: Instance<Self>) -> ModelsState {
+        this.with(|models| ModelsState {
+            default_context: models.settings.default_context(),
+        })
+    }
+
+    /// Remembers the preset Cursor preselects. The catalog handlers read the
+    /// same instance, so the picker changes without restarting the backend.
+    pub async fn set_default_context(
+        this: Instance<Self>,
+        preset: model::ContextPreset,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_default_context(preset))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(ModelsState {
+            default_context: settings.default_context(),
+        })
+    }
 }
 
 /// Desktop shell settings shared with TSX.

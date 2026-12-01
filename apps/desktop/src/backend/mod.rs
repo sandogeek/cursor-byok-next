@@ -2,13 +2,13 @@
 
 mod account;
 mod analytics;
-mod catalog;
+pub(crate) mod catalog;
 mod compatibility;
 mod knowledge;
 mod proxy;
 mod server_config;
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc};
 
 /// Most a buffered Cursor RPC may carry. Cursor's own `BidiAppend` and
 /// knowledge-base bodies are tens of kilobytes; anything near this is either a
@@ -63,10 +63,11 @@ impl Backend {
     pub async fn start(plugins: PluginHost, calls: CallStore) -> Result<Self> {
         let knowledge = KnowledgeService::with_root(crate::storage::data_subdir("rules")?)?;
         let inference = InferenceService::new(plugins.clone(), knowledge.clone(), calls);
+        let catalog = catalog::shared_settings()?;
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let app = router(plugins, inference, proxy, knowledge);
+        let app = router(plugins, inference, proxy, knowledge, catalog);
         Ok(Self::serve(listener, addr, app))
     }
 
@@ -206,6 +207,7 @@ fn router(
     inference: InferenceService,
     proxy: proxy::CursorProxy,
     knowledge: KnowledgeService,
+    catalog: Arc<catalog::CatalogSettings>,
 ) -> Router {
     inference_routes(Router::new())
         .merge(account_routes())
@@ -218,6 +220,7 @@ fn router(
         .layer(Extension(knowledge))
         .layer(Extension(inference))
         .layer(Extension(plugins))
+        .layer(Extension(catalog))
 }
 
 fn inference_routes(router: Router) -> Router {
@@ -451,7 +454,8 @@ pub(crate) fn router_for_test(
         knowledge.clone(),
         CallStore::at(directory.join("calls.db")),
     );
-    router(plugins, inference, proxy, knowledge)
+    let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
+    router(plugins, inference, proxy, knowledge, Arc::new(catalog))
 }
 
 #[cfg(test)]

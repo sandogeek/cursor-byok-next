@@ -5,6 +5,7 @@ import type {
   CallsSnapshot,
   DesktopState,
   HarnessState,
+  ModelsState,
   PluginCommandResult,
   PluginPackagePreview,
   PluginSnapshot,
@@ -66,6 +67,11 @@ const desktop = {
   setAppearance: (appearance: string) => host.call<void>("desktop.setAppearance", { appearance }),
 };
 
+const models = {
+  snapshot: () => host.call<ModelsState>("models.snapshot"),
+  setDefaultContext: (preset: string) => host.call<ModelsState>("models.setDefaultContext", { preset }),
+};
+
 void Promise.all([
   restoreAppearance().then(async (appearance) => {
     if (appearance) await desktop.setAppearance(appearance);
@@ -74,7 +80,7 @@ void Promise.all([
   desktop.snapshot(),
 ]).then(([, , desktopState]) => {
   let window: WindowRef | undefined;
-  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} trayIcon={trayIcon} silentStart={desktopState.silentStart} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} trayIcon={trayIcon} silentStart={desktopState.silentStart} onWindow={(value) => { window = value; }} />);
   if (!desktopState.silentStart) window?.focus();
   host.on("tray.open", () => window?.focus());
   host.on("window.minimize", () => window?.minimize());

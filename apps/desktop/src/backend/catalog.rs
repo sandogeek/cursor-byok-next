@@ -1,28 +1,26 @@
 //! Publishes configured Magpie models into Cursor's picker.
 
+use std::{fs, path::PathBuf, sync::Arc};
+
 use axum::{
     body::Body,
     extract::Extension,
     http::{Request, Response},
 };
+use parking_lot::RwLock;
 use prost::Message;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Result,
     backend::proxy::{self, CursorProxy},
+    model::ContextPreset,
     plugins::{PluginHost, PluginModelDescriptor},
     protocol::{self, proto::agent::v1 as agent},
 };
 
 const CLI_LOCAL_MODEL_API_KEY: &str = "cursor-byok-next-local";
 
-const CONTEXTS: [(&str, &str); 5] = [
-    ("200k", "200K"),
-    ("356k", "356K"),
-    ("500k", "500K"),
-    ("800k", "800K"),
-    ("1m", "1M"),
-];
 const EFFORTS: [(&str, &str); 5] = [
     ("low", "Low"),
     ("medium", "Medium"),
@@ -30,13 +28,10 @@ const EFFORTS: [(&str, &str); 5] = [
     ("xhigh", "Extra High"),
     ("max", "Max"),
 ];
-const DEFAULT_CONTEXT: &str = "200k";
 /// Cursor shows no degradation warning for `0`.
 const DEGRADATION_NONE: i32 = 0;
 /// Section index of the plugin group in the model picker.
 const NAMED_MODEL_SECTION: i32 = 1;
-/// Picker badges use `1` for the plain text variant.
-const BADGE_TEXT_VARIANT: i32 = 1;
 /// Vendor id Cursor reserves for user-provided models.
 const VENDOR_ID_BYOK: i32 = 6;
 
@@ -96,6 +91,8 @@ struct AvailableModel {
     vendor_name: Option<String>,
     #[prost(message, optional, tag = "42")]
     vendor: Option<AvailableModelVendor>,
+    /// Declared so the wire schema matches upstream, but never populated:
+    /// a per-row accent badge on every plugin model is noise, not a status.
     #[prost(message, repeated, tag = "48")]
     model_picker_badges: Vec<ModelPickerBadge>,
 }
@@ -188,6 +185,8 @@ struct ModelParameterValue {
     value: String,
 }
 
+/// Modeled from `aiserver.v1.AvailableModelsResponse.ModelPickerBadge` so the
+/// wire schema stays complete, but local plugin models never send one.
 #[derive(Clone, PartialEq, Message)]
 struct ModelPickerBadge {
     #[prost(string, tag = "1")]
@@ -236,18 +235,118 @@ struct DefaultModelNudgeDataResponse {
     conversion_model_override: String,
 }
 
-/// The context-length presets the picker offers.
+/// The catalog settings the picker publishes: the preset marked default.
 ///
-/// Plugin models declare no context window, so the presets are the fixed set
-/// Cursor ships with.
-fn context_options() -> &'static [(&'static str, &'static str)] {
-    &CONTEXTS
+/// The presets themselves are fixed; the user only chooses which one Cursor
+/// preselects, so a fresh chat starts at the context window they actually need.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogState {
+    #[serde(default)]
+    default_context: ContextPreset,
+}
+
+/// The app's model picker settings, persisted next to the takeover state.
+/// `RwLock` because every catalog RPC reads it and one settings call writes it.
+#[derive(Debug)]
+pub struct CatalogSettings {
+    path: PathBuf,
+    state: RwLock<CatalogState>,
+}
+
+impl CatalogSettings {
+    /// Loads the picker settings from the app's data directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `~/.cursor-byok-next` cannot be resolved.
+    pub fn managed() -> Result<Self> {
+        Ok(Self::at(crate::storage::data_dir()?.join("catalog.json")))
+    }
+
+    /// A settings store over an explicit file, for tests. A missing or unreadable
+    /// file means the default preset: the picker setting is cosmetic and must
+    /// never keep Cursor from getting a model list.
+    #[must_use]
+    pub fn at(path: PathBuf) -> Self {
+        let state = match fs::read_to_string(&path) {
+            Ok(data) => match serde_json::from_str::<CatalogState>(&data) {
+                Ok(state) => state,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "catalog.json is not valid JSON; using the default context preset"
+                    );
+                    CatalogState::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => CatalogState::default(),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "cannot read catalog.json; using the default context preset"
+                );
+                CatalogState::default()
+            }
+        };
+        Self {
+            path,
+            state: RwLock::new(state),
+        }
+    }
+
+    /// The preset the picker marks default.
+    pub fn default_context(&self) -> ContextPreset {
+        self.state.read().default_context
+    }
+
+    /// Remembers the preset, atomically, keeping it only once the write landed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_default_context(&self, preset: ContextPreset) -> Result<()> {
+        let mut state = *self.state.read();
+        state.default_context = preset;
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut data = serde_json::to_vec_pretty(&state)?;
+        data.push(b'\n');
+        crate::atomic::write(&self.path, &data)?;
+        *self.state.write() = state;
+        Ok(())
+    }
+}
+
+/// The one picker-settings instance of this process.
+///
+/// The backend answers Cursor's catalog RPCs from it and the settings screen
+/// writes it, so both sides must observe the same in-memory state instead of
+/// two readers of one file disagreeing until the next launch.
+static SHARED: std::sync::OnceLock<Arc<CatalogSettings>> = std::sync::OnceLock::new();
+
+/// The process-wide settings, loaded on first use.
+///
+/// # Errors
+///
+/// Fails the first time when `~/.cursor-byok-next` cannot be resolved.
+pub fn shared_settings() -> Result<Arc<CatalogSettings>> {
+    if let Some(settings) = SHARED.get() {
+        return Ok(Arc::clone(settings));
+    }
+    let settings = Arc::new(CatalogSettings::managed()?);
+    Ok(Arc::clone(SHARED.get_or_init(|| settings)))
 }
 
 /// Merges the configured plugin models into Cursor's `AvailableModels`, falling back to the local catalog when upstream fails.
 pub async fn available_models(
     Extension(plugins): Extension<PluginHost>,
     Extension(proxy): Extension<CursorProxy>,
+    Extension(settings): Extension<Arc<CatalogSettings>>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
     let plugin_models = plugins.configured_models().await;
@@ -255,9 +354,13 @@ pub async fn available_models(
         plugin_model_count = plugin_models.len(),
         "appending Magpie models to Cursor AvailableModels"
     );
+    let default_context = settings.default_context();
     let local = AvailableModelsAddition {
         model_names: plugin_models.iter().map(|model| model.id.clone()).collect(),
-        models: plugin_models.iter().map(available_plugin_model).collect(),
+        models: plugin_models
+            .iter()
+            .map(|model| available_plugin_model(model, default_context))
+            .collect(),
     }
     .encode_to_vec();
     match proxy::forward_buffered(&proxy, request).await {
@@ -372,12 +475,14 @@ impl FastMode {
     }
 }
 
-fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
+fn available_plugin_model(
+    model: &PluginModelDescriptor,
+    default_context: ContextPreset,
+) -> AvailableModel {
     let tooltip = TooltipData {
         markdown_content: model.description.clone(),
     };
-    let contexts = context_options();
-    let variants = model_variants(&model.id, &model.display_name, &tooltip, contexts);
+    let variants = model_variants(&model.id, &model.display_name, &tooltip, default_context);
     let legacy_slugs = variants
         .iter()
         .filter_map(|variant| variant.legacy_slug.clone())
@@ -400,7 +505,7 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
         inputbox_short_model_name: Some(model.display_name.clone()),
         supports_sandboxing: Some(true),
         supports_cmd_k: Some(false),
-        parameter_definitions: model_parameters(contexts),
+        parameter_definitions: model_parameters(),
         variants,
         legacy_slugs,
         named_model_section_index: Some(NAMED_MODEL_SECTION),
@@ -409,15 +514,11 @@ fn available_plugin_model(model: &PluginModelDescriptor) -> AvailableModel {
             id: VENDOR_ID_BYOK,
             display_name: model.provider_type.clone(),
         }),
-        model_picker_badges: vec![ModelPickerBadge {
-            label: model.plugin_name.clone(),
-            variant: BADGE_TEXT_VARIANT,
-            dismiss_on_selection: false,
-        }],
+        model_picker_badges: Vec::new(),
     }
 }
 
-fn model_parameters(contexts: &[(&str, &str)]) -> Vec<ModelParameterDefinition> {
+fn model_parameters() -> Vec<ModelParameterDefinition> {
     let mut parameters = vec![ModelParameterDefinition {
         id: "context".into(),
         name: "Context".into(),
@@ -425,11 +526,11 @@ fn model_parameters(contexts: &[(&str, &str)]) -> Vec<ModelParameterDefinition> 
         parameter_type: Some(ModelParameterType {
             boolean_parameter: None,
             enum_parameter: Some(EnumParameter {
-                values: contexts
-                    .iter()
-                    .map(|(value, display_name)| EnumParameterValue {
-                        value: (*value).into(),
-                        display_name: Some((*display_name).into()),
+                values: ContextPreset::ALL
+                    .into_iter()
+                    .map(|preset| EnumParameterValue {
+                        value: preset.value().into(),
+                        display_name: Some(preset.label().into()),
                     })
                     .collect(),
             }),
@@ -486,8 +587,9 @@ fn model_parameters(contexts: &[(&str, &str)]) -> Vec<ModelParameterDefinition> 
 struct VariantLabels<'a> {
     name: &'a str,
     display_name: &'a str,
-    context: &'a str,
-    context_name: &'a str,
+    context: ContextPreset,
+    /// The preset marked default; its variant carries the bare model name.
+    default_context: ContextPreset,
 }
 
 /// The two axes a variant selects on: reasoning effort and the Fast tier.
@@ -501,15 +603,16 @@ fn model_variants(
     name: &str,
     display_name: &str,
     tooltip: &TooltipData,
-    contexts: &[(&str, &str)],
+    default_context: ContextPreset,
 ) -> Vec<ModelVariant> {
-    let mut variants = Vec::with_capacity(contexts.len() * EFFORTS.len() * FastMode::ALL.len());
-    for (context, context_name) in contexts {
+    let mut variants =
+        Vec::with_capacity(ContextPreset::ALL.len() * EFFORTS.len() * FastMode::ALL.len());
+    for context in ContextPreset::ALL {
         let labels = VariantLabels {
             name,
             display_name,
             context,
-            context_name,
+            default_context,
         };
         for effort in EFFORTS {
             for fast in FastMode::ALL {
@@ -533,14 +636,16 @@ fn model_variant(
         name,
         display_name,
         context,
-        context_name,
+        default_context,
     } = *labels;
     let VariantSelection { effort, fast } = selection;
     let (effort, effort_name) = effort;
+    let preset = context;
+    let context = preset.value();
     let fast = fast.is_on();
     let mut suffix = Vec::with_capacity(3);
-    if context != DEFAULT_CONTEXT {
-        suffix.push(context_name);
+    if preset != default_context {
+        suffix.push(preset.label());
     }
     suffix.push(effort_name);
     if fast {
@@ -554,7 +659,7 @@ fn model_variant(
             "{display_name} <span style=\"color: var(--cursor-text-tertiary);\">{suffix}</span>"
         )
     };
-    let is_default = context == DEFAULT_CONTEXT && !fast && effort == "high";
+    let is_default = preset == default_context && !fast && effort == "high";
     let parameter_values = vec![
         ModelParameterValue {
             id: "context".into(),
@@ -610,9 +715,8 @@ fn usable_plugin_model(model: &PluginModelDescriptor) -> agent::ModelDetails {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cli_plugin_model_details_use_local_routing_credentials() {
-        let details = usable_plugin_model(&PluginModelDescriptor {
+    fn descriptor() -> PluginModelDescriptor {
+        PluginModelDescriptor {
             id: "plugin:test/provider/model".into(),
             plugin_id: "plugin:test".into(),
             plugin_name: "Test Plugin".into(),
@@ -623,7 +727,12 @@ mod tests {
             provider_type: "test".into(),
             max_output_tokens: None,
             images: false,
-        });
+        }
+    }
+
+    #[test]
+    fn cli_plugin_model_details_use_local_routing_credentials() {
+        let details = usable_plugin_model(&descriptor());
         assert_eq!(details.model_id, "plugin:test/provider/model");
         let agent::model_details::Credentials::ApiKeyCredentials(credentials) =
             details.credentials.expect("API credentials")
@@ -632,5 +741,92 @@ mod tests {
         };
         assert_eq!(credentials.api_key, CLI_LOCAL_MODEL_API_KEY);
         assert_eq!(credentials.base_url, None);
+    }
+
+    #[test]
+    fn every_preset_is_offered_whatever_the_default_is() {
+        let model = available_plugin_model(&descriptor(), ContextPreset::M1);
+        let context = model
+            .parameter_definitions
+            .iter()
+            .find(|parameter| parameter.id == "context")
+            .expect("context parameter");
+        let values: Vec<&str> = context
+            .parameter_type
+            .as_ref()
+            .and_then(|parameter_type| parameter_type.enum_parameter.as_ref())
+            .expect("context enum")
+            .values
+            .iter()
+            .map(|value| value.value.as_str())
+            .collect();
+        assert_eq!(values, ["200k", "356k", "500k", "800k", "1m"]);
+        assert_eq!(
+            model.variants.len(),
+            ContextPreset::ALL.len() * EFFORTS.len() * FastMode::ALL.len()
+        );
+    }
+
+    #[test]
+    fn the_chosen_preset_is_the_preselected_variant_and_loses_its_suffix() {
+        let model = available_plugin_model(&descriptor(), ContextPreset::K500);
+        let default_variants: Vec<&ModelVariant> = model
+            .variants
+            .iter()
+            .filter(|variant| variant.is_default_non_max_config == Some(true))
+            .collect();
+        assert_eq!(default_variants.len(), 1, "exactly one variant is default");
+        let preselected = default_variants[0];
+        assert!(
+            preselected
+                .parameter_values
+                .iter()
+                .any(|value| value.id == "context" && value.value == "500k"),
+            "the default variant carries the chosen preset"
+        );
+        assert!(
+            preselected.display_name.starts_with("Plugin Model")
+                && preselected.display_name.contains("High")
+                && !preselected.display_name.contains("500K"),
+            "the default preset is not spelled out in the name: {}",
+            preselected.display_name
+        );
+        let other = model
+            .variants
+            .iter()
+            .find(|variant| {
+                variant
+                    .parameter_values
+                    .iter()
+                    .any(|value| value.id == "context" && value.value == "200k")
+                    && variant.display_name.contains("High")
+                    && !variant.display_name.contains("Fast")
+            })
+            .expect("the other presets keep their label");
+        assert!(other.display_name.contains("200K"), "{other:?}");
+        assert_eq!(other.is_default_non_max_config, None);
+    }
+
+    #[test]
+    fn a_saved_preset_reads_back_and_survives_a_broken_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        let settings = CatalogSettings::at(path.clone());
+        assert_eq!(settings.default_context(), ContextPreset::K200);
+
+        settings.set_default_context(ContextPreset::M1).unwrap();
+        assert_eq!(
+            CatalogSettings::at(path.clone()).default_context(),
+            ContextPreset::M1
+        );
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"defaultContext\": \"1m\""), "{raw}");
+
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(
+            CatalogSettings::at(path).default_context(),
+            ContextPreset::K200,
+            "a corrupt file falls back instead of failing the picker"
+        );
     }
 }

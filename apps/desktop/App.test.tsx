@@ -153,6 +153,7 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
   let log = records;
   let showDockIcon = true;
   let silentStart = false;
+  let models = { defaultContext: "200k" as const };
   return {
     width: 1100,
     height: 720,
@@ -193,6 +194,12 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
         },
         "desktop.setAppearance": ({ appearance }: { appearance: string }) => {
           calls.push(`appearance:${appearance}`);
+        },
+        "models.snapshot": () => models,
+        "models.setDefaultContext": ({ preset }: { preset: string }) => {
+          calls.push(`context:${preset}`);
+          models = { defaultContext: preset as typeof models.defaultContext };
+          return models;
         },
         "plugins.snapshot": () => catalog,
         "plugins.invokeCommand": ({ pluginId, methodId }: { pluginId: string; methodId: string }) => {
@@ -543,6 +550,33 @@ test("找不到调用时显示独立空状态", async () => {
   await app.press("查看 GPT-5 的详情");
   expect(app.texts()).toContain("找不到这条调用。");
   expect(app.texts()).not.toContain("暂时无法读取调用详情");
+});
+
+test("系统设置页的默认上下文档位立即保存并回读到选择器", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  await app.press("系统设置");
+  expect(app.texts()).toContain("模型选择器");
+  expect(app.texts()).toContain("默认上下文大小");
+  expect(app.texts()).toContain("200K");
+  await app.press("id:settings-default-context");
+  await app.press("500K");
+  expect(calls).toEqual(["context:500k"]);
+  expect(app.texts()).toContain("500K");
+  expect(app.texts()).not.toContain("200K");
+});
+
+test("默认上下文档位保存失败时显示错误并保留已确认值", async () => {
+  const setup = options(ready);
+  setup.host.handlers["models.setDefaultContext"] = () => {
+    throw new Error("模型设置保存失败");
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.press("id:settings-default-context");
+  await app.press("1M");
+  expect(app.texts()).toContain("模型设置保存失败");
+  expect(app.texts()).toContain("200K");
 });
 
 test("系统设置页保存端口与清理存储都走真实边界", async () => {

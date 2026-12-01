@@ -408,6 +408,8 @@ pub struct PluginProviderDescriptor {
 pub struct PluginModelDescriptor {
     pub id: String,
     pub plugin_id: String,
+    /// Plugin display name. Not sent to Cursor, but kept so the descriptor
+    /// still carries the whole source of a model.
     pub plugin_name: String,
     pub provider_id: String,
     pub model_id: String,

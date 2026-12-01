@@ -1,6 +1,6 @@
 import { mount, appInfo, platform } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import { Harness, Plugins, Calls, Desktop } from "cursor-byok-next/native";
+import { Harness, Plugins, Calls, Desktop, Models } from "cursor-byok-next/native";
 import { Cursor } from "./src/screens/Cursor";
 import { restoreLocale } from "./src/screens/Language";
 import { checkForUpdates } from "./src/screens/updates";
@@ -12,6 +12,7 @@ const takeover = new Harness();
 const plugins = new Plugins();
 const calls = new Calls();
 const desktop = new Desktop();
+const models = new Models();
 
 void Promise.all([
   restoreAppearance().then(async (appearance) => {
@@ -29,6 +30,7 @@ void Promise.all([
       plugins={plugins}
       calls={calls}
       desktop={desktop}
+      models={models}
       trayIcon={trayIcon}
       silentStart={desktopState.silentStart}
       onWindow={(value) => { mainWindow = value; }}

@@ -1,7 +1,7 @@
 import { createMotion, effect, platform, resource, Scroll, signal, Text, token, View } from "nsh";
 import { Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import type { HarnessState, DesktopState } from "cursor-byok-next/native";
+import type { HarnessState, DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
 import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import { Button, IconButton } from "../ui/Button";
@@ -48,7 +48,12 @@ export interface DesktopPreferences {
   setAppearance(appearance: Appearance): Promise<void>;
 }
 
-export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog; calls: CallLog; desktop: DesktopPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; onWindow?: (window: WindowRef) => void }) {
+export interface ModelPreferences {
+  snapshot(): Promise<ModelsState>;
+  setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
+}
+
+export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
   const syncWindowPresence = (presence: "open" | "closed") =>
@@ -255,7 +260,7 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
           />
         </If>
         <If when={page() === "settings"}>
-          <SystemSettings takeover={props.takeover} calls={props.calls} desktop={props.desktop} />
+          <SystemSettings takeover={props.takeover} calls={props.calls} desktop={props.desktop} models={props.models} />
         </If>
         <If when={page() === "calls" && selectedCall() === null}>
           <Calls log={props.calls} onOpen={(callId) => selectedCall.set(callId)} />

@@ -367,9 +367,14 @@ const desktop = {
   setAppearance: async () => {},
 };
 
+const models = {
+  snapshot: async () => ({ defaultContext: "200k" as const }),
+  setDefaultContext: async () => ({ defaultContext: "200k" as const }),
+};
+
 void restoreLocale().then(() => {
   let window: WindowRef | undefined;
-  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
   window?.focus();
   host.on("tray.open", () => window?.focus());
 });

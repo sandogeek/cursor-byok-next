@@ -9,7 +9,7 @@
 
 | 服务 | proto 行 | local loop | 用途 |
 |---|---|---|---|
-| `AiService` | 56606 | 部分 | 老一代 chat / edit / 模型能力接口；`AvailableModels` 与 `agent.v1.AgentService/GetUsableModels` 的关系待确认 |
+| `AiService` | 56606 | 部分 | 老一代 chat / edit / 模型能力接口；`AvailableModels` 的模型列表 shape 与 `agent.v1.AgentService/GetUsableModels` 的关系待确认，`model_picker_badges` 见文末 |
 | `BidiService` | 57255 | ✓ | `BidiAppend`：local loop 的写方向（读方向是 `InferenceService/RunInference*`） |
 | `InferenceService` | 58435 | ✓ | `RunInference` / `RunInferenceSSE` / `RunInferencePoll`：模型推理主链路 |
 | `PrivateInferenceService` | 58482 | 不接管 | 私有部署配额：`AdmitRun` + `ReportUsage`，不是推理帧 |
@@ -187,10 +187,41 @@ ProtoPromptExecutor.stream                         daemon.cjs:25534-25535
 `RunInferenceRunReady` 里的 `accepts_*` 布尔位决定客户端后续发哪些帧，逐位含义必须和客户端行为对齐后再动，否则客户端会停发或错发。逐位契约见 `cursor-inference-service.md` §4。
 `RunInferenceInvocationResponse.response` 就是 `aiserver.v1.InferenceStreamResponse`，与 `Stream` 方法共用同一形状，因此 local loop 只需要一套 `InferenceStreamResponse` 编码器。
 
+## 模型 picker：`AvailableModel.model_picker_badges`
+
+`aiserver.v1.AiService/AvailableModels`（proto 56606 附近；消息 `AvailableModelsResponse.AvailableModel`，proto 3045）里，local loop 只做 merge：把插件模型追加到官方响应之后，其余字段照抄官方。
+
+### `AvailableModel.model_picker_badges`（field 48）
+
+| # | 类型 | 含义 | 方向 | 取值 | 证据 |
+|---|---|---|---|---|---|
+| 48 | `repeated ModelPickerBadge` | 模型行右侧的小标签，与模型名同行渲染 | 服务端→客户端 | 空 = 不显示 | proto 3092；本地截图（下方「取值」） |
+
+`ModelPickerBadge`（proto 3126）：
+
+| # | 类型 | 含义 | 取值 | 证据 |
+|---|---|---|---|---|
+| 1 | `string label` | 标签文字 | 任意短文本，本仓库曾填插件名 `"Magpie"` | proto 3137 |
+| 2 | `Variant variant` | 配色 | `0` unspecified、`1` ACCENT、`2` NEUTRAL、`3` SUCCESS、`4` WARN、`5` DANGER | proto 3128-3135 |
+| 3 | `bool dismiss_on_selection` | 用户选中该模型后是否隐藏 | 布尔 | proto 3139 |
+
+`Variant` 的取值与截图对照（本机实测 Cursor 3.x）：
+
+```text
+variant = 1 (ACCENT)  → 蓝底标签，即本地曾出现的 "MAGPIE" 胶囊
+variant = 2 (NEUTRAL) → 中性灰标签
+```
+
+**用途边界**：这是**分类/状态标记**，不是模型身份。模型身份由 `name`（field 1）、`server_model_name`（field 18）、`vendor`（field 42）与 `named_model_section_index`（field 38）表达；picker 的分组由 section 索引决定，与标签无关。
+
+**local loop 的取舍**：本仓库保留 field 48 的结构声明（与 proto 一致，便于对照官方模型带的标签），但插件模型把它留空（`Vec::new()`），所以 picker 不渲染标签。每个插件模型都带同一个 `ACCENT` 标签时，picker 每行都出现同一块蓝底文字，既不是需要扫描的状态，也没有新信息（来源已由 `plugin:` 前缀的 id、vendor 名与插件分组表达）。官方模型自己用的标签（例如订阅档位、Beta）仍原样转发。
+
+**同一语义的第二个位置**：`EnumParameterValue.model_picker_badges`（proto 32279，field 6）是同一结构挂在枚举参数取值上，用来标记某个参数取值（如某档 effort）附带标签；本仓库不写参数级标签。
+
 ## 关联
 
 - 抓包：`apps/desktop/docs/CURSOR_CAPTURE.md`
 - 上游同语义实现：`jsProject/cursor-byok/server/src/cursor/inference/`（请求投影、调用生命周期、响应编码）
 - 相邻包：`agent.v1` 的 `AgentService`（见 `agent-v1.md`；其中 `Run*` 属 backend loop，不接管）
 - 两条 loop 的取舍：`cursor-agent-loop-routing.md`
-- 模型 picker：`agent.v1.AgentService/GetUsableModels` 与 `aiserver.v1.AiService` 的模型列表方法，两者关系待确认
+- 模型 picker：`agent.v1.AgentService/GetUsableModels` 与 `aiserver.v1.AiService` 的模型列表方法，两者关系待确认；`AvailableModel.model_picker_badges` 的语义见上文

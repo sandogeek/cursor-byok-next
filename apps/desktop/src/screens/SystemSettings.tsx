@@ -2,8 +2,8 @@ import { appInfo, openUrl, Scroll, createMotion, resource, signal, Text, View } 
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { CallsSnapshot, HarnessState } from "cursor-byok-next/native";
-import type { CursorTakeover, DesktopPreferences } from "./Cursor";
+import type { CallsSnapshot, HarnessState, ModelsState, ContextPreset } from "cursor-byok-next/native";
+import type { CursorTakeover, DesktopPreferences, ModelPreferences } from "./Cursor";
 import { chooseAppearance, readAppearance, type Appearance } from "../ui/appearance";
 import { Button } from "../ui/Button";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
@@ -42,6 +42,11 @@ const emptyCalls: CallsSnapshot = {
   degraded: false,
 };
 
+const initialModels: ModelsState = { defaultContext: "200k" };
+
+/** The context presets, in the order the picker offers them. */
+const contextPresets: ContextPreset[] = ["200k", "356k", "500k", "800k", "1m"];
+
 function errorText(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -55,10 +60,11 @@ function parsePort(text: string): number | null | undefined {
   return port <= 65_535 ? port : undefined;
 }
 
-export function SystemSettings(props: { takeover: CursorTakeover; calls: SettingsCallLog; desktop: DesktopPreferences }) {
+export function SystemSettings(props: { takeover: CursorTakeover; calls: SettingsCallLog; desktop: DesktopPreferences; models: ModelPreferences }) {
   /** The takeover state holds the port the user chose and the app's data dir. */
   const tracking = resource(() => props.takeover.status(), { initialValue: initialTracking });
   const calls = resource(() => props.calls.snapshot(), { initialValue: emptyCalls });
+  const models = resource(() => props.models.snapshot(), { initialValue: initialModels });
   const isDev = () => appInfo().development;
   const autostart = resource(
     () => (isDev() ? Promise.resolve(false) : Application.launchAtLogin()),
@@ -84,6 +90,7 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
 
   const current = () => tracking() ?? initialTracking;
   const log = () => calls() ?? emptyCalls;
+  const modelSettings = () => models() ?? initialModels;
   /** The edit, or the saved port while the user has not typed. */
   const savedPortText = () => current().preferredProxyPort == null ? "" : String(current().preferredProxyPort);
   const portText = () => portDraft() ?? savedPortText();
@@ -136,6 +143,14 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
   const toggleDetailed = (enabled: boolean) => {
     void perform(async () => {
       calls.mutate(await props.calls.setDetailed(enabled));
+    });
+  };
+
+  const chooseDefaultContext = (preset: string) => {
+    const next = preset as ContextPreset;
+    if (!contextPresets.includes(next) || next === modelSettings().defaultContext) return;
+    void perform(async () => {
+      models.mutate(await props.models.setDefaultContext(next));
     });
   };
 
@@ -201,6 +216,11 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
     { value: "dark", title: t("settings.appearance.dark") },
   ];
 
+  /** The preset's picker label (`500K`, `1M`), the same strings Cursor shows. */
+  const presetTitles: Record<ContextPreset, string> = { "200k": "200K", "356k": "356K", "500k": "500K", "800k": "800K", "1m": "1M" };
+  const contextItems = () =>
+    contextPresets.map((preset) => ({ value: preset, title: presetTitles[preset] }));
+
   return (
     <Scroll class="min-h-0 flex-1" contentClass="pb-6">
       <View class="gap-6" style={reveal.style}>
@@ -265,6 +285,21 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               disabled={busy() || calls.loading() || log().storage.callCount === 0}
               onPress={() => confirmClear.set("all")}
             />
+          </SettingRow>
+        </SettingGroup>
+
+        <SettingGroup label={t("settings.models.title")}>
+          <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
+            <View class="w-28">
+              <SelectField
+                accessibilityLabel={t("settings.models.defaultContext")}
+                testID="settings-default-context"
+                value={modelSettings().defaultContext}
+                items={contextItems()}
+                disabled={busy() || models.loading()}
+                onChange={chooseDefaultContext}
+              />
+            </View>
           </SettingRow>
         </SettingGroup>
 

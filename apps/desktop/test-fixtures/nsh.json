@@ -92,7 +92,7 @@
   "capabilities": {
     "application": true,
     "clipboard": true,
-    "host": ["cursor.*", "plugins.*", "calls.*", "desktop.*"],
+    "host": ["cursor.*", "plugins.*", "calls.*", "desktop.*", "models.*"],
     "statusBar": true
   }
 }

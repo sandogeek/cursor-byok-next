@@ -29,7 +29,7 @@ cursor-byok/server/src/                         apps/desktop/src/
 ├── cursor/services/analytics.rs                backend/analytics.rs        157  Statsig agent_host_local_loop
 ├── cursor/services/server_config.rs            backend/server_config.rs     40  http2_config=FORCE_ALL_DISABLED
 ├── cursor/services/compatibility.rs            backend/compatibility.rs     71  空 unary stub（三个元数据 RPC 合一）
-├── cursor/services/model_catalog.rs            backend/catalog.rs          635  Magpie 并入 picker
+├── cursor/services/model_catalog.rs            backend/catalog.rs          616  Magpie 并入 picker
 └── cursor/services/knowledge/                  backend/knowledge.rs        532  本地 md CRUD，无 journal（读写走 spawn_blocking）
 ```
 
@@ -99,6 +99,7 @@ Local serve()
 | 29 | 后端地址的读取 | `if let Some(addr) = backend.borrow().clone()`，`watch::Ref` 临时值活在分支里 | 先 `let addr = { backend.borrow().clone() };` 再进分支 | 分支内的 await 会让 `watch` 读锁跨越 `.await`，阻塞其他发送方 |
 | 30 | 后端启动的失败重试 | 启动失败后状态停在不可再试 | 失败后回到 `Idle`，下一次 `status()` / `setEnabled` 会重试 | 应用可以在引擎尚未就绪时被调用；一次失败不该让 local loop 永久关着 |
 | 31 | 握手超时 | `wait_route` 无限等；从未订阅的本地 Run 只靠 300s 读流宽限，而宽限只在 `Subscription::drop` 上 | `wait_route` 30s 超时返回 `Error::Timeout`；本地 Run 创建后 30s 无人订阅则走断开清理，`FinishRun` 后若仍无订阅也删 route | Cursor `StallDetector` 默认 30s；SSE 等不到 route 或 BidiAppend 开了 Run 却从不订阅时，不能静默挂起或把 `serve` / 插件 HTTP 留到进程结束 |
+| 32 | picker 标签 | 每个插件模型带一个 `model_picker_badges` 标签（`VARIANT_ACCENT`，蓝底显示插件名） | 结构照 proto 声明，但不填内容（`Vec::new()`） | picker 每一行都挂同一个蓝标签，既不是状态也不是需要扫描的分类，只是重复模型来源；来源已由 `plugin:` id、vendor 与分组表达。字段保留是为了 wire schema 与上游一致，删字段会让「官方带标签的模型」这类差异无从对照 |
 
 ## 必须保持的不变量
 
