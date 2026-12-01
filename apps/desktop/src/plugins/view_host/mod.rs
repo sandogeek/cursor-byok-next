@@ -8,12 +8,15 @@ pub(crate) mod vm;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc as std_mpsc,
-    };
     use std::time::{Duration, Instant};
+    use std::{
+        collections::{HashMap, VecDeque},
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            mpsc as std_mpsc,
+        },
+    };
 
     use parking_lot::Mutex;
     use serde_json::{Value as JsonValue, json};
@@ -27,6 +30,10 @@ mod tests {
         },
     };
     use crate::plugins::{Error, manifest::PluginManifest};
+
+    /// How long a test waits for a UI VM frame or readiness before declaring it
+    /// hung: one full [`VIEW_LOAD_BUDGET`] plus slack for a loaded CI runner.
+    const FRAME_TIMEOUT: Duration = Duration::from_secs(VIEW_LOAD_BUDGET.as_secs() + 10);
 
     fn test_manifest(methods: &JsonValue, network: &[&str]) -> Arc<PluginManifest> {
         Arc::new(
@@ -51,6 +58,16 @@ mod tests {
         )
     }
 
+    /// Frames a previous [`poll_until`] pulled from the VM but did not consume,
+    /// keyed by session so parallel tests never share a backlog. A single
+    /// `poll_session` can return several frames at once (for example a
+    /// `ui.patch` that triggers a resync and the `ui.render` it answers), and a
+    /// linear poll would drop the later ones → the next call blocks forever.
+    fn poll_backlog() -> &'static Mutex<HashMap<String, VecDeque<JsonValue>>> {
+        static BACKLOG: OnceLock<Mutex<HashMap<String, VecDeque<JsonValue>>>> = OnceLock::new();
+        BACKLOG.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
     async fn poll_until<F>(
         registry: &PluginViewRegistry,
         session_id: &str,
@@ -59,19 +76,30 @@ mod tests {
     where
         F: FnMut(&JsonValue) -> bool,
     {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::time::timeout(FRAME_TIMEOUT, async {
             loop {
+                if let Some(frame) = poll_backlog()
+                    .lock()
+                    .get_mut(session_id)
+                    .and_then(VecDeque::pop_front)
+                {
+                    if predicate(&frame) {
+                        return frame;
+                    }
+                    continue;
+                }
                 let frames = registry.poll_session(session_id).await;
                 assert!(
                     !frames.is_empty(),
                     "view session closed before expected frame arrived"
                 );
-                for raw in frames {
-                    let parsed: JsonValue = serde_json::from_str(&raw).expect("valid frame JSON");
-                    if predicate(&parsed) {
-                        return parsed;
-                    }
-                }
+                let parsed: Vec<JsonValue> = frames
+                    .iter()
+                    .map(|raw| serde_json::from_str(raw).expect("valid frame JSON"))
+                    .collect();
+                let mut backlog = poll_backlog().lock();
+                let queue = backlog.entry(session_id.to_owned()).or_default();
+                queue.extend(parsed);
             }
         })
         .await
@@ -529,7 +557,7 @@ bridge.onHostMessage(async raw => {
         let guard_loop = registry
             .open_session_guard(manifest, "main", "while (true) {}".into())
             .unwrap();
-        let loop_err = tokio::time::timeout(Duration::from_secs(15), async {
+        let loop_err = tokio::time::timeout(FRAME_TIMEOUT, async {
             loop {
                 let frames = registry.poll_session(guard_loop.session_id()).await;
                 if let Some(err) = frames
@@ -682,7 +710,7 @@ bridge.onHostMessage(async raw => {
         .unwrap();
 
         ready_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(FRAME_TIMEOUT)
             .expect("idle VM should become ready");
 
         handle.close("main");
@@ -790,11 +818,11 @@ bridge.onHostMessage(async raw => {
         .unwrap();
 
         ready_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(FRAME_TIMEOUT)
             .expect("VM should become ready");
         call_handle.send(VmInbound::Frame(r#"{"type":"hang"}"#.into()));
         entered_rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(FRAME_TIMEOUT)
             .expect("VM should enter busy handler");
 
         let started = Instant::now();
