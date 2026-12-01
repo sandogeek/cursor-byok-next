@@ -192,9 +192,6 @@ calls:
     total: Total
     error: Error
   dialog:
-    captures:
-      title: Clear all recorded requests?
-      confirm: Clear captures
     details:
       title: Clear request and response details?
       body: Deletes stored request and response payloads. Call summaries and token usage stay.
