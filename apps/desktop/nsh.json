@@ -18,7 +18,8 @@
   "capabilities": {
     "application": true,
     "statusBar": true,
-    "clipboard": true
+    "clipboard": true,
+    "openUrl": { "schemes": ["http", "https"] }
   },
   "theme": {
     "cssVars": {

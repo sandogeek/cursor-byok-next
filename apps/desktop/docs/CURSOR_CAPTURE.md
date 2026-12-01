@@ -185,6 +185,7 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 
 - `Harness.captureEnabled()` / `setCaptureEnabled(enabled)` / `clearCaptures()` / `debuggerUrl()` 只在 feature 打开时生成。
 - `debuggerUrl()` 返回 `http://{backend_addr}/__debuger__/`，backend 尚未监听时为 `null`；打开调试页走已有的 `openUrl`。
+- 「打开调试页」依赖 `nsh.json` 的 `capabilities.openUrl`：nsh 0.6 起 `capabilities` 是白名单，未声明时 `openUrl(http://…)` 被拒（`ERR_ACCESS_DENIED`），表现为点了没反应。`apps/desktop/nsh.json` 与 `test-fixtures/nsh.json` 都声明了 `"openUrl": { "schemes": ["http", "https"] }`；漏掉它按钮会静默失败。`debuggerUrl()` 为 `null`（backend 未监听）或 `openUrl` 返回 `{ opened: false }` 时，设置页显示 `settings.debug.open_debugger_unavailable` 提示而不是静默返回。
 - 持久化字段是 Rust 的 `capture_enabled`，JSON 键遵循 `HarnessState` 的 `rename_all = "camelCase"`，所以是 `captureEnabled`。旧 `harness.json` 缺字段时默认为 `false`。feature 关闭时该字段不参与序列化。
 
 ### 验证

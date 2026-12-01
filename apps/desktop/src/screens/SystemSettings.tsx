@@ -181,9 +181,14 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
   const openDebugger = async () => {
     const controls = captureControls(props.takeover);
     const url = controls?.debuggerUrl();
-    if (!url) return;
+    if (!url) {
+      error.set(t("settings.debug.open_debugger_unavailable"));
+      return;
+    }
     try {
-      await openUrl(url);
+      error.set("");
+      const { opened } = await openUrl(url);
+      if (!opened) error.set(t("settings.debug.open_debugger_unavailable"));
     } catch (cause) {
       error.set(errorText(cause));
     }

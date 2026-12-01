@@ -93,6 +93,7 @@
     "application": true,
     "clipboard": true,
     "host": ["cursor.*", "plugins.*", "calls.*", "desktop.*", "models.*"],
-    "statusBar": true
+    "statusBar": true,
+    "openUrl": { "schemes": ["http", "https"] }
   }
 }

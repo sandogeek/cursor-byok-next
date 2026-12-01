@@ -267,6 +267,7 @@ settings:
     capture_enabled: Capture upstream traffic
     capture_enabled_hint: Record outbound requests to api2.cursor.sh in a local database
     open_debugger: Open debugger
+    open_debugger_unavailable: The debugger isn't ready yet. Make sure capture is on and the local service is running
     clear_captures: Clear captures
     clear_captures_confirm: Clear all recorded requests?
   calls:

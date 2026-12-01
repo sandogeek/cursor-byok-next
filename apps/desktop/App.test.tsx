@@ -670,10 +670,37 @@ test("系统设置页 Debug 分组随实例抓包绑定出现或隐藏", async (
   expect(captureCalls).toContain("capture-on");
   expect(enabledApp.enabled("id:settings-open-debugger")).toBe(true);
 
+  // 打开调试页通过 openUrl 打开 backend 的 /__debuger__/（能力由 nsh.json 授予）
+  await enabledApp.press("id:settings-open-debugger");
+  expect(enabledApp.openedUrls()).toContain("http://127.0.0.1:45678/__debuger__/");
+
   await enabledApp.press("id:settings-clear-captures");
   expect(enabledApp.texts()).toContain("确认清空所有已录制的请求？");
   await enabledApp.press("role:alertdialog >> 清空捕获");
   expect(captureCalls).toContain("clear-captures");
+});
+
+test("调试页未就绪时点击打开调试页显示提示而不是静默", async () => {
+  const base = options(ready);
+  const app = await open("./test-fixtures/App.tsx", {
+    ...base,
+    host: {
+      ...base.host,
+      params: { capture: "instance" },
+      handlers: {
+        ...base.host.handlers,
+        "cursor.setCaptureEnabled": ({ enabled }: { enabled: boolean }) => enabled,
+      },
+    },
+  });
+  await app.press("系统设置");
+  await app.press("id:settings-capture");
+  expect(app.enabled("id:settings-open-debugger")).toBe(true);
+
+  // debuggerUrl() 为 null（backend 尚未监听）时点击应提示，而非什么都不发生
+  await app.press("id:settings-open-debugger");
+  expect(app.texts().join("\n")).toContain("调试页尚未就绪");
+  expect(app.openedUrls()).toEqual([]);
 });
 
 test("系统设置页的外观与语言选择立即生效并记住", async () => {
