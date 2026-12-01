@@ -50,7 +50,6 @@ impl CaptureSink {
 
     /// Blocks until every job submitted so far has run. Tests use this to observe
     /// work that the forwarding path hands over asynchronously.
-    #[cfg(test)]
     pub(super) fn flush(&self) {
         let (done, finished) = std::sync::mpsc::channel();
         let _ = self.submit(Box::new(move || {

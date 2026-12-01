@@ -446,8 +446,14 @@ impl Harness {
     /// Restores the proxy port and the on/off intent of the previous run.
     pub fn new() -> Result<Self, HarnessError> {
         let paths = HarnessPaths::managed()?;
+        let inner = CursorHarness::new(paths);
+        #[cfg(feature = "cursor-capture")]
+        shared_capture_enabled().store(
+            inner.capture_enabled(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         Ok(Self {
-            inner: Arc::new(CursorHarness::new(paths)),
+            inner: Arc::new(inner),
             backend: backend_addr(),
         })
     }
@@ -524,6 +530,58 @@ impl Harness {
     /// when Cursor was not running.
     pub async fn quit_cursor() -> Result<bool, HarnessError> {
         harness::quit_cursor().await
+    }
+
+    /// Whether outbound Cursor API traffic is being recorded.
+    #[cfg(feature = "cursor-capture")]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "nsh class methods take Instance by value, same as the rest of this impl"
+    )]
+    pub fn capture_enabled(this: Instance<Self>) -> bool {
+        this.with(|harness| harness.inner.capture_enabled())
+    }
+
+    /// Turns capture on or off and persists the choice. The running proxy
+    /// picks up the new value without a restart.
+    #[cfg(feature = "cursor-capture")]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the switch maps 1:1 to a TSX boolean; an enum would only move the translation to the screen"
+    )]
+    pub async fn set_capture_enabled(
+        this: Instance<Self>,
+        enabled: bool,
+    ) -> Result<(), HarnessError> {
+        let harness = this.with(|harness| Arc::clone(&harness.inner));
+        let enabled = harness.set_capture_enabled(enabled).await?;
+        shared_capture_enabled().store(enabled, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// The debug UI, on the same port as the local backend, when that backend
+    /// is listening.
+    #[cfg(feature = "cursor-capture")]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "nsh class methods take Instance by value, same as the rest of this impl"
+    )]
+    pub fn debugger_url(this: Instance<Self>) -> Option<String> {
+        this.with(|harness| {
+            harness
+                .backend
+                .borrow()
+                .as_ref()
+                .map(|addr| format!("http://{addr}{}/", cursor_capture::DEBUG_BASE_PATH))
+        })
+    }
+
+    /// Drops every recorded exchange. Turning capture off does not do this.
+    #[cfg(feature = "cursor-capture")]
+    pub fn clear_captures() -> Result<(), HarnessError> {
+        shared_exchange_store().clear().map_err(|error| {
+            HarnessError::Process(format!("cannot clear captured exchanges: {error}"))
+        })
     }
 }
 
@@ -1606,7 +1664,12 @@ fn backend_addr() -> watch::Receiver<Option<String>> {
 fn start_backend(plugins: PluginHost) {
     start_backend_on(
         Arc::clone(backend_watch()),
-        Backend::start(plugins, shared_call_store()),
+        Backend::start(
+            plugins,
+            shared_call_store(),
+            #[cfg(feature = "cursor-capture")]
+            Some(shared_exchange_store()),
+        ),
     );
 }
 
@@ -1678,6 +1741,10 @@ async fn attach_backend(
 static PLUGIN_HOST: OnceLock<PluginHost> = OnceLock::new();
 static CALL_STORE: OnceLock<CallStore> = OnceLock::new();
 static BACKEND: OnceLock<Arc<BackendWatch>> = OnceLock::new();
+#[cfg(feature = "cursor-capture")]
+static EXCHANGE_STORE: OnceLock<cursor_capture::ExchangeStore> = OnceLock::new();
+#[cfg(feature = "cursor-capture")]
+static CAPTURE_ENABLED: OnceLock<Arc<std::sync::atomic::AtomicBool>> = OnceLock::new();
 
 fn shared_call_store() -> CallStore {
     if let Some(store) = CALL_STORE.get() {
@@ -1691,6 +1758,44 @@ fn shared_call_store() -> CallStore {
         |dir| dir.join("calls.db"),
     ));
     CALL_STORE.get_or_init(|| store.clone()).clone()
+}
+
+/// The process-wide capture store. Production uses the same SQLite file as the
+/// standalone `cursor-capture` CLI (`cursor-proxy-debugger.db` under the app
+/// data directory). Failures fall back to an in-memory window rather than
+/// panicking on the startup path.
+#[cfg(feature = "cursor-capture")]
+fn shared_exchange_store() -> cursor_capture::ExchangeStore {
+    EXCHANGE_STORE
+        .get_or_init(|| {
+            let path = crate::storage::data_dir().map_or_else(
+                |error| {
+                    tracing::error!(%error, "cannot resolve the cursor-capture database path");
+                    std::env::temp_dir().join("cursor-proxy-debugger.db")
+                },
+                |dir| dir.join("cursor-proxy-debugger.db"),
+            );
+            match cursor_capture::ExchangeStore::persistent(&path, 200) {
+                Ok(store) => store,
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        path = %path.display(),
+                        "cannot open the cursor-capture database; recording to memory"
+                    );
+                    cursor_capture::ExchangeStore::memory(200)
+                }
+            }
+        })
+        .clone()
+}
+
+/// The process-wide capture switch, shared with the running [`backend::proxy::CursorProxy`].
+/// Initialized to `false` until [`Harness::new`] (or [`Harness::set_capture_enabled`])
+/// writes the value from `harness.json`.
+#[cfg(feature = "cursor-capture")]
+pub(crate) fn shared_capture_enabled() -> Arc<std::sync::atomic::AtomicBool> {
+    Arc::clone(CAPTURE_ENABLED.get_or_init(|| Arc::new(std::sync::atomic::AtomicBool::new(false))))
 }
 
 #[cfg(test)]

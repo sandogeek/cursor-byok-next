@@ -7,7 +7,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
-use axum::routing::get;
 use chrono::Utc;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
@@ -80,21 +79,14 @@ impl Server {
 
     /// The debugger's own router; `Arc<Server>` is the axum state.
     pub fn router(self: Arc<Self>) -> Router {
-        let debug_state = web::DebugState {
-            service_addr: self.config.service_addr.clone(),
-            upstream_url: self.upstream_url.clone(),
-            store: self.store.clone(),
-        };
         Router::new()
-            .route(
-                DEBUG_BASE_PATH,
-                get(|| async {
-                    axum::response::Redirect::temporary(&format!("{DEBUG_BASE_PATH}/"))
-                }),
-            )
             .fallback(proxy)
-            .with_state(self)
-            .nest(&format!("{DEBUG_BASE_PATH}/"), web::router(debug_state))
+            .with_state(Arc::clone(&self))
+            .merge(web::debug_router_with(
+                self.store.clone(),
+                self.config.service_addr.clone(),
+                self.upstream_url.clone(),
+            ))
     }
 
     /// The loopback address the proxy listens on.

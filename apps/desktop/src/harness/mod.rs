@@ -308,6 +308,32 @@ impl CursorHarness {
         Ok(self.report().await)
     }
 
+    /// Whether outbound Cursor API traffic should be recorded.
+    #[cfg(feature = "cursor-capture")]
+    #[must_use]
+    pub fn capture_enabled(&self) -> bool {
+        self.intent.read().capture_enabled
+    }
+
+    /// Remembers the capture switch and returns the new value. The caller is
+    /// responsible for updating the running proxy's atomic flag.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `harness.json` cannot be written; the in-memory intent then
+    /// keeps its previous value.
+    #[cfg(feature = "cursor-capture")]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the switch maps 1:1 to a stored boolean; an enum would only move the translation"
+    )]
+    pub async fn set_capture_enabled(&self, enabled: bool) -> Result<bool> {
+        let _operation = self.operation.lock().await;
+        self.update_intent(|intent| intent.capture_enabled = enabled)
+            .await?;
+        Ok(self.intent.read().capture_enabled)
+    }
+
     /// The one read-modify-write of the intent. Callers hold `operation`.
     async fn update_intent(&self, change: impl FnOnce(&mut HarnessState)) -> Result<()> {
         let mut intent = *self.intent.read();
@@ -631,6 +657,8 @@ mod tests {
             enabled: true,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            #[cfg(feature = "cursor-capture")]
+            capture_enabled: false,
         };
 
         harness.disable().await.unwrap();
@@ -664,6 +692,8 @@ mod tests {
                 enabled: false,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                #[cfg(feature = "cursor-capture")]
+                capture_enabled: false,
             })
             .unwrap();
         *harness.intent.write() = harness.paths.state.load();
@@ -683,6 +713,8 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            #[cfg(feature = "cursor-capture")]
+            capture_enabled: false,
         };
 
         let status = harness.status().await;
@@ -713,6 +745,8 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            #[cfg(feature = "cursor-capture")]
+            capture_enabled: false,
         };
 
         let status = harness.set_preferred_port(Some(0)).await.unwrap();

@@ -262,6 +262,13 @@ settings:
     current: "当前：%{port}"
     unbound: 未占用
     invalid: 请填写 0–65535 之间的整数
+  debug:
+    title: 调试
+    capture_enabled: 捕获 upstream 流量
+    capture_enabled_hint: 将发往 api2.cursor.sh 的出站请求录制到本地数据库
+    open_debugger: 打开调试页
+    clear_captures: 清空捕获
+    clear_captures_confirm: 确认清空所有已录制的请求？
   calls:
     title: 调用记录
     count: "%{calls} 条调用 · %{requests} 条请求 · %{chunks} 个响应块"

@@ -17,7 +17,7 @@ use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
-use crate::config::DEBUG_BASE_PATH;
+use crate::config::{DEBUG_BASE_PATH, DEFAULT_SERVICE_ADDR, DEFAULT_UPSTREAM_URL};
 use crate::store::ExchangeStore;
 use crate::types::StoreEvent;
 
@@ -50,6 +50,40 @@ pub(crate) fn router(state: DebugState) -> Router {
         .fallback(static_file)
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// The debug UI and API, ready to merge into an existing [`Router`].
+///
+/// Routes live under [`DEBUG_BASE_PATH`] (`/__debuger__/`), including the
+/// slashless redirect. The caller supplies the store; listen address and
+/// upstream URL default to the standalone CLI values. Prefer
+/// [`debug_router_with`] when the process already knows the real listen
+/// address (the desktop backend binds `127.0.0.1:0`).
+///
+/// [`ExchangeStore`] is already cheap to clone (it holds an `Arc` internally),
+/// so this takes the store by value rather than `Arc<ExchangeStore>`.
+pub fn debug_router(store: ExchangeStore) -> Router {
+    debug_router_with(store, DEFAULT_SERVICE_ADDR, DEFAULT_UPSTREAM_URL)
+}
+
+/// [`debug_router`] with the listen address and upstream shown on the status
+/// page.
+pub fn debug_router_with(
+    store: ExchangeStore,
+    service_addr: impl Into<String>,
+    upstream_url: impl Into<String>,
+) -> Router {
+    let state = DebugState {
+        service_addr: service_addr.into(),
+        upstream_url: upstream_url.into().trim_end_matches('/').to_owned(),
+        store,
+    };
+    Router::new()
+        .route(
+            DEBUG_BASE_PATH,
+            get(|| async { axum::response::Redirect::temporary(&format!("{DEBUG_BASE_PATH}/")) }),
+        )
+        .nest(&format!("{DEBUG_BASE_PATH}/"), router(state))
 }
 
 async fn handle_status(State(state): State<DebugState>) -> impl IntoResponse {

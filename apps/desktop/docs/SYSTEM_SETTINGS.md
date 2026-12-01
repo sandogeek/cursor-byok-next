@@ -73,7 +73,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 └── 关于 → dataDir（只读）+ 复制 → Clipboard.writeText
 
 持久化
-├── ~/.cursor-byok-next/harness.json   enabled / proxyPort / preferredPort
+├── ~/.cursor-byok-next/harness.json   enabled / proxyPort / preferredPort（可选 feature `cursor-capture` 时还有 captureEnabled）
 ├── ~/.cursor-byok-next/desktop.json   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）
 ├── ~/.cursor-byok-next/calls.db       service_settings.llm_detailed_logging + 调用表
 ├── 系统登录项                         macOS SMAppService.mainApp / Windows HKCU Run / Linux XDG autostart

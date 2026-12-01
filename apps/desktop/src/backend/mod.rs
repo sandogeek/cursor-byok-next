@@ -63,14 +63,28 @@ impl std::fmt::Debug for Backend {
 }
 
 impl Backend {
-    pub async fn start(plugins: PluginHost, calls: CallStore) -> Result<Self> {
+    pub async fn start(
+        plugins: PluginHost,
+        calls: CallStore,
+        #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
+    ) -> Result<Self> {
         let knowledge = KnowledgeService::with_root(crate::storage::data_subdir("rules")?)?;
         let inference = InferenceService::new(plugins.clone(), knowledge.clone(), calls);
         let catalog = catalog::shared_settings()?;
+        #[cfg(feature = "cursor-capture")]
+        let proxy = {
+            let store =
+                exchange_store.unwrap_or_else(|| cursor_capture::ExchangeStore::memory(200));
+            proxy::CursorProxy::with_capture(
+                cursor_capture::Recorder::new(store),
+                crate::shared_capture_enabled(),
+            )
+        };
+        #[cfg(not(feature = "cursor-capture"))]
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let app = router(plugins, inference, proxy, knowledge, catalog);
+        let app = router(plugins, inference, proxy, knowledge, catalog, addr);
         Ok(Self::serve(listener, addr, app))
     }
 
@@ -211,12 +225,22 @@ fn router(
     proxy: proxy::CursorProxy,
     knowledge: KnowledgeService,
     catalog: Arc<catalog::CatalogSettings>,
+    listen_addr: SocketAddr,
 ) -> Router {
-    inference_routes(Router::new())
+    let router = inference_routes(Router::new())
         .merge(account_routes())
         .merge(catalog_routes())
         .merge(knowledge_routes())
-        .merge(misc_routes())
+        .merge(misc_routes());
+    #[cfg(feature = "cursor-capture")]
+    let router = router.merge(cursor_capture::debug_router_with(
+        proxy.recorder.store().clone(),
+        listen_addr.to_string(),
+        cursor_capture::DEFAULT_UPSTREAM_URL,
+    ));
+    #[cfg(not(feature = "cursor-capture"))]
+    let _ = listen_addr;
+    router
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(RequestDecompressionLayer::new())
         .layer(Extension(proxy))
@@ -458,7 +482,14 @@ pub(crate) fn router_for_test(
         CallStore::at(directory.join("calls.db")),
     );
     let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
-    router(plugins, inference, proxy, knowledge, Arc::new(catalog))
+    router(
+        plugins,
+        inference,
+        proxy,
+        knowledge,
+        Arc::new(catalog),
+        "127.0.0.1:0".parse().expect("loopback test address"),
+    )
 }
 
 #[cfg(test)]
@@ -631,5 +662,70 @@ mod tests {
             .await
             .expect("Drop stopped the server");
         drop(rebound);
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    #[tokio::test]
+    async fn start_without_a_store_uses_memory_and_serves_the_debug_ui() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = PluginHost::for_test(root.path()).unwrap();
+        let calls = CallStore::at(root.path().join("calls.db"));
+        let backend = Backend::start(plugins, calls, None).await.unwrap();
+        let url = format!("http://{}/__debuger__/", backend.addr());
+        let response = reqwest::Client::new().get(&url).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let html = response.text().await.unwrap();
+        assert!(html.contains("Cursor 协议调试器"), "{html}");
+        backend.shutdown().await;
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    #[tokio::test]
+    async fn router_for_test_serves_the_debug_api_on_the_backend_port() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = PluginHost::for_test(root.path()).unwrap();
+        let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
+        let app = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/__debuger__/api/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), MAX_BUFFERED_BYTES)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload["running"], true);
+        assert_eq!(payload["debugPath"], "/__debuger__/");
+    }
+
+    #[cfg(not(feature = "cursor-capture"))]
+    #[tokio::test]
+    async fn debug_ui_is_absent_when_the_feature_is_off() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = PluginHost::for_test(root.path()).unwrap();
+        let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
+        let app = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/__debuger__/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "the debug UI must not ship in default builds"
+        );
     }
 }

@@ -116,6 +116,9 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
+      - name: Check cursor-capture feature (desktop)
+        run: cargo check -p nsh-app-cursor-byok-next --features cursor-capture
+
       - name: Install deslop-please
         run: cargo install --locked deslop-please --version 0.1.4
 
