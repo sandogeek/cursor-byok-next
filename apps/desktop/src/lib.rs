@@ -72,7 +72,7 @@ fn native(registry: &mut Registry) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
 pub struct ModelsState {
     /// The context-size preset Cursor preselects for local models.
-    pub default_context: model::ContextPreset,
+    pub default_context: backend::ContextPreset,
 }
 
 /// Model picker settings shared with the local loop.
@@ -117,7 +117,7 @@ impl Models {
     /// same instance, so the picker changes without restarting the backend.
     pub async fn set_default_context(
         this: Instance<Self>,
-        preset: model::ContextPreset,
+        preset: backend::ContextPreset,
     ) -> Result<ModelsState, Error> {
         let settings = this.with(|models| Arc::clone(&models.settings));
         let worker = Arc::clone(&settings);

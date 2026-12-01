@@ -1,4 +1,4 @@
-//! The context-size presets Cursor's model picker offers for local models.
+//! The context-size presets the model picker publishes for local models.
 
 use nsh_core::element::PropEnum;
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 /// One of the context windows the picker offers.
 ///
 /// Cursor carries the chosen one back as the `context` parameter of the
-/// requested model, which the local loop turns into the run's context window.
+/// requested model; the local loop parses that as a token count, so this type
+/// is the picker's vocabulary, not a local-loop model type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 pub enum ContextPreset {
     /// Cursor's own default.
