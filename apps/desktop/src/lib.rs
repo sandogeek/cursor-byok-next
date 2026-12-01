@@ -578,10 +578,15 @@ impl Harness {
 
     /// Drops every recorded exchange. Turning capture off does not do this.
     #[cfg(feature = "cursor-capture")]
-    pub fn clear_captures() -> Result<(), HarnessError> {
-        shared_exchange_store().clear().map_err(|error| {
-            HarnessError::Process(format!("cannot clear captured exchanges: {error}"))
+    pub async fn clear_captures(this: Instance<Self>) -> Result<(), HarnessError> {
+        drop(this);
+        blocking(|| {
+            shared_exchange_store().clear().map_err(|error| {
+                HarnessError::Process(format!("cannot clear captured exchanges: {error}"))
+            })
         })
+        .await
+        .map_err(|error| HarnessError::Process(format!("clear captures task failed: {error}")))?
     }
 }
 
@@ -1913,5 +1918,43 @@ mod backend_lifecycle_tests {
             std::future::pending::<Result<Backend>>(),
         );
         wait_for_state(&watch, BackendState::Starting).await;
+    }
+}
+
+#[cfg(test)]
+mod harness_bindings_tests {
+    use nsh_core::element::{Class, MemberKind};
+
+    use super::Harness;
+
+    const CAPTURE_METHODS: [&str; 4] = [
+        "captureEnabled",
+        "setCaptureEnabled",
+        "debuggerUrl",
+        "clearCaptures",
+    ];
+
+    #[test]
+    fn harness_capture_bindings_match_feature_as_instance_methods() {
+        let members = <Harness as Class>::DEF.members;
+        for name in CAPTURE_METHODS {
+            let found = members.iter().find(|member| member.name == name);
+            if cfg!(feature = "cursor-capture") {
+                let member = found.unwrap_or_else(|| {
+                    panic!("{name} must be generated on Harness when cursor-capture is enabled")
+                });
+                assert_eq!(
+                    member.kind,
+                    MemberKind::Method,
+                    "{name} must be an instance method on Harness, not {:?}",
+                    member.kind
+                );
+            } else {
+                assert!(
+                    found.is_none(),
+                    "{name} must be absent from Harness when cursor-capture is disabled"
+                );
+            }
+        }
     }
 }

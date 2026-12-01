@@ -642,6 +642,7 @@ fn hydrate_stored_unary_response(exchange: &mut Exchange) -> bool {
 fn hydrate_stored_text(payload: &mut Payload, path: &str, direction: RpcDirection) -> bool {
     payload.decoded_json.is_empty()
         && !payload.raw_hex.is_empty()
+        && !payload.raw_truncated
         && !is_proto_content_type(&payload.content_type)
         && streaming_message_type(path, direction).is_none()
         && hydrate_stored_text_payload(payload)

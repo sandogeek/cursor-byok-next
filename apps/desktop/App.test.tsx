@@ -1,4 +1,5 @@
 import { expect, open, test, type OpenOptions } from "nsh/test";
+import { Harness } from "cursor-byok-next/native";
 import type {
   CallDetail,
   CallRecord,
@@ -597,6 +598,82 @@ test("系统设置页保存端口与清理存储都走真实边界", async () =>
   expect(app.texts()).toContain("清空全部调用记录？");
   await app.press("删除全部记录");
   expect(calls).toContain("clear-all");
+});
+
+test("系统设置页 Debug 分组随实例抓包绑定出现或隐藏", async () => {
+  // 1. 实际生成的 NSH Harness.prototype 上四个抓包实例方法必须同在或同无（防止某个方法误写为 static）
+  const proto = Harness.prototype as unknown as Record<string, unknown>;
+  const captureMethods = [
+    typeof proto.captureEnabled,
+    typeof proto.setCaptureEnabled,
+    typeof proto.clearCaptures,
+    typeof proto.debuggerUrl,
+  ];
+  const allPresent = captureMethods.every((kind) => kind === "function");
+  const allAbsent = captureMethods.every((kind) => kind === "undefined");
+  expect(allPresent || allAbsent).toBe(true);
+
+  const nativeApp = await open("./test-fixtures/App.tsx", {
+    ...options(ready),
+    host: {
+      ...options(ready).host,
+      params: { capture: "native" },
+    },
+  });
+  await nativeApp.press("系统设置");
+  expect(nativeApp.texts().includes("捕获 upstream 流量")).toBe(allPresent);
+  expect(nativeApp.texts().includes("清空捕获")).toBe(allPresent);
+
+  // 2. feature 关闭（四个方法均不存在）时隐藏 Debug 分组
+  const disabledApp = await open("./test-fixtures/App.tsx", options(ready));
+  await disabledApp.press("系统设置");
+  expect(disabledApp.texts()).not.toContain("捕获 upstream 流量");
+  expect(disabledApp.texts()).not.toContain("清空捕获");
+
+  // 3. 缺少实例 clearCaptures（例如误写为静态方法）时同样隐藏 Debug 分组
+  const brokenApp = await open("./test-fixtures/App.tsx", {
+    ...options(ready),
+    host: {
+      ...options(ready).host,
+      params: { capture: "missingClearCaptures" },
+    },
+  });
+  await brokenApp.press("系统设置");
+  expect(brokenApp.texts()).not.toContain("捕获 upstream 流量");
+
+  // 4. 四个方法均在实例上时，显示 Debug 分组并可开关与清空
+  const captureCalls: string[] = [];
+  const base = options(ready, captureCalls);
+  const enabledApp = await open("./test-fixtures/App.tsx", {
+    ...base,
+    host: {
+      ...base.host,
+      params: { capture: "instance", debuggerUrl: "http://127.0.0.1:45678/__debuger__/" },
+      handlers: {
+        ...base.host.handlers,
+        "cursor.setCaptureEnabled": ({ enabled }: { enabled: boolean }) => {
+          captureCalls.push(enabled ? "capture-on" : "capture-off");
+          return enabled;
+        },
+        "cursor.clearCaptures": () => {
+          captureCalls.push("clear-captures");
+        },
+      },
+    },
+  });
+  await enabledApp.press("系统设置");
+  expect(enabledApp.texts()).toContain("调试");
+  expect(enabledApp.texts()).toContain("捕获 upstream 流量");
+  expect(enabledApp.enabled("id:settings-open-debugger")).toBe(false);
+
+  await enabledApp.press("id:settings-capture");
+  expect(captureCalls).toContain("capture-on");
+  expect(enabledApp.enabled("id:settings-open-debugger")).toBe(true);
+
+  await enabledApp.press("id:settings-clear-captures");
+  expect(enabledApp.texts()).toContain("确认清空所有已录制的请求？");
+  await enabledApp.press("role:alertdialog >> 清空捕获");
+  expect(captureCalls).toContain("clear-captures");
 });
 
 test("系统设置页的外观与语言选择立即生效并记住", async () => {

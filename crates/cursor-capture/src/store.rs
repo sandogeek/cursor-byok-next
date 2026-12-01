@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
@@ -116,6 +117,43 @@ fn row_limit(max: usize) -> i64 {
 pub(crate) struct CaptureId {
     generation: u64,
     number: String,
+    /// When this capture started. Duration is pinned from this, never from
+    /// wall-clock minus `started_at` after decode.
+    started: Instant,
+}
+
+impl CaptureId {
+    /// Elapsed capture time, pinned from [`Instant`] rather than wall clock.
+    pub(crate) fn elapsed_ms(&self) -> i64 {
+        i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+}
+
+/// Dropped capture jobs, updated without taking the store lock.
+#[derive(Debug, Default)]
+struct Dropped {
+    count: AtomicU64,
+    last: Mutex<Option<String>>,
+}
+
+impl Dropped {
+    fn note(&self, message: &str) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        *self.last.lock() = Some(message.to_owned());
+    }
+
+    fn reset(&self) {
+        self.count.store(0, Ordering::Relaxed);
+        *self.last.lock() = None;
+    }
+
+    fn count(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+
+    fn last(&self) -> Option<String> {
+        self.last.lock().clone()
+    }
 }
 
 #[derive(Clone)]
@@ -125,6 +163,12 @@ pub struct ExchangeStore {
     /// Names of calls refused because they ran inside an update closure. Separate
     /// from `Inner` so recording one never takes the lock the caller holds.
     refusals: Arc<Refusals>,
+    /// Clear generation. The forwarding path reads this without the store lock;
+    /// writers still re-check under the lock before inserting.
+    generation: Arc<AtomicU64>,
+    /// Queue-full (and similar) drops. Independent of the store lock so a slow
+    /// SQLite write cannot stall `note_error` on the forwarding path.
+    dropped: Arc<Dropped>,
 }
 
 impl std::fmt::Debug for ExchangeStore {
@@ -138,7 +182,6 @@ impl std::fmt::Debug for ExchangeStore {
 }
 
 struct Inner {
-    generation: u64,
     next_number: u64,
     max: usize,
     order: Vec<String>,
@@ -156,7 +199,6 @@ impl ExchangeStore {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         Self {
             inner: Arc::new(Mutex::new(Inner {
-                generation: 0,
                 next_number: 1,
                 max: usize::try_from(max.max(1)).unwrap_or(usize::MAX),
                 order: Vec::new(),
@@ -167,6 +209,8 @@ impl ExchangeStore {
             })),
             events,
             refusals: Arc::new(Refusals::default()),
+            generation: Arc::new(AtomicU64::new(0)),
+            dropped: Arc::new(Dropped::default()),
         }
     }
 
@@ -329,25 +373,61 @@ impl ExchangeStore {
         Ok(())
     }
 
-    pub(crate) fn create(&self, mut exchange: Exchange) -> CaptureId {
+    /// Snapshots the current clear generation so an asynchronous capture can
+    /// check whether [`ExchangeStore::clear`] ran before its write landed.
+    ///
+    /// The forwarding path must not take the store lock here: writers hold that
+    /// lock across SQLite I/O.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn create(&self, exchange: Exchange) -> CaptureId {
         let (id, event) = {
             let mut inner = self.inner.lock();
-            let id = CaptureId {
-                generation: inner.generation,
-                number: inner.next_number.to_string(),
-            };
-            inner.next_number += 1;
-            exchange.summary.id.clone_from(&id.number);
-            cache_exchange(&mut inner, exchange);
-            persist_locked(&mut inner, &id.number);
-            let event = StoreEvent {
-                kind: StoreEventKind::Created,
-                id: Some(id.number.clone()),
-            };
-            (id, event)
+            Self::create_locked(&mut inner, self.generation(), exchange)
         };
         self.publish(event);
         id
+    }
+
+    /// Creates an exchange only if no [`ExchangeStore::clear`] happened since
+    /// `expected_generation` was sampled.
+    pub(crate) fn create_in_generation(
+        &self,
+        expected_generation: u64,
+        exchange: Exchange,
+    ) -> Option<CaptureId> {
+        let (id, event) = {
+            let mut inner = self.inner.lock();
+            if self.generation() != expected_generation {
+                return None;
+            }
+            Self::create_locked(&mut inner, expected_generation, exchange)
+        };
+        self.publish(event);
+        Some(id)
+    }
+
+    fn create_locked(
+        inner: &mut Inner,
+        generation: u64,
+        mut exchange: Exchange,
+    ) -> (CaptureId, StoreEvent) {
+        let id = CaptureId {
+            generation,
+            number: inner.next_number.to_string(),
+            started: Instant::now(),
+        };
+        inner.next_number += 1;
+        exchange.summary.id.clone_from(&id.number);
+        cache_exchange(inner, exchange);
+        persist_locked(inner, &id.number);
+        let event = StoreEvent {
+            kind: StoreEventKind::Created,
+            id: Some(id.number.clone()),
+        };
+        (id, event)
     }
 
     pub(crate) fn update(&self, id: &CaptureId, apply: impl FnOnce(&mut Exchange)) {
@@ -376,7 +456,7 @@ impl ExchangeStore {
     ) {
         let event = {
             let mut inner = self.inner.lock();
-            if id.generation != inner.generation {
+            if id.generation != self.generation() {
                 return;
             }
             let number = id.number.as_str();
@@ -527,7 +607,8 @@ impl ExchangeStore {
             inner.exchanges.clear();
             inner.last_error = None;
             *self.refusals.0.lock() = None;
-            inner.generation += 1;
+            self.dropped.reset();
+            self.generation.fetch_add(1, Ordering::Release);
             inner.next_number = 1;
             StoreEvent {
                 kind: StoreEventKind::Cleared,
@@ -624,8 +705,12 @@ impl ExchangeStore {
             database_path: inner.database_path.clone(),
             // A refused reentrant call outranks a persistence error: it means the
             // capture path violated the store's contract, so it is not hidden by a
-            // later successful write.
-            last_error: refused.or_else(|| inner.last_error.clone()),
+            // later successful write. Queue drops are independent of that write,
+            // so a later success must not hide them.
+            last_error: refused
+                .or_else(|| inner.last_error.clone())
+                .or_else(|| self.dropped.last()),
+            dropped_count: self.dropped.count(),
         }
     }
 
@@ -635,13 +720,10 @@ impl ExchangeStore {
         self.events.subscribe()
     }
 
-    /// Records a capture-side problem for the debug UI's `/api/status`, so a
-    /// dropped capture job is visible instead of silently missing.
+    /// Records a dropped capture job. Does not take the store lock: a slow
+    /// SQLite write must not stall the forwarding path when the queue is full.
     pub fn note_error(&self, message: &str) {
-        if refuse_reentrancy(self, "note_error") {
-            return;
-        }
-        self.inner.lock().last_error = Some(message.to_owned());
+        self.dropped.note(message);
     }
 
     fn publish(&self, event: StoreEvent) {
@@ -655,8 +737,11 @@ impl ExchangeStore {
 pub struct StoreStatus {
     /// Absolute path of the SQLite file; empty for the in-memory store.
     pub database_path: String,
-    /// Last persistence error, cleared by the next successful write.
+    /// Last persistence error, cleared by the next successful write, or the
+    /// last queue-drop message when no persistence error is pending.
     pub last_error: Option<String>,
+    /// Capture jobs refused because the sink queue was full.
+    pub dropped_count: u64,
 }
 
 fn cache_exchange(inner: &mut Inner, exchange: Exchange) {

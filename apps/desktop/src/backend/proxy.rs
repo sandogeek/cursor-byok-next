@@ -7,6 +7,7 @@ use axum::{
     extract::Extension,
     http::{HeaderValue, Request, Response, header},
 };
+#[cfg(feature = "cursor-capture")]
 use chrono::Utc;
 
 use crate::{Result, harness};
@@ -260,7 +261,10 @@ pub async fn forward_buffered(
     proxy: &CursorProxy,
     request: Request<Body>,
 ) -> Result<BufferedResponse> {
+    #[cfg(feature = "cursor-capture")]
     let started_at = Utc::now();
+    #[cfg(feature = "cursor-capture")]
+    let capture_started = Instant::now();
     let (prepared, body) = PreparedUpstream::new(proxy, request)?;
     let PreparedUpstream {
         method,
@@ -277,37 +281,85 @@ pub async fn forward_buffered(
         header::ACCEPT_ENCODING,
         axum::http::HeaderValue::from_static("identity"),
     );
-    let body = super::read_body(body).await?;
-    let mut upstream = proxy
-        .client
-        .request(method.clone(), url.clone())
-        .headers(headers.clone())
-        .body(body.clone())
-        .send()
-        .await?;
-    let status = upstream.status();
-    let mut response_headers = std::mem::take(upstream.headers_mut());
-    remove_hop_by_hop_headers(&mut response_headers);
-    let response_body = upstream.bytes().await?;
     #[cfg(feature = "cursor-capture")]
-    maybe_record_buffered(
-        proxy,
-        &method,
-        url,
-        &path,
-        headers,
-        body,
-        status.as_u16(),
-        response_headers.clone(),
-        response_body.clone(),
-        started_at,
-    );
+    let capture_token = proxy
+        .capture_enabled
+        .load(Ordering::Relaxed)
+        .then(|| proxy.recorder.capture_token());
     #[cfg(not(feature = "cursor-capture"))]
-    let _ = (method, url, path, headers, body, started_at);
-    Ok(BufferedResponse {
-        status,
-        headers: response_headers,
-        body: response_body,
+    let _ = &path;
+
+    let mut captured_request_body = Bytes::new();
+    let mut captured_status = axum::http::StatusCode::OK;
+    let mut has_status = false;
+    let mut captured_response_headers = axum::http::HeaderMap::new();
+
+    let outcome: Result<Bytes> = async {
+        let request_body = super::read_body(body).await?;
+        #[cfg(feature = "cursor-capture")]
+        if capture_token.is_some() {
+            captured_request_body = request_body.clone();
+        }
+        let mut upstream = proxy
+            .client
+            .request(method.clone(), url.clone())
+            .headers(headers.clone())
+            .body(request_body)
+            .send()
+            .await?;
+        captured_status = upstream.status();
+        has_status = true;
+        captured_response_headers = std::mem::take(upstream.headers_mut());
+        remove_hop_by_hop_headers(&mut captured_response_headers);
+        Ok(upstream.bytes().await?)
+    }
+    .await;
+
+    #[cfg(feature = "cursor-capture")]
+    if let Some(token) = capture_token {
+        let (status_code, response_body, error) = match &outcome {
+            Ok(body) => (captured_status.as_u16(), body.clone(), None),
+            Err(error) => (
+                if has_status {
+                    captured_status.as_u16()
+                } else {
+                    0
+                },
+                Bytes::new(),
+                Some(error.to_string()),
+            ),
+        };
+        let path = path
+            .split_once('?')
+            .map_or(path.as_str(), |(path, _)| path)
+            .to_owned();
+        let host = host_of(&url);
+        proxy.recorder.record_buffered(
+            token,
+            cursor_capture::CompletedTraffic {
+                method: method.to_string(),
+                url,
+                host,
+                path,
+                request_headers: headers,
+                request_body: captured_request_body.into(),
+                status: status_code,
+                response_headers: captured_response_headers.clone(),
+                response_body: response_body.into(),
+                started_at,
+                duration_ms: i64::try_from(capture_started.elapsed().as_millis())
+                    .unwrap_or(i64::MAX),
+                error,
+            },
+        );
+    }
+    #[cfg(not(feature = "cursor-capture"))]
+    let _ = (&mut captured_request_body, &mut has_status);
+
+    outcome.map(|body| BufferedResponse {
+        status: captured_status,
+        headers: captured_response_headers,
+        body,
     })
 }
 
@@ -382,48 +434,6 @@ fn maybe_tee_request(
     };
     let (tee, body) = proxy.recorder.tee_request(meta, body);
     (body, Some(tee))
-}
-
-#[cfg(feature = "cursor-capture")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the buffered capture is a single record of the request/response pair already in hand"
-)]
-fn maybe_record_buffered(
-    proxy: &CursorProxy,
-    method: &axum::http::Method,
-    url: String,
-    path_and_query: &str,
-    request_headers: axum::http::HeaderMap,
-    request_body: Bytes,
-    status: u16,
-    response_headers: axum::http::HeaderMap,
-    response_body: Bytes,
-    started_at: chrono::DateTime<Utc>,
-) {
-    if !proxy.capture_enabled.load(Ordering::Relaxed) {
-        return;
-    }
-    let path = path_and_query
-        .split_once('?')
-        .map_or(path_and_query, |(path, _)| path)
-        .to_owned();
-    let host = host_of(&url);
-    proxy
-        .recorder
-        .record_buffered(cursor_capture::CompletedTraffic {
-            method: method.to_string(),
-            url,
-            host,
-            path,
-            request_headers,
-            request_body,
-            status,
-            response_headers,
-            response_body,
-            started_at,
-            error: None,
-        });
 }
 
 #[cfg(feature = "cursor-capture")]
@@ -533,5 +543,142 @@ mod tests {
         assert_eq!(store.summaries("").unwrap().len(), 1);
         proxy.recorder.clear().unwrap();
         assert_eq!(store.summaries("").unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn forward_buffered_records_upstream_connect_and_body_read_failures() {
+        // Closed port triggers an immediate `send()` error.
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let store = cursor_capture::ExchangeStore::memory(200);
+        let recorder = cursor_capture::Recorder::new(store.clone());
+        let proxy = CursorProxy::for_test(format!("http://{closed_addr}"), recorder);
+        proxy.set_capture_enabled(true);
+        let request = Request::post("http://ignored/connect-fail")
+            .body(Body::from("req-body"))
+            .unwrap();
+        assert!(forward_buffered(&proxy, request).await.is_err());
+        proxy.recorder.flush();
+        let summaries = store.summaries("").unwrap();
+        assert_eq!(summaries.len(), 1, "{summaries:?}");
+        assert_eq!(summaries[0].path, "/connect-fail");
+        assert_eq!(summaries[0].status, None);
+        assert!(summaries[0].error.is_some());
+        let detail = store.get(&summaries[0].id).unwrap().unwrap();
+        assert_eq!(detail.request.size, 8);
+
+        // Streaming body error triggers an `upstream.bytes()` failure after `200 OK` headers arrive.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new().route(
+                    "/body-fail",
+                    axum::routing::post(|_body: Bytes| async {
+                        let stream = async_stream::stream! {
+                            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"short"));
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                            yield Err(std::io::Error::other("upstream stream aborted"));
+                        };
+                        axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header("content-length", "100")
+                            .body(Body::from_stream(stream))
+                            .unwrap()
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let store = cursor_capture::ExchangeStore::memory(200);
+        let recorder = cursor_capture::Recorder::new(store.clone());
+        let proxy = CursorProxy::for_test(format!("http://{addr}"), recorder);
+        proxy.set_capture_enabled(true);
+        let request = Request::post("http://ignored/body-fail")
+            .body(Body::from("ping"))
+            .unwrap();
+        assert!(forward_buffered(&proxy, request).await.is_err());
+        proxy.recorder.flush();
+        let summaries = store.summaries("").unwrap();
+        assert_eq!(summaries.len(), 1, "{summaries:?}");
+        assert_eq!(summaries[0].path, "/body-fail");
+        assert_eq!(summaries[0].status, Some(200));
+        assert!(summaries[0].error.is_some());
+    }
+
+    #[tokio::test]
+    async fn forward_buffered_fixes_capture_switch_before_sending() {
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let entered_srv = Arc::clone(&entered);
+        let release_srv = Arc::clone(&release);
+        let _task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                axum::Router::new().route(
+                    "/echo",
+                    axum::routing::post(move |body: Bytes| {
+                        let entered = Arc::clone(&entered_srv);
+                        let release = Arc::clone(&release_srv);
+                        async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            (StatusCode::CREATED, body)
+                        }
+                    }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+
+        let store = cursor_capture::ExchangeStore::memory(200);
+        let recorder = cursor_capture::Recorder::new(store.clone());
+        let proxy = CursorProxy::for_test(format!("http://{addr}"), recorder);
+
+        // Started OFF, turned ON mid-flight: must NOT record.
+        let handle = tokio::spawn({
+            let proxy = proxy.clone();
+            async move {
+                let request = Request::post("http://ignored/echo")
+                    .body(Body::from("started-off"))
+                    .unwrap();
+                forward_buffered(&proxy, request).await.unwrap();
+            }
+        });
+        entered.notified().await;
+        proxy.set_capture_enabled(true);
+        release.notify_one();
+        handle.await.unwrap();
+        proxy.recorder.flush();
+        assert_eq!(store.summaries("").unwrap().len(), 0);
+
+        // Started ON, turned OFF mid-flight: MUST record.
+        let handle = tokio::spawn({
+            let proxy = proxy.clone();
+            async move {
+                let request = Request::post("http://ignored/echo")
+                    .body(Body::from("started-on"))
+                    .unwrap();
+                forward_buffered(&proxy, request).await.unwrap();
+            }
+        });
+        entered.notified().await;
+        proxy.set_capture_enabled(false);
+        release.notify_one();
+        handle.await.unwrap();
+        proxy.recorder.flush();
+        let summaries = store.summaries("").unwrap();
+        assert_eq!(summaries.len(), 1, "{summaries:?}");
+        assert_eq!(summaries[0].path, "/echo");
     }
 }

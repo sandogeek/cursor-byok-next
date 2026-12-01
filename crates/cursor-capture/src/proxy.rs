@@ -229,13 +229,15 @@ impl Server {
             },
             move |captured| {
                 // Decode, serialization and the SQLite write all run on the sink
-                // thread; `Drop` only hands the job over.
+                // thread; `Drop` only hands the job over. Duration is pinned
+                // here so queue wait and decode cannot inflate the debug UI.
+                let duration_ms = target.id.elapsed_ms();
                 let job_store = store.clone();
                 let job = move || {
                     if let Some(decoder) = decoder {
                         decoder.lock().close();
                     }
-                    target.store(&job_store, captured);
+                    target.store(&job_store, captured, duration_ms);
                 };
                 if !done_sink.submit(Box::new(job)) {
                     store.note_error("抓包队列已满，正文未写入数据库");
@@ -246,10 +248,11 @@ impl Server {
 
     fn fail_exchange(&self, id: &CaptureId, error: &dyn std::fmt::Display) {
         let message = error.to_string();
+        let duration_ms = id.elapsed_ms();
         self.store.update(id, |exchange| {
             exchange.summary.state = ExchangeState::Error;
             exchange.summary.error = Some(message);
-            exchange.summary.duration_ms = elapsed_ms(exchange.summary.started_at);
+            exchange.summary.duration_ms = duration_ms;
         });
     }
 }
@@ -296,10 +299,11 @@ async fn proxy(State(server): State<Arc<Server>>, request: Request<Body>) -> Res
             strip_hop_by_hop(&mut headers);
             let content_type = header_value(&headers, "content-type").to_owned();
             let codec = response_content_codec(&path, &headers);
+            let duration_ms = id.elapsed_ms();
             server.store.update(&id, |exchange| {
                 exchange.summary.status = Some(status.as_u16());
                 exchange.summary.state = ExchangeState::Streaming;
-                exchange.summary.duration_ms = elapsed_ms(exchange.summary.started_at);
+                exchange.summary.duration_ms = duration_ms;
                 exchange.response.headers = sorted_headers(&headers);
                 exchange.response.content_type.clone_from(&content_type);
                 exchange.response.content_codec.clone_from(&codec);
@@ -491,7 +495,7 @@ struct DecodedSide {
 }
 
 impl BodyTarget {
-    fn store(self, store: &ExchangeStore, captured: CapturedBody) {
+    fn store(self, store: &ExchangeStore, captured: CapturedBody, duration_ms: i64) {
         let CapturedBody {
             bytes,
             size,
@@ -507,10 +511,12 @@ impl BodyTarget {
             decode_error,
         };
         store.update(&self.id, |exchange| {
-            self.side.publish_body(exchange, &decoded, &finished);
+            self.side
+                .publish_body(exchange, &decoded, &finished, duration_ms);
             if let Some(err) = read_error {
                 exchange.summary.state = ExchangeState::Error;
                 exchange.summary.error = Some(err);
+                exchange.summary.duration_ms = duration_ms;
             }
         });
     }
@@ -598,6 +604,7 @@ impl Side {
         exchange: &mut Exchange,
         decoded: &DecodedSide,
         finished: &FinishedBody<'_>,
+        duration_ms: i64,
     ) {
         let raw_hex = raw_hex(finished.bytes);
         match self {
@@ -621,7 +628,7 @@ impl Side {
                 if !decoded.kind.is_empty() {
                     exchange.summary.response_kind.clone_from(&decoded.kind);
                 }
-                exchange.summary.duration_ms = elapsed_ms(exchange.summary.started_at);
+                exchange.summary.duration_ms = duration_ms;
                 if exchange.summary.state != ExchangeState::Error {
                     exchange.summary.state = ExchangeState::Completed;
                 }
@@ -675,8 +682,4 @@ fn response_content_codec(path: &str, headers: &HeaderMap) -> String {
         }
     }
     header_value(headers, "content-encoding").to_owned()
-}
-
-fn elapsed_ms(started_at: chrono::DateTime<Utc>) -> i64 {
-    (Utc::now() - started_at).num_milliseconds().max(0)
 }

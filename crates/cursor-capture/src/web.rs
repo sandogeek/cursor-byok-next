@@ -95,6 +95,7 @@ async fn handle_status(State(state): State<DebugState>) -> impl IntoResponse {
         "running": true,
         "databasePath": status.database_path,
         "databaseError": status.last_error,
+        "droppedCount": status.dropped_count,
     }))
 }
 

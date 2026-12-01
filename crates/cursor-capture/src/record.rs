@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use axum::body::Body;
 use bytes::Bytes;
@@ -22,6 +23,46 @@ use crate::decode::{
 use crate::sink::CaptureSink;
 use crate::store::{ExchangeStore, sorted_headers};
 use crate::types::{Exchange, ExchangeState, ExchangeSummary, Payload};
+
+/// A generation token sampled when capture starts so a later [`Recorder::clear`]
+/// discards queued or still-streaming records from before the clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaptureToken(u64);
+
+/// One side of a captured exchange before it is decoded into a [`Payload`].
+#[derive(Debug, Clone)]
+pub struct TrafficBody {
+    bytes: Bytes,
+    size: Option<i64>,
+    completeness: Option<BodyCompleteness>,
+}
+
+impl TrafficBody {
+    /// Wraps a complete body buffered in memory; the sink thread measures and
+    /// clips it to the capture limit.
+    #[must_use]
+    pub fn full(bytes: Bytes) -> Self {
+        Self {
+            bytes,
+            size: None,
+            completeness: None,
+        }
+    }
+
+    pub(crate) fn from_captured(body: &CapturedBody) -> Self {
+        Self {
+            bytes: Bytes::copy_from_slice(&body.bytes),
+            size: Some(body.size),
+            completeness: Some(body.completeness),
+        }
+    }
+}
+
+impl From<Bytes> for TrafficBody {
+    fn from(bytes: Bytes) -> Self {
+        Self::full(bytes)
+    }
+}
 
 /// A capture store plus the background thread that writes to it.
 #[derive(Clone, Debug)]
@@ -49,6 +90,12 @@ impl Recorder {
         &self.store
     }
 
+    /// Samples the store's current clear generation before starting a capture.
+    #[must_use]
+    pub fn capture_token(&self) -> CaptureToken {
+        CaptureToken(self.store.generation())
+    }
+
     /// Drops every captured exchange.
     ///
     /// # Errors
@@ -59,12 +106,12 @@ impl Recorder {
     }
 
     /// Enqueues a fully buffered request/response. Never blocks the caller.
-    pub fn record_buffered(&self, traffic: CompletedTraffic) {
+    pub fn record_buffered(&self, token: CaptureToken, traffic: CompletedTraffic) {
         let store = self.store.clone();
         let limit = self.limit;
         let job_store = store.clone();
         if !self.sink.submit(Box::new(move || {
-            let _id = job_store.create(build_exchange(traffic, limit));
+            let _id = job_store.create_in_generation(token.0, build_exchange(traffic, limit));
         })) {
             store.note_error("抓包队列已满，正文未写入数据库");
         }
@@ -76,7 +123,9 @@ impl Recorder {
         let tee = Tee {
             recorder: self.clone(),
             inner: Arc::new(TeeInner {
+                token: self.capture_token(),
                 meta,
+                started: Instant::now(),
                 request: Mutex::new(None),
                 response: Mutex::new(None),
                 failed: Mutex::new(None),
@@ -110,11 +159,14 @@ pub struct CompletedTraffic {
     pub host: String,
     pub path: String,
     pub request_headers: HeaderMap,
-    pub request_body: Bytes,
+    pub request_body: TrafficBody,
     pub status: u16,
     pub response_headers: HeaderMap,
-    pub response_body: Bytes,
+    pub response_body: TrafficBody,
     pub started_at: DateTime<Utc>,
+    /// Upstream elapsed time, pinned when forwarding finished. Decode and
+    /// queue wait must not inflate this.
+    pub duration_ms: i64,
     pub error: Option<String>,
 }
 
@@ -138,7 +190,9 @@ pub struct Tee {
 
 #[derive(Debug)]
 struct TeeInner {
+    token: CaptureToken,
     meta: TrafficMeta,
+    started: Instant,
     request: Mutex<Option<CapturedBody>>,
     response: Mutex<Option<CapturedResponse>>,
     failed: Mutex<Option<String>>,
@@ -208,10 +262,10 @@ impl Tee {
             (Some(response), failed) => (
                 response.status,
                 response.headers,
-                bytes_from_captured(&response.body),
+                TrafficBody::from_captured(&response.body),
                 failed.or(error_from_captured(&response.body)),
             ),
-            (None, failed) => (0, HeaderMap::new(), Bytes::new(), failed),
+            (None, failed) => (0, HeaderMap::new(), TrafficBody::full(Bytes::new()), failed),
         };
         let request_error = error_from_captured(&request);
         let traffic = CompletedTraffic {
@@ -220,19 +274,20 @@ impl Tee {
             host: meta.host,
             path: meta.path,
             request_headers: meta.request_headers,
-            request_body: bytes_from_captured(&request),
+            request_body: TrafficBody::from_captured(&request),
             status,
             response_headers,
             response_body,
             started_at: meta.started_at,
+            duration_ms: elapsed_ms(self.inner.started),
             error: request_error.or(error),
         };
-        self.recorder.record_buffered(traffic);
+        self.recorder.record_buffered(self.inner.token, traffic);
     }
 }
 
-fn bytes_from_captured(body: &CapturedBody) -> Bytes {
-    Bytes::copy_from_slice(&body.bytes)
+fn elapsed_ms(started: Instant) -> i64 {
+    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
 fn error_from_captured(body: &CapturedBody) -> Option<String> {
@@ -289,14 +344,27 @@ fn response_content_codec(path: &str, headers: &HeaderMap) -> String {
     header_value(headers, "content-encoding").to_owned()
 }
 
+fn prepare_body(body: TrafficBody, limit: usize) -> (Bytes, BodyCompleteness, i64) {
+    match (body.size, body.completeness) {
+        (Some(size), Some(completeness)) => {
+            if body.bytes.len() <= limit {
+                (body.bytes, completeness, size)
+            } else {
+                (body.bytes.slice(..limit), BodyCompleteness::Truncated, size)
+            }
+        }
+        _ => clip(&body.bytes, limit),
+    }
+}
+
 fn payload_from_body(
     headers: &HeaderMap,
-    body: &[u8],
+    body: TrafficBody,
     content_type: String,
     codec: String,
     limit: usize,
 ) -> Payload {
-    let (clipped, completeness, size) = clip(body, limit);
+    let (clipped, completeness, size) = prepare_body(body, limit);
     let decoded = if completeness == BodyCompleteness::Complete {
         decode_captured_content(&clipped, &content_type, &codec)
     } else {
@@ -337,14 +405,14 @@ fn build_exchange(traffic: CompletedTraffic, limit: usize) -> Exchange {
     let response_codec = response_content_codec(&traffic.path, &traffic.response_headers);
     let request = payload_from_body(
         &traffic.request_headers,
-        &traffic.request_body,
+        traffic.request_body,
         request_content_type,
         request_codec,
         limit,
     );
     let response = payload_from_body(
         &traffic.response_headers,
-        &traffic.response_body,
+        traffic.response_body,
         response_content_type,
         response_codec,
         limit,
@@ -364,7 +432,7 @@ fn build_exchange(traffic: CompletedTraffic, limit: usize) -> Exchange {
             } else {
                 ExchangeState::Completed
             },
-            duration_ms: (Utc::now() - traffic.started_at).num_milliseconds().max(0),
+            duration_ms: traffic.duration_ms,
             request_bytes: request.size,
             response_bytes: response.size,
             request_id: String::new(),
@@ -406,24 +474,30 @@ mod tests {
         request_headers.insert("authorization", HeaderValue::from_static("secret"));
         let mut response_headers = HeaderMap::new();
         response_headers.insert("content-type", HeaderValue::from_static("application/json"));
-        recorder.record_buffered(CompletedTraffic {
-            method: "POST".into(),
-            url: "https://api2.cursor.sh/echo".into(),
-            host: "api2.cursor.sh".into(),
-            path: "/echo".into(),
-            request_headers,
-            request_body: Bytes::from_static(br#"{"ping":true}"#),
-            status: 200,
-            response_headers,
-            response_body: Bytes::from_static(br#"{"pong":true}"#),
-            started_at: Utc::now(),
-            error: None,
-        });
+        let token = recorder.capture_token();
+        recorder.record_buffered(
+            token,
+            CompletedTraffic {
+                method: "POST".into(),
+                url: "https://api2.cursor.sh/echo".into(),
+                host: "api2.cursor.sh".into(),
+                path: "/echo".into(),
+                request_headers,
+                request_body: Bytes::from_static(br#"{"ping":true}"#).into(),
+                status: 200,
+                response_headers,
+                response_body: Bytes::from_static(br#"{"pong":true}"#).into(),
+                started_at: Utc::now(),
+                duration_ms: 0,
+                error: None,
+            },
+        );
         recorder.flush();
         let exchanges = store.summaries("").unwrap();
         assert_eq!(exchanges.len(), 1, "{exchanges:?}");
         assert_eq!(exchanges[0].status, Some(200));
         assert_eq!(exchanges[0].path, "/echo");
+        assert_eq!(exchanges[0].duration_ms, 0);
         let detail = store.get(&exchanges[0].id).unwrap().unwrap();
         assert!(
             detail
@@ -447,24 +521,58 @@ mod tests {
     }
 
     #[test]
+    fn record_buffered_keeps_pinned_duration_after_a_delayed_flush() {
+        let store = ExchangeStore::memory(200);
+        let recorder = Recorder::new(store.clone());
+        let token = recorder.capture_token();
+        recorder.record_buffered(
+            token,
+            CompletedTraffic {
+                method: "GET".into(),
+                url: "https://api2.cursor.sh/ping".into(),
+                host: "api2.cursor.sh".into(),
+                path: "/ping".into(),
+                request_headers: HeaderMap::new(),
+                request_body: Bytes::new().into(),
+                status: 204,
+                response_headers: HeaderMap::new(),
+                response_body: Bytes::new().into(),
+                started_at: Utc::now() - chrono::Duration::seconds(5),
+                duration_ms: 12,
+                error: None,
+            },
+        );
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        recorder.flush();
+        let exchanges = store.summaries("").unwrap();
+        assert_eq!(exchanges.len(), 1, "{exchanges:?}");
+        assert_eq!(exchanges[0].duration_ms, 12);
+    }
+
+    #[test]
     fn persistent_store_is_shared_after_clear() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("capture.db");
         let store = ExchangeStore::persistent(&path, 200).unwrap();
         let recorder = Recorder::new(store.clone());
-        recorder.record_buffered(CompletedTraffic {
-            method: "GET".into(),
-            url: "https://api2.cursor.sh/ping".into(),
-            host: "api2.cursor.sh".into(),
-            path: "/ping".into(),
-            request_headers: HeaderMap::new(),
-            request_body: Bytes::new(),
-            status: 204,
-            response_headers: HeaderMap::new(),
-            response_body: Bytes::new(),
-            started_at: Utc::now(),
-            error: None,
-        });
+        let token = recorder.capture_token();
+        recorder.record_buffered(
+            token,
+            CompletedTraffic {
+                method: "GET".into(),
+                url: "https://api2.cursor.sh/ping".into(),
+                host: "api2.cursor.sh".into(),
+                path: "/ping".into(),
+                request_headers: HeaderMap::new(),
+                request_body: Bytes::new().into(),
+                status: 204,
+                response_headers: HeaderMap::new(),
+                response_body: Bytes::new().into(),
+                started_at: Utc::now(),
+                duration_ms: 0,
+                error: None,
+            },
+        );
         recorder.flush();
         assert_eq!(store.summaries("").unwrap().len(), 1);
         recorder.clear().unwrap();
@@ -531,8 +639,127 @@ mod tests {
         let exchanges = store.summaries("").unwrap();
         assert_eq!(exchanges.len(), 1, "{exchanges:?}");
         assert_eq!(exchanges[0].status, Some(201));
+        let first_duration = exchanges[0].duration_ms;
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        recorder.flush();
+        assert_eq!(store.summaries("").unwrap()[0].duration_ms, first_duration);
         let detail = store.get(&exchanges[0].id).unwrap().unwrap();
         assert_eq!(detail.request.size, 4);
         assert_eq!(detail.response.size, 4);
+    }
+
+    #[tokio::test]
+    async fn clear_discards_queued_and_in_flight_pre_clear_captures() {
+        let store = ExchangeStore::memory(200);
+        let recorder = Recorder::new(store.clone());
+
+        let stale_meta = TrafficMeta {
+            method: Method::POST.to_string(),
+            url: "https://api2.cursor.sh/stale-stream".into(),
+            host: "api2.cursor.sh".into(),
+            path: "/stale-stream".into(),
+            request_headers: HeaderMap::new(),
+            started_at: Utc::now(),
+        };
+        let (stale_tee, stale_req) = recorder.tee_request(stale_meta, Body::from("req"));
+        let _ = stale_req.collect().await.unwrap();
+        let stale_buffered_token = recorder.capture_token();
+
+        recorder.clear().unwrap();
+
+        // A buffered record sampled before `clear()` and queued afterwards must be ignored.
+        recorder.record_buffered(
+            stale_buffered_token,
+            CompletedTraffic {
+                method: "GET".into(),
+                url: "https://api2.cursor.sh/stale-buffered".into(),
+                host: "api2.cursor.sh".into(),
+                path: "/stale-buffered".into(),
+                request_headers: HeaderMap::new(),
+                request_body: Bytes::new().into(),
+                status: 200,
+                response_headers: HeaderMap::new(),
+                response_body: Bytes::from_static(b"stale").into(),
+                started_at: Utc::now(),
+                duration_ms: 0,
+                error: None,
+            },
+        );
+        // An in-flight stream started before `clear()` finishing afterwards must also be ignored.
+        let stale_resp = stale_tee.wrap_response(200, HeaderMap::new(), Body::from("resp"));
+        let _ = stale_resp.collect().await.unwrap();
+
+        // A new capture started after `clear()` must still be stored.
+        let fresh_token = recorder.capture_token();
+        recorder.record_buffered(
+            fresh_token,
+            CompletedTraffic {
+                method: "GET".into(),
+                url: "https://api2.cursor.sh/fresh".into(),
+                host: "api2.cursor.sh".into(),
+                path: "/fresh".into(),
+                request_headers: HeaderMap::new(),
+                request_body: Bytes::new().into(),
+                status: 200,
+                response_headers: HeaderMap::new(),
+                response_body: Bytes::from_static(b"fresh").into(),
+                started_at: Utc::now(),
+                duration_ms: 0,
+                error: None,
+            },
+        );
+        recorder.flush();
+
+        let summaries = store.summaries("").unwrap();
+        assert_eq!(summaries.len(), 1, "{summaries:?}");
+        assert_eq!(summaries[0].path, "/fresh");
+    }
+
+    #[tokio::test]
+    async fn tee_preserves_wire_size_and_truncation_past_capture_limit() {
+        let store = ExchangeStore::memory(200);
+        let recorder = Recorder::new(store.clone());
+        let limit = capture_limit(DEFAULT_MAX_CAPTURE_BYTES);
+        let total_len = limit + 1;
+
+        let mut request_headers = HeaderMap::new();
+        request_headers.insert("content-type", HeaderValue::from_static("application/json"));
+        let mut response_headers = HeaderMap::new();
+        response_headers.insert("content-type", HeaderValue::from_static("application/json"));
+
+        // An oversized JSON array whose prefix up to `limit` is invalid JSON without its closing `]`.
+        let mut oversized = vec![b'['; total_len];
+        oversized[0] = b'[';
+        oversized[1..total_len - 1].fill(b'1');
+        oversized[total_len - 1] = b']';
+        let expected_size = i64::try_from(total_len).unwrap();
+
+        let meta = TrafficMeta {
+            method: Method::POST.to_string(),
+            url: "https://api2.cursor.sh/large".into(),
+            host: "api2.cursor.sh".into(),
+            path: "/large".into(),
+            request_headers,
+            started_at: Utc::now(),
+        };
+        let (tee, request_body) = recorder.tee_request(meta, Body::from("{\"ok\":true}"));
+        let _ = request_body.collect().await.unwrap();
+        let response = tee.wrap_response(200, response_headers, Body::from(oversized));
+        let forwarded = response.collect().await.unwrap().to_bytes();
+        assert_eq!(forwarded.len(), total_len);
+
+        recorder.flush();
+        let summaries = store.summaries("").unwrap();
+        assert_eq!(summaries.len(), 1, "{summaries:?}");
+        assert_eq!(summaries[0].response_bytes, expected_size);
+
+        let detail = store.get(&summaries[0].id).unwrap().unwrap();
+        assert_eq!(detail.response.size, expected_size);
+        assert!(detail.response.raw_truncated);
+        assert_eq!(detail.response.raw_hex.len(), limit * 2);
+        assert_eq!(
+            detail.response.decode_error.as_deref(),
+            Some("正文超过抓取上限，无法完整解码")
+        );
     }
 }

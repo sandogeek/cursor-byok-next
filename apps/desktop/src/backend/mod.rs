@@ -68,9 +68,26 @@ impl Backend {
         calls: CallStore,
         #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
     ) -> Result<Self> {
-        let knowledge = KnowledgeService::with_root(crate::storage::data_subdir("rules")?)?;
+        Self::start_with(
+            plugins,
+            calls,
+            crate::storage::data_subdir("rules")?,
+            catalog::shared_settings()?,
+            #[cfg(feature = "cursor-capture")]
+            exchange_store,
+        )
+        .await
+    }
+
+    async fn start_with(
+        plugins: PluginHost,
+        calls: CallStore,
+        rules_dir: std::path::PathBuf,
+        catalog: Arc<catalog::CatalogSettings>,
+        #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
+    ) -> Result<Self> {
+        let knowledge = KnowledgeService::with_root(rules_dir)?;
         let inference = InferenceService::new(plugins.clone(), knowledge.clone(), calls);
-        let catalog = catalog::shared_settings()?;
         #[cfg(feature = "cursor-capture")]
         let proxy = {
             let store =
@@ -670,7 +687,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let plugins = PluginHost::for_test(root.path()).unwrap();
         let calls = CallStore::at(root.path().join("calls.db"));
-        let backend = Backend::start(plugins, calls, None).await.unwrap();
+        let catalog = Arc::new(catalog::CatalogSettings::at(
+            root.path().join("catalog.json"),
+        ));
+        let backend = Backend::start_with(plugins, calls, root.path().join("rules"), catalog, None)
+            .await
+            .unwrap();
         let url = format!("http://{}/__debuger__/", backend.addr());
         let response = reqwest::Client::new().get(&url).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);

@@ -1,5 +1,6 @@
 import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
+import { Harness } from "cursor-byok-next/native";
 import type {
   CallDetail,
   CallsSnapshot,
@@ -19,12 +20,43 @@ if (host.params.colorScheme === "light" || host.params.colorScheme === "dark") {
   setColorScheme(host.params.colorScheme);
 }
 
-const takeover = {
+let captureState = Boolean(host.params.captureInitial);
+const captureMode = host.params.capture;
+const nativePrototype = Harness.prototype as unknown as Record<string, unknown>;
+const nativeCaptureReady =
+  typeof nativePrototype.captureEnabled === "function" &&
+  typeof nativePrototype.setCaptureEnabled === "function" &&
+  typeof nativePrototype.clearCaptures === "function" &&
+  typeof nativePrototype.debuggerUrl === "function";
+
+const baseTakeover = {
   status: () => host.call<HarnessState>("cursor.status"),
   initializeCa: () => host.call<HarnessState>("cursor.initializeCa"),
   setEnabled: (enabled: boolean) => host.call<HarnessState>("cursor.setEnabled", { enabled }),
   setPreferredPort: (port: number | null) => host.call<HarnessState>("cursor.setPreferredPort", { port }),
 };
+
+const takeover =
+  captureMode === "instance" || (captureMode === "native" && nativeCaptureReady)
+    ? {
+        ...baseTakeover,
+        captureEnabled: () => captureState,
+        setCaptureEnabled: async (enabled: boolean) => {
+          captureState = await host.call<boolean>("cursor.setCaptureEnabled", { enabled });
+        },
+        clearCaptures: () => host.call<void>("cursor.clearCaptures"),
+        debuggerUrl: () => (host.params.debuggerUrl as string | null | undefined) ?? null,
+      }
+    : captureMode === "missingClearCaptures"
+      ? {
+          ...baseTakeover,
+          captureEnabled: () => captureState,
+          setCaptureEnabled: async (enabled: boolean) => {
+            captureState = await host.call<boolean>("cursor.setCaptureEnabled", { enabled });
+          },
+          debuggerUrl: () => null,
+        }
+      : baseTakeover;
 
 const plugins = {
   snapshot: () => host.call<PluginSnapshot>("plugins.snapshot"),

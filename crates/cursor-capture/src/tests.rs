@@ -226,6 +226,42 @@ fn an_update_closure_that_reaches_back_into_the_store_is_refused_not_hung() {
     assert_eq!(store.get("1").unwrap().unwrap().summary.status, Some(418));
 }
 
+#[test]
+fn generation_and_queue_drops_do_not_take_the_store_lock() {
+    let store = ExchangeStore::memory(20);
+    let id = store.create(sample_exchange("1", "conv-a", "req-a"));
+    store.note_error("抓包队列已满，正文未写入数据库");
+
+    let mut sampled = None;
+    store.update(&id, |_| {
+        sampled = Some(store.generation());
+        store.note_error("抓包队列已满，流式帧记录不完整");
+    });
+
+    assert_eq!(sampled, Some(0));
+    let status = store.status();
+    assert_eq!(status.dropped_count, 2);
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some("抓包队列已满，流式帧记录不完整")
+    );
+
+    let _ = store.create(sample_exchange("2", "conv-b", "req-b"));
+    let after_write = store.status();
+    assert_eq!(after_write.dropped_count, 2, "{after_write:?}");
+    assert_eq!(
+        after_write.last_error.as_deref(),
+        Some("抓包队列已满，流式帧记录不完整"),
+        "a successful persist must not hide a queue drop"
+    );
+
+    store.clear().unwrap();
+    let cleared = store.status();
+    assert_eq!(store.generation(), 1);
+    assert_eq!(cleared.dropped_count, 0);
+    assert_eq!(cleared.last_error, None);
+}
+
 #[tokio::test]
 async fn debug_api_serves_original_ui_and_status() {
     let dir = TempDir::new().unwrap();
