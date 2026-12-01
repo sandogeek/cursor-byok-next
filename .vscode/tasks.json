@@ -1,0 +1,65 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "npm: install",
+      "type": "shell",
+      "command": "npm ci",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Build: built-in Magpie",
+      "detail": "Type-check the SDK/bundle and write crates/builtin-magpie/ui/dist/build-receipt.json; builtin-magpie/build.rs rejects a missing or stale bundle.",
+      "type": "shell",
+      "command": "node",
+      "args": [".github/scripts/builtin-magpie.mjs", "build"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Package: macOS .app",
+      "detail": "Ad hoc signed Cursor-BYOK-Next.app (plus the updater archive) in apps/desktop/.nsh/out.",
+      "type": "shell",
+      "command": "nsh",
+      "args": [
+        "package",
+        "--target",
+        "macos",
+        "-o",
+        "${workspaceFolder}/apps/desktop/.nsh/out"
+      ],
+      "options": { "cwd": "${workspaceFolder}/apps/desktop" },
+      "dependsOn": "Build: built-in Magpie",
+      "dependsOrder": "sequence",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Package: macOS .app (cursor-capture)",
+      "detail": "Same package with the `cursor-capture` feature compiled in; Cargo.toml is switched one run at a time and restored. Output in apps/desktop/.nsh/out-cursorcapture.",
+      "type": "shell",
+      "command": "node",
+      "args": [".github/scripts/package-with-capture.mjs", "macos"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Open: packaged .app",
+      "detail": "Reveal the .app written by the package task in Finder.",
+      "type": "shell",
+      "command": "open",
+      "args": ["${workspaceFolder}/apps/desktop/.nsh/out"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Open: capture .app",
+      "detail": "Reveal the .app the capture package task wrote, in Finder.",
+      "type": "shell",
+      "command": "open",
+      "args": ["${workspaceFolder}/apps/desktop/.nsh/out-cursorcapture"],
+      "problemMatcher": []
+    }
+  ]
+}

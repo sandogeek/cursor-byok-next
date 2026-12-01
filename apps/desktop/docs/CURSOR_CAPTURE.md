@@ -174,7 +174,7 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 | 运行时开关 | `Arc<AtomicBool>`，`Relaxed` 读写，无锁热切换。初值来自 `harness.json` 的 `captureEnabled`，在构造 `CursorProxy` 时注入同一 `Arc`，不是启动后再 `store(false)` |
 | 敏感头 | 沿用 crate 的 `sorted_headers`：`authorization` / `cookie` / `set-cookie` / `proxy-authorization` / `x-api-key` 记为 `[已隐藏]`。与独立 CLI 共用同一个库，不能一侧原样录入、一侧脱敏；调用记录本身也是省略敏感头。库文件仍依赖本地目录权限 |
 | 清空 | 关掉开关不删库、不清空；只通过设置页「清空捕获」按钮（或调试页 DELETE API）清空 |
-| `nsh.json` | 当前 nsh 0.7.2 **没有** `features` / `env` / 多 profile 字段，写入会变成 unknown key 并让 `nsh check` 失败。因此默认 `nsh check` / `nsh build` / `nsh package` / `nsh run` 都不启用此 feature。设置页用运行时探测 `Harness.captureEnabled` 等方法是否存在来决定是否渲染 Debug 分组（默认生成的 `native.d.ts` 不含这些方法）。预览 UI 需要先用 `--features cursor-capture` 编过 Rust，或临时在 nsh 生成的 host crate 依赖上加上该 feature（下次 nsh 生成会被覆盖） |
+| `nsh.json` | nsh 0.7.2 的 `features` 只作用于 `nsh-platform-*` 的 native 部件，**不能**打开应用 crate 自己的 Cargo feature；`nsh.json` 里写 `features` / `env` 之外的未知 key 会被忽略并告警。因此默认 `nsh check` / `nsh build` / `nsh package` / `nsh run` 都不启用此 feature。设置页用运行时探测 `Harness.captureEnabled` 等方法是否存在来决定是否渲染 Debug 分组（默认生成的 `native.d.ts` 不含这些方法）。预览 UI 与带 capture 的安装包由 `.github/scripts/package-with-capture.mjs` 生成：它把 `[features] default = []` 临时改成 `default = ["cursor-capture"]`，跑完 `nsh package` 后按字节还原 `Cargo.toml`，并断言产物二进制含 `__debuger__` / `cursor-proxy-debugger` 标记（输出在 `apps/desktop/.nsh/out-cursorcapture/`）。手改 `.nsh/rust/*/Cargo.toml` 的依赖行无效，nsh 每次生成宿主 manifest 都会重写 |
 
 ### Rust / TSX 边界
 
@@ -190,6 +190,9 @@ cargo check -p nsh-app-cursor-byok-next --features cursor-capture
 cargo test -p nsh-app-cursor-byok-next
 cargo test -p nsh-app-cursor-byok-next --features cursor-capture
 cargo test -p cursor-capture
+
+# 带 capture 的安装包（macOS），产物在 apps/desktop/.nsh/out-cursorcapture/
+node .github/scripts/package-with-capture.mjs macos
 ```
 
 新增测试（一律 `tempdir`，不读真实数据目录）：state 往返、开关热切换、`forward_*` 在开/关时录/不录、清空、`debug_router` 可 merge 且 `/__debuger__/` 有响应、未传 store 的 `Backend::start` 使用 memory、无 feature 时 harness.json 不含新字段且 `/__debuger__/` 为 404。
