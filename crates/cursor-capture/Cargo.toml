@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 async-stream = "0.3"
 axum = { version = "0.8", features = ["http1", "http2"] }
-brotli = "8"
+brotli = "9"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dirs = "7"
@@ -31,7 +31,7 @@ hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", 
 mime = "0.3"
 mime_guess = "2"
 open = "5"
-parking_lot = "0.12"
+parking_lot = "0.13"
 pin-project-lite = "0.2"
 prost = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
