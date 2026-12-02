@@ -209,8 +209,8 @@ agent-host daemon（数据面）
 | `run_ready.resolved_model` 必须存在 | `daemon.cjs:25614`，缺失即 `Internal: did not produce a resolved model` | 整条 attempt 失败 |
 | `accepts_client_heartbeat` 决定是否每 5s 发 `client_heartbeat` | `daemon.cjs:25614-25615`、`25628` | 不发不影响结果，长回合可能被服务端判死 |
 | `accepts_delta_invocations` / `accepts_delta_base_seeds` 决定是否启用 delta 与 seed | `daemon.cjs:25610 / 25619 / 25626` | false 时发全量，结果正确但更慢 |
-| `accepts_agent_events` / `accepts_tool_call_events` 决定回传哪些帧 | `daemon.cjs:25624 / 25627` | 少于服务端预期会丢工具事件 |
-| `accepts_client_first_call_timings` 且模式非 `http1_sse/poll` 时才发 timings | `daemon.cjs:14680` | 只影响埋点 |
+| `accepts_agent_events` / `accepts_tool_call_events` 决定回传哪些帧 | `daemon.cjs:26833 / 26836` | 只是少发埋点（前者每轮一条 warn，后者静默），不影响调用结果；逐位语义见 `aiserver-v1.md` 的两个字段小节 |
+| `accepts_client_first_call_timings` 且 transportMode 非 `http1_sse/poll` 时才发 timings；field 23（on_heartbeat）优先于它。逐位语义见 `aiserver-v1.md`「`accepts_client_first_call_timings`（field 16 / 23）」 | `daemon.cjs:15845`；`26827` 的 `sendFirstCallTimings` | 只影响埋点；关掉静默 |
 | `invocation_end.error.refusal === CONFIG_MISMATCH` 触发整条 attempt 失败 | `daemon.cjs:25611` | 不要返回该码，除非真要客户端整轮重试 |
 
 `run_ready.accepts_*` **全为 false 是安全的最小实现**：客户端会退到全量请求、不发心跳/事件、不做 delta（每个 `if` 都是按 true 才启用）。BYOK 本地实现应保持这个默认，逐位开启前先对齐客户端行为。

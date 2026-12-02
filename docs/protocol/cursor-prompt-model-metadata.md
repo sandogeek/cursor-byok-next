@@ -6,6 +6,8 @@
 
 `is_opus55` 唯一作用是在客户端 system prompt 中**条件插入 3 段 Opus 5.5 专用指令**：
 
+> 执行策略位（field 52 `enable_semantic_search`、54/55/59 `smart_mode_classifier_*`、61 `cursor_router_setting`）不属于模型身份，单独成文：[`cursor-smart-mode-and-semantic-search.md`](cursor-smart-mode-and-semantic-search.md)。
+
 ```text
 server 声明模型身份 ──► client 决定 prompt 形态 ──► provider 收到的 system prefix
       (field 50)              (本地拼接)                (被这三段改变)
@@ -178,7 +180,7 @@ server/src/cursor/inference/service.rs:445
         agent_token_limit: ...,
         agent_mode_configs: agent_mode_configs(),
         ask_question_config: ...,
-        subagent_model_config: ...,
+        subagent_model_config: ...,      # Task 目录与 parent_requested_model_name；见 cursor-subagent-model-config.md
         ..Default::default()          # ← is_opus5 / is_opus55 / is_sonnet45 / is_fable* 全为 false
     }),
 ```

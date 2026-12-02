@@ -145,7 +145,7 @@ ProtoPromptExecutor.stream                         daemon.cjs:25534-25535
 | 1 | `string invocation_id` | 同 run 内模型调用的路由 id | 从内层 field 6 取得或生成 UUID；所有 response/end/cancel 都用它配对 | `daemon.cjs:25620-25623` |
 | 2 | `InferenceStreamRequest request` | 完整模型调用载荷 | 与 `/Stream` 请求同型；上表 7 个字段已清除 | `daemon.cjs:25594 / 25622` |
 | 3 | `RunInferenceInvocationPurpose purpose` | 特殊 invocation 用途 | 0 普通；1 上下文总结；2 thinking note；3 prompt cache refill；各使用独立的 `.stream()` 适配器 | `daemon.cjs:25626-25627`；proto 41253-41259 |
-| 4 | `repeated RunInferenceToolCallBatch tool_call_batches` | 与调用一起上报的工具执行批次 | 仅 `run_ready.accepts_tool_call_events=true` 时积累并随下一次 invocation 发送 | `daemon.cjs:25622 / 25627` |
+| 4 | `repeated RunInferenceToolCallBatch tool_call_batches` | 与调用一起上报的工具执行批次 | 仅 `run_ready.accepts_tool_call_events=true` 时积累并随下一次 invocation 发送；本地 loop 不消费，建议保持 false | `daemon.cjs:26831 / 26836`；见下文「`accepts_tool_call_events`（field 15）」 |
 | 5 | `optional RunInferenceDeltaBase delta_base` | 相对哪次 invocation 做增量请求 | 只有握手同时接受 delta 才启用；最小实现不广告即可始终全量 | `daemon.cjs:25606 / 25610` |
 | 6 | `optional bytes config_fingerprint` | speculative run 的配置指纹 | speculative 写流标签解析后附带；普通路径可为空 | `daemon.cjs:25621-25622` |
 | 7 | `RunInferenceCompressedRequest compressed_request` | 压缩后的 `InferenceStreamRequest` | 与 field 2 二选一；只有服务端通过 `request_compression` 广告且抽到 treatment 才使用 | `daemon.cjs:25612-25614 / 25622` |
@@ -168,9 +168,9 @@ ProtoPromptExecutor.stream                         daemon.cjs:25534-25535
 | 1 | `RunInferenceRunRequest` | 建会话；字段见 `cursor-inference-service.md` §1 |
 | 2 | `RunInferenceInvokeModel` | 真正发起一次模型调用，载荷是 `InferenceStreamRequest`（`request=2`） |
 | 3 | `RunInferenceCancelInvocation` | 仅 `invocation_id` |
-| 4 | `RunInferenceFinishRun` | `aborted` / `turn_completed` / `tool_call_batches`；是否带 `aborted` 取决于 `accepts_aborted_finish` |
+| 4 | `RunInferenceFinishRun` | `aborted` / `turn_completed` / `tool_call_batches`（批次受 `accepts_tool_call_events` 控制，见下文该字段一节）；是否带 `aborted` 取决于 `accepts_aborted_finish` |
 | 5 | `RunInferenceClientHeartbeat` | 与 `run_ready.accepts_client_heartbeat` 配对，客户端默认 5s 一次 |
-| 6 | `RunInferenceAgentEvent` | 工具事件回传，受 `accepts_agent_events` 控制 |
+| 6 | `RunInferenceAgentEvent` | 埋点事件回传，受 `accepts_agent_events` 控制（见上文该字段一节） |
 | 7 | `RunInferenceRunRequestLog` | `agent_run_request` 原样字节，受 `agent_run_request_log_requested` 控制 |
 | 9 | `RunInferenceResolveSubagentModels` | 子代理模型解析请求，响应在 server 分支 5 |
 | 10 | `RunInferenceClientFirstCallTimings` | 遥测；`http1_sse/poll` 下改用 client heartbeat 携带 |
@@ -181,13 +181,285 @@ ProtoPromptExecutor.stream                         daemon.cjs:25534-25535
 | # | 分支 | 分析状态 |
 |---|---|---|
 | 1 | `RunInferenceHeartbeat` | `accepts_speculative_invocations` 等预写协商，非 speculative 场景可空 |
-| 2 | `RunInferenceRunReady` | 握手；`resolved_model` 必须存在，`accepts_*` 位见 `cursor-inference-service.md` §4 |
+| 2 | `RunInferenceRunReady` | 握手；`resolved_model` 必须存在，`accepts_*` 位见 `cursor-inference-service.md` §4、下文 field 8 / 15 两节；`summarization` 见下节 |
 | 3 | `RunInferenceInvocationResponse` | `response: InferenceStreamResponse`，真正的 token / 工具调用流 |
 | 4 | `RunInferenceInvocationEnd` | `error` / `delta_refused`；`refusal=CONFIG_MISMATCH` 会使客户端整轮失败 |
 | 5 | `RunInferenceSubagentModelsResolved` | 与 client 分支 9 的 `resolution_id` 配对 |
 
 `RunInferenceRunReady` 里的 `accepts_*` 布尔位决定客户端后续发哪些帧，逐位含义必须和客户端行为对齐后再动，否则客户端会停发或错发。逐位契约见 `cursor-inference-service.md` §4。
 `RunInferenceInvocationResponse.response` 就是 `aiserver.v1.InferenceStreamResponse`，与 `Stream` 方法共用同一形状，因此 local loop 只需要一套 `InferenceStreamResponse` 编码器。
+
+`RunInferenceRunReady.prompt_model_metadata.subagent_model_config`（field 4 → 49）与 client 分支 9 / server 分支 5 的子代理模型协商单独成文：[`cursor-subagent-model-config.md`](cursor-subagent-model-config.md)（`parent_requested_model_name` 的用途、Task 默认模型、resume 校验）。
+
+#### `RunInferenceRunReady.accepts_agent_events`（field 8）
+
+服务端在握手帧里声明「这条 run 的写通道会收下 `RunInferenceClientMessage.agent_event`」。它只改变客户端**上报**什么，不进入模型输入；两端现有的 handler 对收到的 agent_event 都不做业务处理，直接丢弃（上游 `server/src/cursor/inference/service.rs:406-412`、本仓库 `apps/desktop/src/loop_service/inference.rs:624-629`）。
+
+| 谁 | 做什么 | 证据 |
+|---|---|---|
+| 官方服务端 | 回 `true` | `docs/up_sample.json:792`；proto 41447 |
+| 客户端 | 以 `runReady.acceptsAgentEvents` 构造 sink；false 时整轮只记一条 warn `RunInference server does not accept agent events` 并丢掉全部事件 | `daemon.cjs:26833` |
+| 客户端（绑定前缓冲） | tracker 在绑定 sink 前最多缓存 256 条，绑定后按序补发 | `daemon.cjs:26546-26549`（`MAX_BUFFERED_EVENTS=256`） |
+| 客户端（abort） | 中断 attempt 时最多等 250ms 让在途事件写完再断流 | `daemon.cjs:26810 / 26837`（`AGENT_EVENT_FLUSH_ON_ABORT_MS`） |
+| 客户端（间接副作用） | `acceptsAgentEvents=true` ⇒ `agentEventsRecorded=true` ⇒ `ClassifyAgentAutoReviewRequest.caller_records_classifier_call=true`（proto 6218，field 5），即分类器调用由客户端自己上报，服务端不再重复记 | `daemon.cjs:26593 / 26651` |
+| 本仓库 | `run_ready_defaults` 不设该位 ⇒ false | `inference.rs:766-781` |
+
+开启后实际写入的 `RunInferenceAgentEvent`（proto 41056）：
+
+| 字段 | 取值 | 证据 |
+|---|---|---|
+| 1 `method_name` | 22 个可转发方法之一；`trackSummaryLifecycle` / `trackSummarizationPersistedForQualityGrading` 不可转发 | `daemon.cjs:26135-26136` |
+| 2 `options_json` | 方法专属 zod schema 序列化后的 JSON；字符串字段按各自上限截断（多数 1024 字符），超过 16 KiB 整条丢弃；`trackSkillApplied.skillPath`、`trackMcpToolCallResult.paramsJson/providerError` 属客户端专用键，序列化前剥掉 | `daemon.cjs:26133-26143` |
+| 3 `client_reported_at_ms` | 客户端 `Date.now()` | `daemon.cjs:26546-26547` |
+
+同一轮「hello」实抓 3 条（`~/.cursor-byok-next/cursor-proxy-debugger.db` id 22/34/35；http1 下作为 `BidiAppend` 的 seqno 1/4/5 发出）：
+
+```text
+trackPromptTokens      → mcpToolTokens / ruleTokens / skillTokens / conversationHistoryTokens / fileAttachmentTokens / invocationId
+trackUnfinishedTodos   → {unfinishedTodoCount: 0}
+trackNumberOfToolCalls → {numberOfToolCalls, numberOfFailedToolCalls, numberOfUnexpectedToolCallErrors, success}
+```
+
+**用途边界**：纯产品分析埋点，内容是计数与分类标签，不含 prompt 文本，也不是取消/终止信号。与相邻两位的分工：
+
+| 位 | 走哪条帧 | 承载什么 |
+|---|---|---|
+| 8 `accepts_agent_events` | `agent_event`（独立客户端帧） | 埋点事件 |
+| 15 `accepts_tool_call_events` | `invoke_model.tool_call_batches` / `finish_run.tool_call_batches` | 工具执行批次，见下一节 |
+| 7 `accepts_client_heartbeat` | `client_heartbeat` | 保活与时序 |
+
+**local loop 取舍**：不开是安全的最小实现——客户端只少发若干帧并记一条 warn，模型输出与调用结果不变；唯一可观察的副作用是 `caller_records_classifier_call` 保持 false，分类器调用由服务端自己记（本仓库不接管 `ClassifyAgentAutoReview`，这条 RPC 仍打上游，因此该默认反而是自洽的）。要开的话，服务端只需能收下任意数量的 `agent_event` 帧：`BidiAppend` 已在白名单、local loop 已解析并忽略该分支，不需要新增处理逻辑。
+
+#### `RunInferenceRunReady.accepts_tool_call_events`（field 15）
+
+与 field 8 同类（服务端声明「收不收埋点」），但**搭车发送**：工具执行批次写进已有的 `invoke_model.tool_call_batches`（proto 41278，field 4）或回合末的 `finish_run.tool_call_batches`（proto 41209，field 3），不新增帧。它同样不进入模型输入。
+
+| 谁 | 做什么 | 证据 |
+|---|---|---|
+| 官方服务端 | 回 `true` | `docs/up_sample.json:810`；proto 41453 |
+| 客户端（收集） | `recordToolCallEvents` 在 `!runReady.acceptsToolCallEvents`、`finishRunBatchesTaken` 或 attempt 已出错时直接 `return`，`pendingToolCallBatches` 始终为空 | `daemon.cjs:26836` |
+| 客户端（生产者） | `createToolCallEventMiddleware` 包住 `promptToolSession.getExecutor`，每次工具执行结束产出一条事件；`DeferredInteractionResponseError` 不产出（留到重试） | `daemon.cjs:21581-21583 / 26857` |
+| 客户端（发送） | 在下一次 `invoke_model` 前 `takePendingToolCallBatches()`；剩余的并入 `finish_run` 后清空 | `daemon.cjs:26824 / 26831` |
+| 客户端（关掉时） | **完全静默**：无 warn、无遥测，只是不发送 | `daemon.cjs:26836` |
+| 服务端 | 两端都不读批次：上游只看 `finish.aborted`，本仓库只看 `finish.aborted` | 上游 `service.rs:390-398`、本仓库 `inference.rs:607-613` |
+
+批次载荷（proto 41570 / 41576）：`invocation_id` 分组，每条 `RunInferenceToolCallEvent` 是 `tool_call_id`、`tool_identifier`、`started_at_ms`、`ended_at_ms`、`success`、可选 `error_class` / `error_classification` / `result_chars` / `result_images`。只含工具名、时间与结果规模，不含参数、输出正文或模型文本。
+
+与 field 8 的差别：
+
+| | `agent_event`（field 8） | `tool_call_batches`（field 15） |
+|---|---|---|
+| 关掉时的噪声 | 每轮一条 warn | 完全静默 |
+| 传输成本 | 额外 `BidiAppend` 帧（http1） | 搭在已有帧里，不新增帧，但会撑大帧体 |
+| 附带副作用 | 翻转 `caller_records_classifier_call` | 无 |
+| 数据可复得性 | 事件只存在于流里，关掉即永久丢失 | 大多数事件是「工具已执行完」的事后统计，可本地重算 |
+
+**用途边界**：服务端侧的产品统计（每个工具调用的耗时、成功率、结果规模），与工具结果回灌、重试判定、`invocation_end` 终止都无关。
+
+**local loop 取舍**：**建议保持 false**。
+
+- 本地 handler 不消费该字段（`inference.rs:607-613` 只读 `aborted`），开了也只是把数据收下即丢，无功能收益。
+- 本地不广告 `request_compression`（`diff.md` §1），批次走明文，工具密集的一组回合会让 `invoke_model` 帧体额外膨胀数 KB，换取一份本地无人读的统计。
+- 关掉是零代价：无日志、错误码、帧顺序或其它字段受影响，客户端仅是 `pendingToolCallBatches` 恒空。
+- 唯一该开的场景是「与上游 `run_ready` 逐位对齐做 parity 对比」，且需与 `accepts_agent_events` 一起开，并在 `docs/diff.md` §1 记成已对齐；若目标改为让本地 backend 真正统计工具耗时，动作不是打开这位，而是在 `start_invocation` / `finish_run` 里把批次读出并落库（目前两端都没有这条链路）。
+
+#### `RunInferenceRunReady.accepts_client_first_call_timings`（field 16）与其 heartbeat 变体（field 23）
+
+第三位同族埋点位，但**比前两位更容易踩坑**：它不只控制「有没有人读」，还决定客户端收 `run_ready` 之后**发哪一种帧**。
+
+| 位 | 官方 | 关掉的影响 | 证据 |
+|---|---|---|---|
+| 16 `accepts_client_first_call_timings` | `true` | 客户端不发独立的 `client_first_call_timings` 帧 | `docs/up_sample.json:811`；proto 41454 |
+| 23 `accepts_client_first_call_timings_on_heartbeat` | `true` | 客户端不发「借 `client_heartbeat` 捎带时序」的那条帧 | `docs/up_sample.json:830`；proto 41461 |
+
+客户端选帧逻辑（`firstCallTimingsFrame`，`daemon.cjs:15845`）：
+
+```text
+field 23 为 true                → 时序塞进 client_heartbeat.first_call_timings（优先，覆盖下面两条）
+field 16 为 true 且 transportMode 非 http1_sse / http1_poll → 发独立 client_first_call_timings 帧
+otherwise                       → 不发
+```
+
+`transportMode` 取自响应头 `x-cursor-agent-transport-mode`（`AGENT_TRANSPORT_MODE_RESPONSE_HEADER`，`daemon.cjs:671`；attempt 内由 `onHeader` 写入，`daemon.cjs:26590`）。上游实抓的那条 `RunInferenceSSE` 响应只有 `content-type: text/event-stream`、没有该头，因此 `transportMode` 停在初值 `"unknown"`，时序帧照发；本仓库响应同样不带该头，行为一致。
+
+两个连带事实：
+
+| 事实 | 说明 | 证据 |
+|---|---|---|
+| 它是「一次性」的 | 只针对**第一次** `purpose=UNSPECIFIED` 的 invocation；`takeTimings()` 取走后即清空，后续调用不重发 | `daemon.cjs:15848`（`written` → `marks.takeTimings()`）、`15842` |
+| 它会额外产生一条 heartbeat 帧 | field 23 打开时，首帧写定后再发一条**带 `first_call_timings` 的 `client_heartbeat`**；它与 `accepts_client_heartbeat`（field 7）控制的 5s 周期空心跳并存，且不受 field 7 约束 | `daemon.cjs:15845 / 26827`；debugger.db id 23 |
+| 客户端 run_request 会提前声明 | `RunInferenceRunRequest.sends_client_first_call_timings`（proto 41490，field 21）取自客户端自己的 ctx 标记（`localLoopFirstCallMarksKey`），与 `run_ready` 无关；两侧实抓都是 `true` | `daemon.cjs:26809 / 26862 / 15847`；debugger.db id 17（upstream）/ 226（local） |
+
+**载荷**：`RunInferenceClientFirstCallTimings`（proto 41108）——`invocation_id` 加 26 个 `double` 时序，覆盖传输（`stream_open_to_first_server_byte_ms`、`stream_open_to_run_ready_ms`）、prompt 准备（`prep_system_prompt_ms`、`prep_pre_turn_snapshot*`）、首帧（`frame_encode_ms`、`frame_handed_to_write_settled_ms`、`frame_bytes`）与 `prewarm_skip_reason`。不含 prompt 文本、工具名或模型参数。
+
+**服务端消费**：**无**。上游 `service.rs:406-412` 与本仓库 `inference.rs:624-629` 都把 `ClientFirstCallTimings` 和 `client_heartbeat` 一起忽略。
+
+**与 field 8 / 15 的关键差异**：
+
+| | `agent_event`（8） | `tool_call_batches`（15） | `client_first_call_timings`（16/23） |
+|---|---|---|---|
+| 关掉时的噪声 | 每轮一条 warn | 完全静默 | **完全静默** |
+| 帧数影响 | 增加独立帧 | 不加帧 | 全关时不发；**开 23 会多一条心跳帧**（且不受 field 7 控制） |
+| 有额外协商位 | 无 | 无 | `run_request.sends_client_first_call_timings`（客户端自报意愿，不改变服务端行为） |
+| 数据可复得性 | 流内独占 | 可本地重算 | 只影响首帧时延观测，客户端另有 `ttftBreakdownEmitter` 记录同一批阶段 |
+
+**local loop 取舍**：**建议维持 false**（本仓库现状）。
+
+- 开了也不会被读（两端 handler 都忽略），收益为零。注意 `http1_sse` / `http1_poll` 的拦截依赖响应头 `x-cursor-agent-transport-mode`；本仓库不返回该头，一次开 16 就会真的发出时序帧，**不要指望 http1 让它自动失效**。
+- 若开 23，会改变**心跳帧的语义**：客户端在首个 invocation 写定后补发一条带 26 个时序字段的 `client_heartbeat`，与 5s 周期空心跳并列；任何「心跳只当保活」的薄实现都要多处理一条分支。
+- `run_request.sends_client_first_call_timings` 与其它 `supports_*` 位一样只是客户端自报意愿，不改变本地行为；`diff.md` §1 已据实记成 `true / 缺`，不是待补项。
+
+## `RunInferenceRunReady.summarization`（field 5）
+
+**本机证据版本**：Cursor `3.32.10`，工件 `extensions/cursor-agent-host/dist/121.js`（wire → 内部结构）、`7764.js`（压缩策略与阈值判断）、`.../agent-host-daemon/dist/bin/daemon.cjs`（local loop 消费）。压缩后的变量名与模块号随版本失效，定位方式见文末「验证」。
+
+**结论：这段是服务端在声明「客户端的上下文压缩（compaction）策略」，不是让服务端去总结。** 桌面版把压缩完全放在 agent-host 里执行，服务端只给模型、字符预算和 6 个阈值；真发出去时是一条普通的 `invoke_model`，`purpose = CONTEXT_SUMMARIZATION(1)`（`RunInferenceInvokeModel` field 3，见上文）。
+
+```text
+RunInferenceRunReady.summarization = 5                  # 每个 run 由 RunRequest 生成一次
+├── model = 1                     InferenceRequestedModel  # 总结器身份
+├── is_fallback_to_main_model = 2 bool                     # “它就是主模型”
+├── max_prompt_chars = 3          int32                    # 总结 prompt 的字符预算
+└── background = 4                RunInferenceBackgroundSummarizationConfig
+    ├── 1 unused_tokens_threshold_to_start          int32?
+    ├── 2 unused_percent_tokens_threshold_to_start double?
+    ├── 3 unused_tokens_threshold_to_persist        int32?
+    ├── 4 unused_percent_tokens_threshold_to_persist double?
+    ├── 5 require_trigger_threshold_for_mid_loop_persist bool
+    └── 6 discard_on_error                               bool
+```
+
+`unused_*` 一律指**窗口还剩多少空闲**（`maxTokens - usedTokens`），不是已用多少。四者分两组：`to_start` 决定何时在后台起跑总结任务，`to_persist` 决定何时把已完成摘要并入上下文。
+
+| # | 类型 | 含义 | 方向 | 取值 | 证据 |
+|---|---|---|---|---|---|
+| 1 | `InferenceRequestedModel model` | 总结器模型身份（model_id / parameters / built_in_model），与 `resolved_model` 同型 | 服务端→客户端 | `docs/up_sample.json:763-772` 为独立 flash 模型；本仓库复用主模型 | proto 41554；`121.js` `Ve(Ie.summarization)` 要求该字段存在，否则整段 config 视为未广告 |
+| 2 | `bool is_fallback_to_main_model` | 声明「总结器就是主模型」，服务端没有独立 summarizer | 服务端→客户端 | 上游 true；本仓库 true | proto 41555；三个副作用见下节 |
+| 3 | `int32 max_prompt_chars` | 序列化后总结 prompt 的**字符**预算（含 `<summarization_request>` 后缀） | 服务端→客户端 | 上游 `2,800,000`；本仓库按窗口缩放（356k → `996,800`）；`<=0` 视为未设 | proto 41556；`7764.js` `ht()` 超出时按 max-min 公平分配丢弃/截断最旧消息 |
+| 4.1 | `optional int32 unused_tokens_threshold_to_start` | 剩余 token 少于该值即起跑后台总结 | 服务端→客户端 | 上游 `10000`；本仓库未设 | proto 41095；`7764.js` `a()` 转成 `maxTokens - N` 候选，与其它 start 候选取 min |
+| 4.2 | `optional double unused_percent_tokens_threshold_to_start` | 剩余 token 比例低于该值即起跑（0.1 = 剩 10%） | 服务端→客户端 | 上游 `0.1`；本仓库 `0.1` | proto 41096；同上，转成 `maxTokens*(1-p)` 候选 |
+| 4.3 | `optional int32 unused_tokens_threshold_to_persist` | 剩余 token 少于该值才允许把**已完成**摘要并入上下文（回合结束、云代理主动压缩、仍值得压缩的复核） | 服务端→客户端 | 上游 `10000`；本仓库未设 | proto 41097；`7764.js` `rh()` = 先满足 start **且**（`unused<=N` 或 `unused/max<=p`）；mid-loop 是否走这个判定由 4.5 决定 |
+| 4.4 | `optional double unused_percent_tokens_threshold_to_persist` | 同上，按比例 | 服务端→客户端 | 上游 `0.1`；本仓库 `0.1` | proto 41098；同上，两条件 OR |
+| 4.5 | `bool require_trigger_threshold_for_mid_loop_persist` | 回合中途并入摘要前，是否要求已到达 **start（trigger）** 阈值 | 服务端→客户端 | 上游 true；本仓库未设（false） | proto 41099；`7764.js` `runWithSummarizationRetry`：`shouldPersistMidLoop = 图片阈值 \|\| 请求体阈值 \|\| !d \|\| start阈值(Xx) \|\| idle_timer`；`d=false` ⇒ 后台完成即并入，不再回看 start 阈值 |
+| 4.6 | `bool discard_on_error` | 后台总结出错时直接丢弃候选，保留压缩前上下文 | 服务端→客户端 | 上游 true；本仓库未设（false） | proto 41100；`7764.js` `handleSummarization`：`!1 !== discardOnError` 才走「丢弃 + 保留旧上下文」；否则落 placeholder 分支，`WaitForCompletion` 模式下抛错 |
+
+字段号在 `main.js` 的 compact schema 里可核对：`RunInferenceSummarizationConfig|1 model #0|2 is_fallback_to_main_model 8|3 max_prompt_chars 5|4 background #1`，`RunInferenceBackgroundSummarizationConfig|1 …5?|2 1?|3 …5?|4 1?|5 …8|6 …8`。
+
+### 客户端消费链路
+
+```text
+121.js  Ve(Ie.summarization)                        # 只有 model 存在才构造
+ ├── maxPromptChars = value > 0 ? value : undefined
+ └── backgroundProps = Fe(background)               # 6 字段逐项改名为 *BackgroundSummarization 后纯赋值
+        │
+        ▼  attempt = { summarization, backgroundSummarizationProps }
+ ├─ shouldStartBackgroundSummarization(used, max)   # 后台并发预压缩的触发
+ ├─ runWithSummarizationRetry → mid-loop persist      # 摘要并入上下文的触发
+ ├─ handleSummarization → 失败分支                     # discard_on_error / placeholder
+ └─ promptSession(model, inferenceClient = CONTEXT_SUMMARIZATION)
+        └── 真发 LLM 调用时走 invoke_model，purpose = 1
+```
+
+**缺席语义**：`summarization` 或它的 `model` 缺席时 `Ve()` 返回 `undefined`，客户端退化成「主模型 + 2.8M 按窗口缩放」的总结器（`121.js` `he(e)`：`le=28e5`、`ue=1e6`，即窗口 ≥1M 时取 2.8M，否则 `floor(2.8M × window / 1M)`）。因此这段是**可选广告**，不是必填契约。
+
+这两处默认常量与本仓库 `SUMMARY_PROMPT_SCALE_WINDOW` / `DEFAULT_SUMMARY_PROMPT_CHARS` 同值，说明本仓库的缩放公式是照客户端写的。
+
+### 两组阈值怎么合
+
+客户端 `7764.js` 的三个纯函数（`a` 构造 start 阈值，`Xx` 判 start，`rh` 判 persist）：
+
+```text
+Xx(used, max) = used >= a(max, props)
+  a(max) = min( [ max - unusedTokensToStart,
+                  max * (1 - unusedPercentToStart),
+                  usedTokensToStart ] 中的已设置项 )      # usedTokens* 只能由客户端内部产生
+
+rh(used, max) = Xx(used, max) && (
+        max-used <= unusedTokensToPersist
+     || (max-used)/max <= unusedPercentToPersist
+     || (used >= usedTokensToPersist) )                   # 第三项同样是客户端内部项
+```
+
+`max` 是 `tokenDetails.maxTokens`，来自客户端对自身 usage 的归一化：`extended_usage` 的 `max_tokens` 位（`121.js` `resolveExtendedUsage({... maxTokens: e.maxTokens ...})`）。本仓库在 `inference.rs:1264` 用 context window 填这个位；上游 `docs/up_sample.json:1450` 同样是 `256000`。**没有这个分母，`unused_percent_*` 与 self-summary 的 0.9 窗口都算不出来。**
+
+上游 `docs/up_sample.json:762-782`（窗口 256k）的合成结果：
+
+| 阈值 | 计算 | 触发点 |
+|---|---|---|
+| `to_start`: 10,000 tokens | used ≥ 246,000 | |
+| `to_start`: 0.1 | used ≥ 230,400 | 取 min ⇒ **230,400（90%）** |
+| `to_persist`: 10,000 | used ≥ 246,000 | |
+| `to_persist`: 0.1 | used ≥ 230,400 | 与 start 取 AND ⇒ **246,000（96.1%）** |
+
+即「90% 时后台起跑，96% 时才敢把摘要换进去」。绝对 token 值只在窗口很小时成为主约束：32k 窗口下「剩 10,000」= 68.75% 已用，先于「剩 10%」触发。
+
+本仓库 `docs/local_sample.json:199-222` 只给两个 `0.1`：起跑与 persist 都落在 90%，且 `require_trigger_threshold_for_mid_loop_persist` 未设，回合中途只要后台完成就并入，persist 带宽实际没有起作用。
+
+`rh()`（persist）在客户端有四处判定、外加一次存档复核，全部走同一组字段：回合末的 `End-of-turn` 并入、`runStep` 中途并入、`cloudAgentProactiveTokenLimitError` 主动压缩前的检查，以及恢复存档时 `stillWarrantsCompaction`。所以 `unused_*_to_persist` 不只影响「什么时候换上下文」，也影响云代理是否抛主动压缩错误。
+
+### `is_fallback_to_main_model` 的三个副作用
+
+`121.js` 的 `new o5(promptSession, isFallbackToMainModel, opts)`：
+
+1. `maxPromptChars = opts.maxPromptChars ?? scaled(2.8M × 窗口/1M)` —— 只有 fallback 才允许按窗口派生默认值；非 fallback 又未给值时没有预算。
+2. `serverSwitchesSummarizer = !isFallbackToMainModel` —— 非 fallback 时重试会让服务端换 summarizer；fallback 时客户端不请求换模型。
+3. `maxOutputTokens = fallback ? undefined : 32_000` —— 用主模型总结时不额外限输出长度；独立 summarizer 默认 32k。
+
+指标 `agent.summarization.fallback_attempts` 也由该位驱动。本仓库设 `true` 且复用主模型，三点自洽；接独立 summarizer 时三处要一起改。
+
+### `max_prompt_chars` 是双预算
+
+- **字符预算**：`max_prompt_chars`。本仓库按 `2.8M × window / 1M` 缩放，等价于「字符数 ≈ 窗口 token × 2.8」，即最多允许把整个窗口的对话塞进总结 prompt。
+- **字节预算**：客户端硬顶 9 MiB（`7764.js` `at=9437184`）。实测 bytes/char 会把字符预算顶穿时，自动下调预算再截断（对中文/代码密集场景才会命中）。
+- 截断只丢**最旧**的整条消息，剩余按 max-min 公平分配字符；最后仍放不下任何一条会抛 `Cannot fit any summarization message within prompt char budget` 并进入重试（预算每轮下调，最低 50,000）。
+
+### 后台总结 ≠ 谁真正做压缩
+
+`supports_self_summary = 2` 为 true（本仓库已设）时，客户端优先**自总结**：主模型在自己的会话里内联压缩（`7764.js` `getSummarizer`：`forceExternalModel` 未设且 `canUseSelfSummary` 为真就走 self summarizer）。`background` 阈值只是「另一条触发条件」。`summarization.model` 主要服务于：强制压缩、自总结撞 input-limit 后的 fallback、以及 `WaitForCompletion` 阻塞式压缩。
+
+这解释了为什么独立模型缺席也不致命：本仓库的场景几乎总走 self-summary，外部 summarizer 只是兜底。注意 `supports_self_summary` 是 `RunInferenceRunReady` 的**独立 field 2**，不在 `summarization` 里；两位要一起看。
+
+### 与 compaction 上报的关系
+
+压缩发生时，下一次 `invoke_model` 可带 `InferenceStreamRequest.compaction_trigger`（field 27；proto 133-137：`used_tokens` / `reserved_tokens` / `window_fraction`）。它不是压缩结果回执，而是**本回合压缩规则本身的快照**：客户端 `compactionTrigger(ctx)` 把同一批阈值拆成三个候选数组（`unused_tokens_to_start → reserved_tokens`、`unused_percent_to_start → 1-p`、self-summary 的 0.9 窗口 → `window_fraction`），各自取 min/max 后由 `compactionTriggerToProto` 写入。
+
+它只在**尚未产生任何 summary archive** 时随请求发出（`withModelCallState`：`summaryArchives.length > 0 ? undefined : orchestrator.compactionTrigger(ctx)`），也就是首个压缩发生前的那次调用。本仓库不读这个字段。
+
+### 本仓库现状 vs 上游
+
+对应代码 `apps/desktop/src/loop_service/inference.rs:866-880`（`summarization_config`）：
+
+| 项 | upstream（`up_sample.json:762-782`） | 本地 | 后果 |
+|---|---|---|---|
+| `model` | 独立 flash 模型 | 复用 `resolved_model` | 可用；外部总结失败无独立降级 |
+| `is_fallback_to_main_model` | true | true | 一致 |
+| `max_prompt_chars` | 2,800,000（显式） | 996,800（按 356k 缩放） | 同一公式；上游在 256k 窗口仍给满 2.8M，说明官方是显式给值，不靠客户端派生 |
+| start 阈值 | 10,000 + 0.1 | 只有 0.1 | 小窗口下比上游晚起跑（上游 32k 时 68.75% 就起跑） |
+| persist 阈值 | 10,000 + 0.1 | 只有 0.1 | 大窗口下一样（都是 0.1 生效）；小窗口下本地更早允许并入 |
+| `require_trigger_threshold_for_mid_loop_persist` | true | 未设 | 回合中途不再回看 start 阈值，后台一完成就并入；回合末那条 `rh()` 判定不受影响 |
+| `discard_on_error` | true | 未设 | 失败走 placeholder/抛错而非静默保留旧上下文 |
+
+差距登记在 `docs/diff.md:135`（P1）。补齐时按上表逐项写即可；`model` 用独立模型需要插件侧真有可用的小模型，否则维持 fallback 更安全。
+
+### 未确认
+
+- 客户端内部还有 `usedTokensThreshold*`、`requestBodyCharsThreshold*`、图片数 ≥ 85（`GH=85`）等触发维度，但 compact schema 只有上述 6 个字段，其余只能由客户端本地配置产生，服务端无法设置。
+- `require_trigger_threshold_for_mid_loop_persist=true` 时「回合结束仍保留未完成的后台尝试」（`[summarization-hold] Keeping the attempt open…`）的完整时序没有逐行验证，只知道它与 persist 判定、`discard_on_error` 同处 `runWithSummarizationRetry` 分支。
+
+### 验证
+
+```bash
+A=/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist
+# 1) wire → 内部结构（6 字段改名）
+rg -o 'function Fe\(e\)\{.{0,700}' $A/121.js
+# 2) 阈值合成与 persist 短路
+rg -o 'unusedTokensThresholdToStartBackgroundSummarization&&n\.push.{0,900}' $A/7764.js
+rg -o 'requireTriggerThresholdForMidLoopPersist.{0,400}' $A/7764.js
+# 3) 失败分支
+rg -o 'discardOnError.{0,400}' $A/7764.js
+# 4) 字段号
+rg -o 'RunInferenceBackgroundSummarizationConfig\|[^"]{0,300}' $A/main.js
+```
 
 ## 模型 picker：`AvailableModel.model_picker_badges`
 
