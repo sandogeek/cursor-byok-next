@@ -651,13 +651,17 @@ impl LoopState {
                 "inference_context_window_unknown"
             );
         }
+        let defaults = setup.run_ready_defaults(request);
         pb::run_inference_server_message::Message::RunReady(pb::RunInferenceRunReady {
-            summarization: Some(summarization_config(request, self.run_context_window)),
+            summarization: Some(summarization_config(
+                defaults.resolved_model.as_ref(),
+                self.run_context_window,
+            )),
             prompt_model_metadata: Some(
                 setup.prompt_model_metadata(request, self.run_context_window),
             ),
             non_file_rules: rules,
-            ..setup.run_ready_defaults(request)
+            ..defaults
         })
     }
 
@@ -770,7 +774,7 @@ impl RunSetup<'_> {
             .filter(|name| !name.is_empty())
             .map(str::to_owned);
         pb::RunInferenceRunReady {
-            resolved_model: request.requested_model.clone(),
+            resolved_model: Some(self.resolved_requested_model(request)),
             supports_self_summary: true,
             routed_model_display_name,
             accepts_client_heartbeat: true,
@@ -778,6 +782,24 @@ impl RunSetup<'_> {
             accepts_subagent_model_resolution: true,
             ..pb::RunInferenceRunReady::default()
         }
+    }
+
+    /// The model `RunReady` declares, which is this run's resolved identity
+    /// rather than the client's request verbatim.
+    ///
+    /// `begin` may have resolved a Task display name to a configured plugin
+    /// hash; the client keys every later `invoke_model`, tool RPC, attribution
+    /// label and cache/delta comparison on this field, so it must name the
+    /// plugin model the run actually serves. Only `model_id` is replaced: the
+    /// parameters stay the client's selection (they drive context window and
+    /// reasoning effort) and `max_mode` is read back by the client as well.
+    fn resolved_requested_model(
+        &self,
+        request: &pb::RunInferenceRunRequest,
+    ) -> pb::InferenceRequestedModel {
+        let mut resolved = request.requested_model.clone().unwrap_or_default();
+        self.model_id.clone_into(&mut resolved.model_id);
+        resolved
     }
 
     /// Prompt-model metadata, derived from the vendor and display name the
@@ -818,11 +840,11 @@ impl RunSetup<'_> {
 }
 
 fn summarization_config(
-    request: &pb::RunInferenceRunRequest,
+    resolved_model: Option<&pb::InferenceRequestedModel>,
     context_window_tokens: Option<u64>,
 ) -> pb::RunInferenceSummarizationConfig {
     pb::RunInferenceSummarizationConfig {
-        model: request.requested_model.clone(),
+        model: resolved_model.cloned(),
         is_fallback_to_main_model: true,
         max_prompt_chars: summary_prompt_chars(context_window_tokens),
         background: Some(pb::RunInferenceBackgroundSummarizationConfig {
@@ -1516,6 +1538,140 @@ mod tests {
                 },
             )),
         }
+    }
+
+    const SERVED_MODEL_ID: &str = "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model";
+
+    fn run_setup<'a>(
+        model: Option<&'a LocalModel>,
+        models: &'a [PluginModelDescriptor],
+    ) -> RunSetup<'a> {
+        RunSetup {
+            run_id: "run",
+            conversation_id: "conversation",
+            model_id: SERVED_MODEL_ID,
+            models,
+            model,
+        }
+    }
+
+    /// `resolved_model` is what the client copies into every later
+    /// `invoke_model`, tool RPC and attribution label, so it must name the
+    /// model this run serves. A Task call that named the model by display name
+    /// still gets the configured plugin id back.
+    #[test]
+    fn run_ready_declares_the_served_model_not_the_requested_display_name() {
+        let local = LocalModel {
+            display_name: "Deepseek V4.1 Flash".into(),
+            vendor: "openai".into(),
+        };
+        let request = pb::RunInferenceRunRequest {
+            requested_model: Some(pb::InferenceRequestedModel {
+                model_id: "Deepseek V4.1 Flash".into(),
+                max_mode: true,
+                parameters: vec![
+                    pb::InferenceModelParameterValue {
+                        id: "context".into(),
+                        value: "356k".into(),
+                    },
+                    pb::InferenceModelParameterValue {
+                        id: "reasoning".into(),
+                        value: "high".into(),
+                    },
+                ],
+                built_in_model: false,
+            }),
+            ..Default::default()
+        };
+        let ready = run_setup(Some(&local), &[]).run_ready_defaults(&request);
+        let resolved = ready.resolved_model.expect("RunReady must carry a model");
+        assert_eq!(resolved.model_id, SERVED_MODEL_ID);
+        // The client derives context window and reasoning effort from these
+        // parameters, so resolving the id must not drop or rewrite them.
+        assert_eq!(
+            resolved.parameters,
+            request.requested_model.unwrap().parameters
+        );
+        assert!(resolved.max_mode);
+        assert_eq!(
+            ready.routed_model_display_name.as_deref(),
+            Some("Deepseek V4.1 Flash")
+        );
+    }
+
+    /// A run must never answer `RunReady` without a model: the client treats a
+    /// missing `resolved_model` as a failed attempt.
+    #[test]
+    fn run_ready_always_names_the_served_model() {
+        let ready = run_setup(None, &[]).run_ready_defaults(&pb::RunInferenceRunRequest::default());
+        assert_eq!(
+            ready.resolved_model.map(|model| model.model_id),
+            Some(SERVED_MODEL_ID.into())
+        );
+        assert!(ready.routed_model_display_name.is_none());
+    }
+
+    /// Summarization inherits the same identity, so the client does not see a
+    /// display name in one model field and a plugin id in the other.
+    #[test]
+    fn summarization_uses_the_resolved_model_identity() {
+        let resolved = pb::InferenceRequestedModel {
+            model_id: SERVED_MODEL_ID.into(),
+            ..Default::default()
+        };
+        let config = summarization_config(Some(&resolved), Some(356_000));
+        assert_eq!(
+            config.model.map(|model| model.model_id),
+            Some(SERVED_MODEL_ID.into())
+        );
+    }
+
+    /// End to end over the local stream: the plugin id the run was started
+    /// with wins over whatever display name the client puts in `RunRequest`.
+    #[tokio::test]
+    async fn a_run_ready_frame_names_the_plugin_id_the_run_serves() {
+        let root = tempfile::tempdir().unwrap();
+        let service = InferenceService::new(
+            PluginHost::for_test(root.path()).unwrap(),
+            KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+            CallStore::at(root.path().join("calls.db")),
+        );
+        let route = service
+            .begin("display-name-run", &plugin_run_message())
+            .await
+            .unwrap();
+        let InferenceRoute::Local(run) = route else {
+            panic!("plugin model must start a local run");
+        };
+        let (mut receiver, subscription) =
+            service.subscribe("display-name-run".into(), Arc::clone(&run));
+        run.append(
+            0,
+            pb::RunInferenceClientMessage {
+                message: Some(pb::run_inference_client_message::Message::RunRequest(
+                    pb::RunInferenceRunRequest {
+                        conversation_id: "conversation".into(),
+                        requested_model: Some(pb::InferenceRequestedModel {
+                            model_id: "Deepseek V4.1 Flash".into(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            },
+        )
+        .await
+        .unwrap();
+        let frame: pb::RunInferenceServerMessage =
+            protocol::decode_unary(&receiver.recv().await.unwrap()).unwrap();
+        let Some(pb::run_inference_server_message::Message::RunReady(ready)) = frame.message else {
+            panic!("expected RunReady first");
+        };
+        assert_eq!(
+            ready.resolved_model.map(|model| model.model_id),
+            Some(SERVED_MODEL_ID.into())
+        );
+        drop(subscription);
     }
 
     #[tokio::test]

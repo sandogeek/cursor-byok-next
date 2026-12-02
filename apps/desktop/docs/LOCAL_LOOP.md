@@ -52,6 +52,7 @@ Cursor agent-host（managed-local）
 
 Local serve()
 ├── RunRequest → RunReady（vendor / summarization / subagent / 本地 rules；`accepts_client_heartbeat=true`）
+│   └── `resolved_model` = 本 Run 的插件 id（Task 显示名已在 begin 解析）；`routed_model_display_name` = 插件 displayName
 ├── 10s 定时 → `emit_live` 推送空 `RunInferenceHeartbeat`（不进重放历史），保活 Cursor `StallDetector`
 ├── InvokeModel → PluginHost.stream_model → 登记 Arc<ModelInvocation>
 │                  → QuickJS 插件 VM 里的 Magpie provider.invoke（仅 providerId / model / resource）
@@ -101,6 +102,7 @@ Local serve()
 | 30 | 后端启动的失败重试 | 启动失败后状态停在不可再试 | 失败后回到 `Idle`，下一次 `status()` / `setEnabled` 会重试 | 应用可以在引擎尚未就绪时被调用；一次失败不该让 local loop 永久关着 |
 | 31 | 握手超时 | `wait_route` 无限等；从未订阅的本地 Run 只靠 300s 读流宽限，而宽限只在 `Subscription::drop` 上 | `wait_route` 30s 超时返回 `Error::Timeout`；本地 Run 创建后 30s 无人订阅则走断开清理，`FinishRun` 后若仍无订阅也删 route | Cursor `StallDetector` 默认 30s；SSE 等不到 route 或 BidiAppend 开了 Run 却从不订阅时，不能静默挂起或把 `serve` / 插件 HTTP 留到进程结束 |
 | 32 | picker 标签 | 每个插件模型带一个 `model_picker_badges` 标签（`VARIANT_ACCENT`，蓝底显示插件名） | 结构照 proto 声明，但不填内容（`Vec::new()`） | picker 每一行都挂同一个蓝标签，既不是状态也不是需要扫描的分类，只是重复模型来源；来源已由 `plugin:` id、vendor 与分组表达。字段保留是为了 wire schema 与上游一致，删字段会让「官方带标签的模型」这类差异无从对照 |
+| 33 | `RunReady.resolved_model` | `request.requested_model.clone()` 原样回显 | 回显本 Run 的 `model_id`（`begin` 已把 Task 的显示名解析成插件 hash），`parameters` / `max_mode` 保持客户端请求值 | `resolved_model` 是客户端的身份锚点：后续每条 `invoke_model` 的 `requested_model`、图片 / 视频 / 搜索工具的 `modelId`、`toolCallEvent.getModelId()`、turn labeling 的 `modelName`、prompt-cache refill 与 delta-base 的 `model_changed` 判定都取它。回显显示名会让工具 RPC 带上游无法识别的 id、归因记录与本地调用记录（`model_hash` 为插件 id）互相矛盾；同一会话里一次兜底、一次直通还会误判 `model_changed`。`summarization.model` 同步用这个身份 |
 
 ## 知识库同步边界
 
