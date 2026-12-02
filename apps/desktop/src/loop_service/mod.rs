@@ -1,7 +1,9 @@
 //! Adapts Cursor's client-owned Agent loop to configured plugin providers.
 
+mod handshake;
 mod inference;
 mod knowledge;
+mod model_vendor;
 mod output;
 mod overflow;
 mod project;

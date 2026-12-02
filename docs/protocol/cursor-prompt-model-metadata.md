@@ -2,7 +2,7 @@
 
 ## 结论
 
-`RunInferencePromptModelMetadata` 是一整排「server → client 的模型身份位」。每个位的作用都是**在客户端本地拼装 prompt / 工具广告时切换一个分支**，都不是 provider 请求参数，不会发往 Anthropic/OpenAI。本文按位分节：§1–§7 是 `is_opus55`(field 50)，§8 是 `agent_mode_configs`(field 46/47)，§9 是 `is_composer_matterhorn`(field 27) 与整组 Composer 家族位，§10 是 `vendor`(field 1)。
+`RunInferencePromptModelMetadata` 是一整排「server → client 的模型身份位」。每个位的作用都是**在客户端本地拼装 prompt / 工具广告时切换一个分支**，都不是 provider 请求参数，不会发往 Anthropic/OpenAI。本文按位分节：§1–§7 是 `is_opus55`(field 50)，§8 是 `agent_mode_configs`(field 46/47)，§9 是 `is_composer_matterhorn`(field 27) 与整组 Composer 家族位、以及 `prompt_version`(field 2) 的取值（§9.6），§10 是 `vendor`(field 1)，§11 是 `estimated_cache_ttl_ms`(field 33，唯一一个改的是工具 description 措辞而不是 prompt 分支的位)，§12 是 `persona`(field 35) 与 `self_identity_name`(field 44) —— 模型「自称」的两个位，`persona` 只在 DSV3 分支生效，我们的 loop 走 unified 分支，实际生效的只有 `self_identity_name`。
 
 `is_opus55` 唯一作用是在客户端 system prompt 中**条件插入 3 段 Opus 5.5 专用指令**：
 
@@ -20,14 +20,15 @@ BYOK 当前把该字段留在 `..Default::default()`(`false`)，因此这 3 段�
 ```text
 protocols/cursor/run_inference.proto                    # 938 行；run_inference wire schema 全集
 └── message RunInferencePromptModelMetadata              # 681–743 行；模型身份标志集合
-    ├── string vendor = 1                                # "anthropic" / "openai"；见 §10
+    ├── string vendor = 1                                # 模型家族标签；见 §10
     ├── string prompt_version = 2                        # "latest" / "gpt5-codex" / "dsv3-*"
     ├── bool is_opus45/46/48 = 17/18/19                  # 各代 Opus 专属 prompt 分支
     ├── bool is_opus5 = 20                               # Opus 5 家族（子串匹配，含 5.5）
     ├── bool is_opus55 = 50                              # ← 本节主题；Opus 5.5 独立位
     ├── bool is_fable5/51 = 21/43
     ├── bool is_gpt5*/is_codex_family = ...              # GPT 家族位
-    └── bool is_claude_4x = 16, is_sonnet4 = 10, ...
+    ├── bool is_claude_4x = 16, is_sonnet4 = 10, ...
+    └── optional int32 estimated_cache_ttl_ms = 33      # provider 缓存窗口；见 §11
 ```
 
 field 号乱序（50 排在 21 之后）是因为**增量插入**：旧客户端按 protobuf 默认值 `false` 忽略未知 field，新客户端读新位。
@@ -213,7 +214,7 @@ server/src/cursor/inference/service.rs
 
 | 项 | 要求 |
 | --- | --- |
-| `vendor` | 必须留在白名单（`anthropic`/`openai`），否则客户端抛 `unrecognized-model-family` |
+| `vendor` | 必须留在白名单（`anthropic`/`openai`/`google`/`xai`/`zai`/`cursor`/`unknown`），否则客户端抛 `unrecognized-model-family` |
 | `prompt_version` | 必须留在白名单（当前 `latest` 合法） |
 | 稳定性 | 只能依赖 `ModelConfig`（display_name/model_type），不能依赖请求内容、回合数、工具开关 —— 这三段在 system prefix 中部，翻转即 cache 失效 |
 | 一致位 | 只设 `is_opus55` 而不设 `is_opus5`，沟通段仍然不出现（见 3.4） |
@@ -400,7 +401,7 @@ matterhorn = true   │ 27 只影响少量 UI 判定      │ simple 沟通、Pa
 | `prompt_version` | 选 prompt 家族；`cursor-0226` 才进 `Dsv3Agent0226SharedPrefix`，27 的规则只在这里生效 |
 | `use_dsv3_harness` | 选 `createManagedLocalDsv3AgentConfig` 还是 `Unified`；决定 persona 是否必需 |
 | `is_raw_training_slug` | 与 27 组合 = 训练/eval 原始 checkpoint：关 MCP instructions、关 recent_agents、关 git user rules、关 AskQuestion 过滤，只留 UI 验证规则 |
-| `persona` | dsv3 分支必需，必须在 `{anonymous,composer,auto,grok,grok-4.5,grok-4.6,grok-4.7}`；缺失 → `dsv3-persona-unavailable` |
+| `persona` | dsv3 分支必需，必须在 `{anonymous,composer,auto,grok,grok-4.5,grok-4.6,grok-4.7}`；缺失 → `dsv3-persona-unavailable`（unified 分支不读，见 §12） |
 | `is_grok45/46_product_prompt` | 叠加 thinking 默认值、Grok 46 通信 V2、AskQuestion 多选等 |
 
 `27 + 29` 永远不是“顺手都填 true”：那是训练态，会主动裁掉 MCP 说明与 recent agents。
@@ -413,16 +414,18 @@ matterhorn = true   │ 27 只影响少量 UI 判定      │ simple 沟通、Pa
 | `is_composer_matterhorn` | `true` | `true` | 典型 Matterhorn run |
 | `is_grok45_product_prompt` | `true` | `true` | 与 27 联动 |
 | `use_dsv3_harness` | `true` | `true` | 客户端才走 DSV3 配置 |
-| `persona` / `self_identity_name` | `auto` / `Auto` | `grok-4.5` / `Grok 4.5` | **Auto picker 路由到 grok-4.5**：家族位按 resolved model 填，自称按用户选的 Auto |
+| `persona` / `self_identity_name` | `auto` / `Auto` | `grok-4.5` / `Grok 4.5` | 抓包落在 Auto picker：`persona` 同时是合法枚举值，`self_identity_name` 才是面向用户的名字；显式选 `grok-4.5` 时两者同族。见 §12 |
 
 对照 `docs/local_sample.json`（本地 Magpie）：`vendor=openai`、`prompt_version=latest`、27/28/31 全缺、`feature_flags` 为空。这正是 `docs/diff.md` §1 记录的握手差异来源。
 
 ### 9.5 本地 loop 的取值决定
 
-`apps/desktop/src/loop_service/inference.rs` 的 `prompt_model_metadata()`：
+`apps/desktop/src/loop_service/inference.rs` 的 `prompt_model_metadata()` 只做 wire 映射；`vendor`、`prompt_version` 与 Claude / GPT 家族位统一由 `loop_service/model_vendor.rs::identity()` 从稳定模型配置派生，模式表在 `loop_service/handshake.rs`：
 
 - **27 及整组 Composer 家族位恒为 false**（`..Default::default()` + 注释指向本节）；
-- `vendor` 仍按 provider 落 `anthropic` / `openai`（白名单内），`prompt_version` 仍为 `latest`（白名单内），保证不会触发 `unrecognized-model-family`；
+- `vendor` 按模型家族落 `anthropic` / `google` / `xai` / `zai` / `openai`（全在白名单内，识别不到落 `openai`；见 §10）；
+- `prompt_version` 同样由稳定模型配置派生，见 §9.6：`haiku`（Haiku 读工具 schema）与 `cursor-0226`（Composer / Matterhorn / Vega / Grok slug），其余保持 `latest`；全部在白名单内，不会触发 `unrecognized-model-family`；
+- 因为 `vendor` 不是 `cursor`，客户端走 unified local agent config，本 loop 的 prompt 与工具名不变；`is_composer_matterhorn` 即使为 true 也只在 DSV3 配置分支里生效；
 - `persona="auto"`、`self_identity_name="Cursor"` 保持，不因模型名变化；
 - 测试 `prompt_model_metadata_never_claims_a_composer_family` 用 `Composer 2.5 Fast / composer-2-6 / Vega / Grok 4.6 / Matterhorn` 五个显示名锁死：27/28/34/29/31 全 false、`feature_flags` 为空、`resolved_model` 仍在。
 
@@ -430,7 +433,43 @@ matterhorn = true   │ 27 只影响少量 UI 判定      │ simple 沟通、Pa
 
 真要接 Composer 形态，必须整组一起开且由**稳定模型配置**派生：`vendor=cursor`、`prompt_version=cursor-0226`、`use_dsv3_harness=true`、`persona` 在白名单、`is_raw_training_slug=false`，同时把 prompt 与工具名改成 DSV3 版本。
 
-### 9.6 验证
+### 9.6 `prompt_version` 的取值
+
+白名单共 7 个值：`dsv3-1018`、`dsv3-1205`、`cursor-0226`、`latest`、`gpt5-codex`、`codex-cloud`、`haiku`。
+
+```text
+官方怎么选（daemon.cjs）
+├── getComposerPromptModelInfoFields(family)
+│   ├── matterhorn / composer-2          → vendor=cursor, promptVersion=cursor-0226
+│   ├── composer-1.5                     → dsv3-1205
+│   └── composer-1                       → dsv3-1018
+├── gpt5-codex / codex-cloud             → codex 工具与 prompt（codex-cloud 仅 cloud testing）
+└── 其余（含 pinned unclassified）        → latest；Claude Haiku 另发 haiku
+
+本地 loop（loop_service/model_vendor.rs::prompt_version）
+├── model_id / display_name 含 haiku                        → "haiku"
+├── 含 composer / matterhorn / vega / grok-4.5 / -4.6 / -4.7 → "cursor-0226"
+└── 其余                                                     → "latest"
+```
+
+客户端里 `prompt_version` 切换的东西（`cursor-agent-host/dist/agent-host-daemon`）：
+
+| 分支 | 命中 | 影响 |
+|---|---|---|
+| `buildParametersSchema2` | `haiku` → `createParametersSchemaHaiku` | 读工具 schema 是 `{path, line_range}`，不是 `{target_file, offset, limit}` |
+| 同上 | `cursor-0226` → latest schema + `includeNegativeOffset: true` | 读工具允许负 offset；`latest` 跟随客户端的 offset 支持 |
+| `appliesExplicitOffsetLimitDescription` | `cursor-0226` / `haiku` → false | 读工具描述不展开 offset / limit 说明 |
+| `shouldInjectComposerGitUserRules` | `cursor-0226` → true | 注入 Composer 版 git / PR user rules |
+| `enableShellBlockUntilMs` | `cursor-0226` → 默认开 | shell 工具带 `block_until_ms` |
+| `usesGpt54PromptStyle` 等 | `codex-*` | GPT Codex 专属 prompt 段 |
+
+为什么不发 `cursor`：`vendor=cursor` 且 `plain prompt_version ∈ {dsv3-1018, dsv3-1205, cursor-0226}` 会让 `defaultAgentToolsGenerator` 直接抛错（"Tools for dsv3-1018 are handled in dsv31018ToolsGenerator"）；而本地 loop 发的是插件模型自己的工具名，不能交给 DSV3 工具生成器。`vendor` 保持在模型家族（`anthropic`/`openai`/`google`/`xai`/`zai`），`prompt_version` 单独派生，两端就都留在 unified 配置里。
+
+代价与不变量：
+- `cursor-0226` 带来的是**读工具 schema / git user rules / shell block_until** 等客户端侧变化，不改本 loop 自己发给 provider 的 system prompt（那是 `loop_service/project.rs` 的事）。但 `shouldInjectComposerGitUserRules` 确实会往 user rules 里插 git 段——这些段落在 system prefix 里，所以 `prompt_version` 必须由**稳定模型配置**派生，不能按回合变化。
+- `haiku` 的 `line_range` schema 意味着客户端会按 `[start, end]` 发读请求；这条消息原样进 provider history，由插件网关/客户端工具执行接受，不需要本地额外适配。
+
+### 9.7 验证
 
 ```bash
 # wire 字段
@@ -449,6 +488,7 @@ rg -o 'function getComposer2CustomUserRulesForModel.{0,900}' \
 
 # 本仓库
 cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata_never_claims_a_composer_family
+cargo test -p nsh-app-cursor-byok-next --lib prompt_versions_follow_the_family_the_client_maps
 ```
 
 ---
@@ -525,17 +565,42 @@ if (modelInfo === void 0) throw UnsupportedResolvedModelError("unrecognized-mode
 ### 10.4 本地 loop 的取值决定
 
 ```text
-apps/desktop/src/loop_service/inference.rs
-├── :281   LocalModel.vendor = model.provider_type      # 插件模型的 provider_type
-└── :820   prompt_model_metadata()
-     anthropic = vendor ∈ {"anthropic","messages"}（大小写不敏感） || display_name 含 "claude"
-     vendor    = anthropic ? "anthropic" : "openai"
+apps/desktop/src/loop_service/
+├── model_vendor.rs
+│    LocalModel { display_name, model_id, provider_type }   # 插件模型的三段稳定身份
+│    prompt_vendor(model) → "anthropic" | "google" | "xai" | "zai" | "openai"
+│    prompt_version(model) → "latest" | "haiku" | "cursor-0226"（见 §9.6）
+│    identity(model) → Identity { vendor, prompt_version, claude, sonnet, gpt5 }
+│         claude  = vendor == "anthropic" && 名字或 id 含 claude / sonnet / opus / haiku
+│         gpt5    = vendor != "anthropic" && 名字或 id 以 "gpt-5" 开头
+└── inference.rs
+     begin()          model = configured.map(LocalModel { .. })      # 一次性快照
+     prompt_model_metadata()
+       identity = model_vendor::identity(self.model)   # 与 provider 报文形态无关
 ```
 
-- **必须折叠成白名单值**：Magpie 内置 provider 的 `providerType` 是 `magpie`（`crates/builtin-magpie/magpie/provider.ts:110`），其它插件是 `plugin` 或任意串，直接透传会让整轮 local loop 以 `unrecognized-model-family` 失败。折叠成 `anthropic`/`openai` 只声明“工具集形态”，不改变上游协议——真正的报文形态由 `plugins/adapters/mod.rs` 的 `ProtocolKind::parse`（`openai-chat` / `openai-responses` / `anthropic`）决定。
-- **只依赖稳定模型配置**：`vendor` 经工具集分支改变工具定义，位于 prompt 前缀中；取值只能来自 `display_name` + `provider_type`，不能按回合或请求内容翻转，否则 prefix cache 失效。
-- **客户端比对是精确匹配**：`KNOWN_VENDORS.find(known === metadata.vendor)`，不做大小写折叠；本仓库只发小写字面量（`"anthropic"` / `"openai"`），从不回显插件的原始大小写。
-- **已知取舍**：Gemini / Grok / GLM 等模型目前被压成 `openai`（显示名含 `claude` 时压成 `anthropic`），`google` / `xai` / `zai` 三个分支永不命中。最直接的可见后果：GLM 的 `<arg_key>` 畸形参数不再收到专属提示，工具集按 openai 处理。若要让这些分支命中，需从插件 `protocol` + 模型家族推导更细的 vendor，并先把工具面变化记进 `apps/desktop/docs/LOCAL_LOOP.md` 的差异表。
+`prompt_vendor` 分两级认族，因为三段身份的可信度不同：
+
+- **`providerType` 只做整词匹配**：它的值是产品身份（`magpie` / `plugin` / `z.ai`），只有当它本身就是一个厂商词（按 `- _ . /` 切分后的单词，或去掉分隔符整体）才算数。`notanthropic` 这种品牌不会被读成 `anthropic`。
+- **插件 `model_id` / `display_name` 做子串匹配**：家族名天然嵌在更长名字里（`claude-sonnet-4.5`、`Gemini 3 Pro`）。
+- **顺序**：`anthropic` → `google` → `xai` → `zai` → `openai`（都不命中）。
+
+| 顺序 | 落 `vendor` | `providerType` 整词 | id / 显示名子串 |
+|---|---|---|---|
+| 1 | `anthropic` | `anthropic` / `claude` | `anthropic` / `claude` / `sonnet` / `opus` / `haiku` |
+| 2 | `google` | `google` / `gemini` | `google` / `gemini` / `gemma` |
+| 3 | `xai` | `xai` / `grok` | `grok` |
+| 4 | `zai` | `zai` / `zhipu` / `glm`（`z.ai` 也算） | `zhipu` / `glm` |
+| 5 | `openai` | 以上都不命中（含 DeepSeek / Qwen / Kimi / Mistral / 纯品牌名 / 空） |
+
+- **协议名不是厂商名**：`messages` / `chat` / `responses` 说明的是**怎么调**这个模型，不是**谁训练的**。MiniMax、Kimi、DeepSeek 等网关都提供 Anthropic 兼容的 `POST /v1/messages`；把 `messages` 当家族词会把它们错标成 `anthropic`，于是客户端走 Anthropic 分支（MCP tuple schema 转换、computer-use 门、semantic-search 参数），工具面与真实模型不符。本仓库也没有任何代码会产出 `providerType="messages"`：Magpie 的 `protocol: "messages"` 在 `protocolName()` 里已映射为 `"anthropic"`（`crates/builtin-magpie/magpie/provider.ts:47`），上游 `ProviderType` 枚举只有 `openai-chat` / `openai-responses` / `anthropic` / `plugin`。
+
+- **必须折叠成白名单值**：Magpie 内置 provider 的 `providerType` 是 `magpie`（`crates/builtin-magpie/magpie/provider.ts:110`），其它插件是 `plugin` 或任意串，直接透传会让整轮 local loop 以 `unrecognized-model-family` 失败。折叠只声明“工具集形态”，不改变上游协议——真正的报文形态由 `plugins/adapters/mod.rs` 的 `ProtocolKind::parse`（`openai-chat` / `openai-responses` / `anthropic`）决定。
+- **为什么读模型 id 而不只读 `providerType`**：插件的 provider 是网关（Magpie / DuMate / TT Switch），`providerType` 只说明网关品牌，模型家族写在 `model_id`（`gemini-3-pro`、`grok-4.6`、`glm-5.3`、`claude-sonnet-5.5`）里。三个来源任一命中即认族，避免“网关名不是厂商名 ⇒ 永远落 openai”。
+- **无法识别时用 `openai`，不用 `unknown`**：两者都能过白名单，但 `unknown` 与 `anthropic` / `google` / `xai` / `zai` 共用同一个工具集分支（`StrReplace` + `Write`），语义是“有个家族但这个工具不区分”；DeepSeek / Qwen / Kimi 这类没有专属分支的模型实际就是按通用 `openai` 形态服务的，标 `openai` 与实际情况一致，也不给客户端一个没有信息量的标签。
+- **只依赖稳定模型配置**：`vendor` 经工具集分支改变工具定义，位于 prompt 前缀中；取值只能来自 `display_name` + `model_id` + `providerType`，不能按回合或请求内容翻转，否则 prefix cache 失效。
+- **客户端比对是精确匹配**：`KNOWN_VENDORS.find(known === metadata.vendor)`，不做大小写折叠；本仓库只发小写字面量（`"anthropic"` / `"openai"` / `"google"` / `"xai"` / `"zai"`），从不回显插件的原始大小写。
+- **只发已有分支的四个厂商**：`cursor` 与 `dsv3-*` 绑定（`vendor=cursor` + `isDsv3PromptVersion(promptVersion)` 要求走 `dsv31018ToolsGenerator`，否则抛错），`unknown` 无信息量，二者都不发；Gemini 3 的专属 prompt 段还要求 `is_gemini3=true`，本仓库暂不声明，只拿 `google` 的工具集分支。
 - **不要发的值**：`magpie`、`plugin`、空串、插件 id。它们唯一的结果是整轮失败。
 
 ### 10.5 验证
@@ -553,8 +618,9 @@ rg -o 'unrecognized-model-family' "$D"
 
 # 各消费点
 rg -o 'switch\(props\.modelInfo\.vendor\).{0,700}' "$D"
-rg -o 'modelInfo\?\.vendor!=="anthropic"' "$D"
+rg -o 'modelInfo\?\.vendor!=="anthropic".{0,200}' "$D"
 rg -o 'modelVendor===GLM_TOOL_CALL_TEMPLATE_VENDOR' "$D"
+rg -o 'modelInfo\.vendor==="cursor"&&isDsv3PromptVersion' "$D"
 
 # wire 对照
 rg -n '"vendor"' docs/up_sample.json docs/local_sample.json
@@ -563,4 +629,329 @@ rg -n '"vendor"' docs/up_sample.json docs/local_sample.json
 cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata
 ```
 
-`prompt_model_metadata_folds_plugin_vendors_into_known_labels` 锁定折叠规则：`magpie` / `plugin` / 空串 → `openai`，`anthropic` / `ANTHROPIC` / `messages` → `anthropic`，显示名含 `claude` 时即使 `provider_type` 是 `magpie` 也落 `anthropic`；所有用例的 `prompt_version` 都是 `latest`。
+`model_vendor::prompt_vendor`（测试 `recognises_model_families_from_any_of_the_three_names`、`a_run_with_no_configured_model_uses_openai`）锁定识别规则：`providerType` 整词命中 `anthropic` / `claude`，或 id/名字含 `anthropic` / `claude` / `sonnet` / `opus` / `haiku` → `anthropic`；`google` / `gemini`（`providerType` 整词）或 `google` / `gemini` / `gemma`（名字）→ `google`；`xai` / `grok` → `xai`；`zai` / `zhipu` / `glm`（`z.ai` 同族）→ `zai`；`magpie` / `plugin` / 空串与 DeepSeek / Kimi / Qwen / Matterhorn 等无专属分支的模型 → `openai`。用例同时锁定两条误判防线：`providerType="notanthropic"` 与协议名 `messages` 都落 `openai`，只有真正的 Anthropic 端点（`providerType="anthropic"`）才落 `anthropic`。`prompt_versions_follow_the_family_the_client_maps` 锁定 `prompt_version` 的三个取值（`haiku` / `cursor-0226` / `latest`）。`prompt_model_metadata_family_bits_follow_the_folded_vendor` 锁定 `is_claude_4x` / `is_sonnet4` / `is_gpt5` 跟着折叠后的 vendor 走，`prompt_model_metadata_sends_allowlisted_vendors_and_prompt_versions` 锁定 wire 值只落在白名单。
+
+---
+
+## 11. `estimated_cache_ttl_ms`
+
+### 11.1 字段
+
+```text
+protocols/cursor/run_inference.proto
+└── RunInferencePromptModelMetadata
+    └── optional int32 estimated_cache_ttl_ms = 33     # 服务端→客户端：provider 前缀缓存窗口（毫秒）
+```
+
+它是**模型缓存窗口的声明**，不是 provider 参数：既不作为请求字段发给 Anthropic/OpenAI，也不改变 `cache_control` 的形态。它的唯一作用是在客户端生成 `Await` 工具 description 时，把「等待切片建议」对齐到这个窗口。
+
+```text
+server: run_ready.prompt_model_metadata.estimated_cache_ttl_ms
+   │      (field 33；每个 run 一次，随 RunInferenceRunReady 下发)
+   ▼  client: 121.js b() 纯赋值 → estimatedCacheTTLMs
+   ▼  commonOptions → await 工具 props.promptCacheTTLMs
+   ▼  prompt: Await 的 description 文本（tool 定义前缀的一部分）
+   ▼  provider: 只看到被改写的 description，看不到这个数字
+```
+
+它与 `RunInferencePromptCacheRefillConfig`（`RunReady.prompt_cache_refill = 25`，`idle_threshold_ms`）是**两件不同的事**：后者控制客户端是否在空闲后重放上一轮请求以「预热」缓存，前者只控制等待建议的措辞。本地 loop 两个都没广告。
+
+### 11.2 客户端消费链路（Cursor 3.32.10）
+
+```text
+extensions/cursor-agent-host/dist/121.js
+  module 26814 b(metadata, resolvedModelId)
+    └── estimatedCacheTtlMs: e.estimatedCacheTtlMs      # 纯赋值，不从模型名反推
+  module …（工具集构造）… void 0 === t.estimatedCacheTtlMs
+    ? {} : { estimatedCacheTTLMs: t.estimatedCacheTtlMs }
+
+extensions/cursor-agent-host/dist/7764.js
+  await 工具的两个生成分支（DSV3 / 默认工具集）各有一处
+  props.promptCacheTTLMs: e.estimatedCacheTTLMs
+  I3({ … promptCacheTTLMs }) → description 文本
+
+extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs
+  同上：props.promptCacheTTLMs: props.estimatedCacheTTLMs / buildNotifyFirstAwaitDescription
+  formatPromptCacheTTLWaitGuidance(ms) → 分档文案
+```
+
+全 bundle 里 `estimatedCacheTTLMs` 的读取点只有 `Await` 工具 description 及相关 props 传递（另有一个覆盖来源，见 11.4），没有任何 prompt 分支、工具集或上游请求体读它。
+
+这条链上有两种拼写，检索时都要覆盖：wire 反序列化出来的 metadata 字段叫 `estimatedCacheTtlMs`（`121.js` 的 `b()`），传给工具 props 后变成 `estimatedCacheTTLMs`（`7764.js` / daemon 的 `props.estimatedCacheTTLMs`）。
+
+`Await` 只在这个 `prompt_version` 分支里使用该值：`cursor-0226` / `dsv3-1205` / `dsv3-1018` / `gpt5-codex` / `codex-cloud` / `latest` / `haiku`。本地 loop 派生的三个值（`latest`、`haiku`、`cursor-0226`，见 §9.6）都在其中，所以分支一定命中。若不填，客户端走 `perCallLimitMs` 的固定文案，不会报错，也不会关闭任何 prompt 分支——这点与 §9/§10 的布尔位和标签位不同：缺省是安全的降级。
+
+还有一层门控（容易漏）：`getDescription6` 只在 **`enableJobCompletionNotifications === true`** 时调用 `buildNotifyFirstAwaitDescription`（TTL 文案在这里）；否则调用 `buildLegacyAwaitDescription`，那段文本**完全不读 TTL**。判据在 `7764.js` 的 `ld(e)` / daemon 的 `shouldEnableJobCompletionNotifications`：
+
+```js
+enableJobCompletionNotifications = featureFlags?.disableBackgroundTaskFollowUp === false
+```
+
+也就是说：`estimated_cache_ttl_ms` 只在 `prompt_version` 命中 + `disableBackgroundTaskFollowUp` 显式为 `false` 时才影响 prompt。upstream `docs/up_sample.json:253` 正是 `false`；本地 `run_ready` 的 `feature_flags` 为空（`undefined`），走 legacy 描述——**即使填了 TTL 也不会被消费**。
+
+### 11.3 生成的文案（`formatPromptCacheTTLWaitGuidance`）
+
+`ttlSeconds = round(ms/1000)`，`ttlMinutes = round(ttlSeconds/60)`：
+
+| 分档 | 生成的 `Await` 描述片段（节选） |
+|---|---|
+| `ttlMinutes == 1` | `When waiting further, avoid round 1-minute waits: prefer slices of up to {30}s (keeps prompt cache warm) or {240}s+ (one cache miss buys a long wait).` |
+| `1 ≤ ttlMinutes ≤ 30` | `When waiting further, avoid round {n}-minute waits: prefer slices of 60–{ttl-30}s (keeps prompt cache warm) or {4×ttl}s+ (one cache miss buys a long wait).` |
+| `ttlMinutes ≤ 360`（含 1h） | `When waiting further, avoid waiting {h}h or more: prefer slices of 60s-{m-1}m (keeps prompt cache warm). Size slices based on expected progress; when progress is unclear, exponential backoff is useful.` |
+| `> 360` | `When waiting further, size slices based on expected progress. When progress is unclear, exponential backoff is useful.` |
+| **未下发**（`undefined`） | `perCallLimitMs < 20min`：`prefer slices of 60–270s, which keep the prompt cache warm.`；否则 `prefer slices of 60–270s (keeps prompt cache warm) or 1200s+ (one cache miss buys a long wait).` |
+
+用途一句话：**让模型在轮询长任务（`Await`）时的切片长度落在缓存命中窗口内**，避免每次等待都让整段 prompt 打成 cache miss 重付。
+
+同一段文案在 `I3` 里还会按 `compact` 分叉：`compact && hasShell && !enableSubagentAwaiting` 走精简版，把 TTL 建议放在 “Size `block_until_ms` to the command's expected runtime. {guidance}” 这一行；非 compact 走 “When you monitor closely … {guidance}”。两处用的是同一份 `formatPromptCacheTTLWaitGuidance` 结果。
+
+### 11.4 upstream 实抓与覆盖来源
+
+| 来源 | 值 | 说明 |
+|---|---|---|
+| `docs/up_sample.json:46` | `3600000`（1h） | Cursor 3.32.10 / `cursor-grok-4.5-high`；同抓包 `feature_flags.disableBackgroundTaskFollowUp = false`（`:253`），所以确实走 TTL 文案 |
+| `agent-host/dist/main.js`、`daemon.cjs` 静态模型表 | `grok-4.5` / `grok-4.6` 的 `answer` = `36e5`；`unclassified` 代理 = `3e5`（5min） | 客户端内置的模型默认值 |
+| 模型元数据 `cache_ttl_ms` | 覆盖上面两项 | `createPrivateInferenceModelMetadata`：`estimatedCacheTtlMs: model.cacheTtlMs ?? admitted.estimatedCacheTtlMs`；`cacheTtlMs` 由模型表 `cache_ttl_ms` 解析 |
+
+注意：`Await` 的描述由客户端生成，本地 loop 无法替换这段文案，只能靠发 / 不发这个字段来选「按 TTL 分档」还是「固定 60–270s」。
+
+### 11.5 本地 loop 的取值决定
+
+```text
+apps/desktop/src/loop_service/inference.rs
+└── prompt_model_metadata()
+     estimated_cache_ttl_ms: 未设置（..Default::default() → None；门控见 §11.2）
+```
+
+- **为什么不填**：这个值必须来自**插件模型已知的 provider 缓存策略**。`LocalModel` 只有 `display_name / model_id / provider_type`（见 `model_vendor.rs`），没有任何「缓存窗口」来源；按厂商猜（anthropic → 5min、openai → 5–10min 不透明、grok → 1h）会把猜测写进 prompt 前缀，且和 `plugins/adapters/anthropic.rs` 实际发送的 `cache_control: {type: ephemeral}`（默认 5 分钟）可能不一致。
+- **缺省的后果**：客户端走 `perCallLimitMs` 固定文案（`60–270s` / `1200s+`）。行为正确，只是等待建议不知道具体窗口；对 BYOK 场景（很多上游根本没有可配置 TTL、或由网关决定）这是更保守的选择。
+- **当前即便填了也不生效**（§11.2 的门控）：本地 `run_ready.feature_flags` 为空，`disableBackgroundTaskFollowUp` 不是 `false` ⇒ 走 legacy `Await` 描述，不读 TTL。要让它生效需要同时补 `feature_flags`，这是另一个产品形态决定（它同时改变后台任务的 follow-up 行为），不能只为这段文案打开。
+- **若要补齐**：值只能由稳定模型配置推导（插件模型描述新增的缓存窗口字段，或 `protocol` + 模型家族常量），不能按回合/请求变化——它在 tool 定义前缀里，翻转会让 prefix cache 失效；并且应与 `plugins/adapters/` 真正发送的 `cache_control` 策略对齐，否则 prompt 说 1h、报文只保 5min。
+- **单位与类型**：`int32` 毫秒，上限约 24.8 天。未知就不要填：走通用回退比填错值好。
+
+### 11.6 与 provider 侧 `cache_control.ttl` 的关系
+
+两者不是一回事，不要用一个代替另一个：
+
+| 层 | 字段 | 谁消费 | 效果 |
+|---|---|---|---|
+| Cursor 协议 | `prompt_model_metadata.estimated_cache_ttl_ms` | 客户端 | 改 `Await` 工具 description 措辞 |
+| 客户端 → provider | `cache_control: {type:"ephemeral"}` / `{type:"ephemeral", ttl:"1h"}` | Anthropic | 真正决定 provider 缓存多久 |
+
+Cursor 客户端的 `InferenceCacheControl` wire schema 只有 `type`（`static $() → "InferenceCacheControl|1 type 9"`），即客户端构造的 `cache_control` 不带 `ttl`；proto 里的 `ClaudeCacheTtlPolicy`（`STANDARD_5M` / `EXTENDED_1H`）属于团队 `GetTeamPromptCachingSettings`，与这条 run_ready 字段无关。本地 loop 的 `plugins/adapters/anthropic.rs` 目前只发 `{type:"ephemeral"}`；若要利用 Anthropic 的 1h 缓存，需要在那里显式加 `ttl`，而不是只填这个元数据字段。
+
+### 11.7 验证
+
+```bash
+A=/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist
+D=$A/agent-host-daemon/dist/bin/daemon.cjs
+
+# 唯一消费点：await 工具 description
+rg -o 'promptCacheTTLMs:e\.estimatedCacheTTLMs' $A/7764.js
+rg -o 'promptCacheTTLMs:props\.estimatedCacheTTLMs' "$D"
+rg -o 'function formatPromptCacheTTLWaitGuidance.{0,900}' "$D"
+
+# 门控：TTL 文案只在 enableJobCompletionNotifications 时使用
+rg -o 'function ld\(e\)\{.{0,120}' $A/7764.js
+rg -o 'function shouldEnableJobCompletionNotifications[^}]*\}' "$D"
+rg -n 'disableBackgroundTaskFollowUp' docs/up_sample.json
+
+# 赋值链（纯赋值，无名字反推）
+rg -o '.{0,120}estimatedCacheTTLMs:t\.estimatedCacheTtlMs.{0,80}' $A/121.js
+
+# 覆盖来源
+rg -o 'estimatedCacheTtlMs:model\.cacheTtlMs\?\?.{0,80}' "$D"
+rg -o '"estimatedCacheTtlMs":[0-9]+' $A/main.js | sort | uniq -c
+
+# wire 对照
+rg -n 'estimated_cache_ttl_ms' docs/up_sample.json protocols/cursor/run_inference.proto
+
+# 本仓库（未设置，靠 Default）
+rg -n 'estimated_cache_ttl_ms' apps/desktop/src
+```
+
+---
+
+## 12. `persona` 与 `self_identity_name`
+
+### 12.1 字段
+
+```text
+protocols/cursor/run_inference.proto
+└── RunInferencePromptModelMetadata
+    ├── string persona = 35              # DSV3 分支的「自称」枚举；只对 dsv3 配置生效
+    └── string self_identity_name = 44   # unified 分支的「自称」自由文本；DSV3 分支也用它
+```
+
+两者都是 **server → client 的自称标签**，不改 provider 请求，唯一作用是改 system prompt 开头那句「你是谁」以及 communication 段里的自称行。区别只在**客户端读哪一条、谁做白名单**：
+
+| 位 | 客户端读取方 | 取值类型 | 不在白名单时 |
+|---|---|---|---|
+| `persona` | 仅 `createManagedLocalDsv3AgentConfig` | 枚举 7 值 | 被过滤成 `undefined` → 整轮抛 `dsv3-persona-unavailable` |
+| `self_identity_name` | unified + DSV3 两条路都读 | **无枚举**，任意 UTF-8 字符串 | 无白名单；空串 → `undefined` → 兜底 `"Cursor"` |
+
+`self_identity_name` **没有选项表**：客户端不做白名单、不做大小写折叠、不做本地化，原样插进 prompt。实际出现过的值只有以下几类：
+
+| 值 | 来源 | 说明 |
+|---|---|---|
+| `"Auto"` | `docs/up_sample.json:591` | 用户在 picker 里选 Auto；unified + `latest` 时直接进首句 |
+| `"Grok 4.5"` / `"Grok 4.6"` | daemon 的 pinned 预设 | 显式选该模型时的固定组合 |
+| `<modelName>` | `unpinned(modelName)` | 客户端给未收录模型的兜底，值就是 model id |
+| `""`（未设） | 客户端 `unclassified` 基座 | 落 `undefined` → `"Cursor"` |
+| `"Cursor"` | 本仓库、`docs/local_sample.json:36` | 中性名，也是空串的兜底值 |
+| `"Composer"` | 客户端内部硬编码 | composer-2 云测试 prompt 覆盖用，服务端设不了 |
+
+### 12.2 客户端消费链路（Cursor 3.32.10，`121.js` + `daemon.cjs`）
+
+```text
+RunInferenceRunReady.prompt_model_metadata
+        │
+        ▼  cursor-agent-host/dist/121.js  module 26814
+    KNOWN_PERSONAS = ["anonymous","composer","auto","grok",
+                      "grok-4.5","grok-4.6","grok-4.7"]
+    persona: KNOWN_PERSONAS.find(known => known === metadata.persona)   # 精确匹配，不折叠大小写
+    nameWeTellTheModelToCallItself:
+        metadata.selfIdentityName === "" ? undefined : metadata.selfIdentityName
+        │                                                              # 空串即「没填」
+        ▼  daemon.cjs  selfIdentityName(metadata)
+    = metadata.nameWeTellTheModelToCallItself ?? "Cursor"
+        │
+        ├── useDsv3Harness = false ──► createManagedLocalUnifiedAgentConfig
+        │       只读 nameWeTellTheModelToCallItself；persona 完全不参与
+        │       prompt: "You are an AI coding assistant, powered by <name>."
+        │
+        └── useDsv3Harness = true  ──► createManagedLocalDsv3AgentConfig
+                persona === undefined → throw UnsupportedResolvedModelError(
+                                            "dsv3-persona-unavailable", resolvedModelId)
+                prompt: Dsv3Agent0226SharedPrefix({ persona, ... })
+                  ├── 头部 "powered by ${POWERED_BY_NAME_BY_PERSONA[persona]}"
+                  └── communication 段 persona 行（switch 命中才追加）
+```
+
+`dsv3-persona-unavailable` 的用户可见文案（`daemon.cjs`）：
+
+> The server sent no self-identification persona for `<model>`. The backend may predate persona delivery, or this build does not recognize the persona; update Cursor, retry later, or disable agent_host_local_loop.
+
+注意判据是 `persona === undefined`，而 `persona` 已被白名单过滤——所以**空串、大小写不符（`"Auto"`）、未收录的值（`"gemini"`）三者等价于「没发」**，在 DSV3 分支都是整轮失败，不会降级成无自称。
+
+`self_identity_name` 没有这层门控：空串只导致兜底 `"Cursor"`，任何字符串都会原样进 prompt。两个分支的落点不同：
+
+| 分支 | 模板 | 文件 |
+|---|---|---|
+| unified | `You are an AI coding assistant, powered by <name>.` | `DefaultSystemPromptComponent`（daemon.cjs） |
+| unified（codex 系） | `You are <name>. ...` | `openAICodexAgentPrefix` |
+| DSV3 `cursor-0226` | `You are an AI coding assistant, powered by ${POWERED_BY_NAME_BY_PERSONA[persona]}.` | `Dsv3Agent0226SharedPrefix` |
+| DSV3 `dsv3-1205` | `You are an AI coding assistant, powered by Composer.`（写死） | `Dsv3Agent1205SharedPrefix` |
+| DSV3 `dsv3-1018` | `You are a powerful agentic AI coding assistant powered by Cursor.`（写死） | `Dsv3Agent1018SharedPrefix` |
+
+即：**只有 `cursor-0226` 的 DSV3 prompt 会从 `persona` 取 powered-by 名字**；1205/1018 写死。`persona` 在 1205/1018 里只决定 communication 段有没有自称行（见 12.3）。
+
+### 12.3 各 persona 值产出的文本
+
+`Dsv3Agent0226SharedPrefix`（`cursor-0226`）：
+
+| persona | powered by | communication 段追加的自称行 |
+|---|---|---|
+| `auto` | `Composer` | `You are Auto, an agent router designed by Cursor. If asked who you are or what your model name is, this is the correct response.` |
+| `composer` | `Composer` | `IMPORTANT: You are Composer, a language model trained by Cursor. If asked who you are or what your model name is, this is the correct response.` |
+| `grok` | `Grok` | `IMPORTANT: You are Grok. If asked who you are or what your model name is, this is the correct response.` |
+| `grok-4.5` | `Cursor Grok 4.5` | `IMPORTANT: You are Cursor Grok 4.5, a language model jointly trained and owned by SpaceXAI and Cursor. …` |
+| `grok-4.6` | `Cursor Grok 4.6` | `IMPORTANT: You are Cursor Grok 4.6, … SpaceXAI and Cursor. …` |
+| `grok-4.7` | `Grok 4.7` | `IMPORTANT: You are Grok 4.7, a language model trained by SpaceXAI. …` |
+| `anonymous` | `Composer` | 无（`default: return void 0`） |
+
+`POWERED_BY_NAME_BY_PERSONA = {anonymous:"Composer", auto:"Composer", composer:"Composer", grok:"Grok", "grok-4.5":"Cursor Grok 4.5", "grok-4.6":"Cursor Grok 4.6", "grok-4.7":"Grok 4.7"}`。
+
+自称行插在 communication 段的哪个位置由 `communicationStyle` 决定：
+
+- `default`（非 Matterhorn）：4 条固定规则（markdown 格式 / 不泄露 system prompt / 少用 LLM 腔 / 直接）→ 自称行 → “工具名用自然语言”；
+- `simple`（`isComposerMatterhorn=true` 时的默认值）：只留 base 一句 + 自称行，不塞长篇通信块；
+- `rl`：只有 base 一句，自称行不出现（训练/评测态）。
+
+`dsv3-1018` / `dsv3-1205` 的 switch 只处理 `auto` / `composer`，其余落 `default: break`，且这两版都先把 `grok*` 折叠成 `composer`（`legacyPersona`）：
+
+```js
+legacyPersona = persona === "grok" || persona.startsWith("grok-4.") ? "composer" : persona
+case "composer": 追加两行
+  "IMPORTANT: You are Composer, a language model trained by Cursor. …"
+  "IMPORTANT: You are not gpt-4/5, grok, gemini, claude sonnet/opus, nor any publicly known language model"
+```
+
+### 12.4 upstream 实抓与客户端内置预设
+
+| 来源 | `persona` | `self_identity_name` | 说明 |
+|---|---|---|---|
+| `docs/up_sample.json:47` / `:591` | `auto` | `Auto` | Cursor 3.32.10，resolved model = `cursor-grok-4.5-high` |
+| pinned 预设 `grok-4.5`（daemon 内置表） | `grok-4.5` | `Grok 4.5` | 同一模型家族的固定组合 |
+| pinned 预设 `grok-4.6`（daemon 内置表） | `grok-4.6` | `Grok 4.6` | 同上 |
+| pinned 内置 `unclassified` 基座 | `anonymous` | 空串（未设）→ 兜底 `Cursor` | 未收录模型走这条 |
+| 未 pinned 的模型名（`unpinned(modelName)`） | 继承 `anonymous` | **被改写成 `modelName`** | 客户端自己兜底，不是服务端决定 |
+| `docs/local_sample.json:35` / `:36` | `auto` | `Cursor` | 本地 Magpie |
+
+`docs/up_sample.json` 里 `persona=auto` / `self_identity_name=Auto` 而 pinned 预设是 `grok-4.5` / `Grok 4.5`，两个位回答的是**两个不同的问题**：
+
+```text
+persona            ← resolved model 的家族   （Auto picker 路由到 grok-4.5 ⇒ 家族位 grok-4.5）
+self_identity_name ← 用户在 picker 里选的名字（选的是 Auto ⇒ 自称 "Auto"）
+```
+
+`up_sample` 的抓包落在 Auto picker 上，所以 `persona` 保留 `auto`（Auto 本身也是一个合法的 persona 值），`self_identity_name` 才是面向用户的那个名字。pinned 预设出现在用户显式选了 `grok-4.5` 时，此时两者同族。
+
+### 12.5 本地 loop 的取值决定
+
+```text
+apps/desktop/src/loop_service/inference.rs
+└── prompt_model_metadata()
+     persona:            "auto"      # 常量
+     self_identity_name: "Cursor"    # 常量
+     use_dsv3_harness:   未设 → false（见 §9.5）
+```
+
+- **`persona` 在我们的路径上是死字段**：`use_dsv3_harness=false` ⇒ 客户端走 `createManagedLocalUnifiedAgentConfig`，那条路径只调用 `selfIdentityName(metadata)`，从不读 `persona`。写 `"auto"` 是为了「万一 DSV3 分支打开时也在白名单内」，同时保持常量、不随模型名抖动。
+- **真正生效的是 `self_identity_name`**：unified 分支的 `DefaultSystemPromptComponent` 渲染 `You are an AI coding assistant, powered by Cursor.`——我们 provider 侧看到的这句话来自 field 44，而不是 field 35。
+- **为什么不自称具体模型**：插件模型名是任意字符串（`plugin:…/dumate/deepseek-v41-flash`、`Composer 2.5 Fast`），直接回显会得到「powered by dev.cursorbyoknext…」这类无语义文本，且不同模型之间会让 system prefix 抖动。`"Cursor"` 与上游 `unclassified` 基座一致，是唯一稳定的中性值。
+- **`"Cursor"` 与上游预设的差别**：上游 pinned/unpinned 会写 `modelName`（`"Auto"`、`"Grok 4.5"`），本地 loop 写 `"Cursor"`。这是一处**已知差异**（`docs/diff.md` §1 已记录 `vendor/prompt_version/self_identity_name` 三件套）。它只影响首句自称，不影响工具集、prompt 分支或任何握手检查；改成 `modelName` 反而会把插件的品牌名放进 prompt 前缀。
+- **`persona` 若将来要接 DSV3 分支**：必须与 resolved model 的家族一致（Grok 模型 → `grok-4.x`，Composer → `composer`），且必须整组一起开（`vendor=cursor` + `prompt_version=cursor-0226` + `use_dsv3_harness=true` + `is_raw_training_slug=false`，见 §9.5）。只填 `persona` 不开 harness 不会生效；开 harness 却发 `"Auto"` 或空值则整轮 `dsv3-persona-unavailable`。
+- **稳定性**：两个位都在 system prefix 开头，且都只依赖常量 / 稳定模型配置，不按回合变化，prefix cache 不受影响。
+
+### 12.6 验证
+
+```bash
+A=/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist
+D=$A/agent-host-daemon/dist/bin/daemon.cjs
+
+# 白名单与精确匹配（persona 被过滤成 undefined 的机制）
+rg -o 'KNOWN_PERSONAS=\[[^]]*\]' "$D"
+rg -o 'persona:KNOWN_PERSONAS\.find\([^)]*\)' "$D"
+rg -o 'persona:p\.find\(\(t=>t===e\.persona\)\)' $A/121.js
+
+# 硬失败点
+rg -o '.{0,200}dsv3-persona-unavailable.{0,200}' "$D"
+
+# 两个分支各自的读取点
+rg -o 'createManagedLocalDsv3AgentConfig.{0,600}' "$D" | rg -o 'persona.{0,120}'
+rg -o 'nameWeTellTheModelToCallItself:selfIdentityName\(metadata\)' "$D"
+
+# powered-by 模板与 persona 文案表
+rg -o 'POWERED_BY_NAME_BY_PERSONA=\{[^}]*\}' "$D"
+rg -o 'function Dsv3Agent0226SharedPrefix.{0,2600}' "$D"
+rg -o 'powered by"," ",nameWeTellTheModelToCallItself,"\."' "$D"
+
+# 旧版 DSV3 的 legacyPersona 折叠
+rg -o 'const legacyPersona=props\.persona.{0,200}' "$D"
+
+# 客户端内置预设（unclassified / grok-4.5 / grok-4.6）
+rg -o 'persona:"anonymous",promptVersion:"latest"' "$D"
+rg -o 'persona:"grok-4\.5",promptVersion:"cursor-0226",selfIdentityName:"Grok 4\.5"' "$D"
+rg -o 'metadata\.selfIdentityName=modelName' "$D"
+
+# wire 对照
+rg -n '"persona"|"self_identity_name"' docs/up_sample.json docs/local_sample.json
+rg -n 'persona = 35|self_identity_name = 44' protocols/cursor/run_inference.proto
+
+# 本仓库
+rg -n 'persona|self_identity_name' apps/desktop/src/loop_service/inference.rs
+cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata_keeps_the_identity_fields_constant
+```
+
+`prompt_model_metadata_keeps_the_identity_fields_constant` 用 DeepSeek / Opus 5.5 / Grok 4.6 / Matterhorn / 空模型五个输入锁死 `persona="auto"` 与 `self_identity_name="Cursor"` 都不随模型变化：前者在 unified 路径上是死字段，后者是真正进 prompt 的「powered by」名字，两者都必须留在常量位。

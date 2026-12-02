@@ -20,7 +20,9 @@ use crate::{
     Error, Result,
     calls::{CallRecorder, CallStore, NewLlmCall, plugin_request_url},
     loop_service::{
+        handshake::agent_mode_configs,
         knowledge::KnowledgeService,
+        model_vendor::{self, LocalModel},
         output::OutputHub,
         overflow, project,
         subagent_models::{self, ByokModel},
@@ -134,13 +136,6 @@ impl Drop for Subscription {
             expire_local(&state, &request_id, &run, generation);
         });
     }
-}
-
-/// The plugin model a run is pinned to, as the run itself needs it.
-#[derive(Debug)]
-struct LocalModel {
-    display_name: String,
-    vendor: String,
 }
 
 struct ServeContext {
@@ -278,7 +273,8 @@ impl InferenceService {
                     model_id: model_id.into(),
                     model: configured.map(|model| LocalModel {
                         display_name: model.display_name,
-                        vendor: model.provider_type,
+                        model_id: model.model_id,
+                        provider_type: model.provider_type,
                     }),
                     knowledge: self.knowledge.clone(),
                     state: Arc::clone(&self.state),
@@ -784,15 +780,14 @@ impl RunSetup<'_> {
         }
     }
 
-    /// The model `RunReady` declares, which is this run's resolved identity
-    /// rather than the client's request verbatim.
+    /// The model `RunReady` declares: this run's resolved identity, not the
+    /// client's request verbatim.
     ///
     /// `begin` may have resolved a Task display name to a configured plugin
-    /// hash; the client keys every later `invoke_model`, tool RPC, attribution
-    /// label and cache/delta comparison on this field, so it must name the
-    /// plugin model the run actually serves. Only `model_id` is replaced: the
-    /// parameters stay the client's selection (they drive context window and
-    /// reasoning effort) and `max_mode` is read back by the client as well.
+    /// hash, and the client keys every later `invoke_model`, tool RPC,
+    /// attribution label and cache/delta comparison on this field. Only
+    /// `model_id` is replaced: the parameters stay the client's selection
+    /// (context window and reasoning effort) and `max_mode` is read back too.
     fn resolved_requested_model(
         &self,
         request: &pb::RunInferenceRunRequest,
@@ -802,42 +797,53 @@ impl RunSetup<'_> {
         resolved
     }
 
-    /// Prompt-model metadata, derived from the vendor and display name the
-    /// model advertises.
+    /// Prompt-model metadata for the client's local prompt/tool assembly.
     ///
-    /// `vendor` must be one the client recognises: plugins report `magpie` or
-    /// `plugin`, neither of which is on the client's list, and an unknown value
-    /// fails the whole run with `unrecognized-model-family` instead of
-    /// degrading. It is folded to the tool-set shape only — the provider wire
-    /// format comes from the plugin's `protocol`, not from this field. See
-    /// `docs/protocol/cursor-prompt-model-metadata.md` §10.
+    /// `vendor` and `prompt_version` are folded to allowlisted labels by
+    /// `model_vendor`. Read tool schemas and tool-set shape follow from them,
+    /// not from the plugin's `protocol`, so the provider wire format is
+    /// untouched. See `docs/protocol/cursor-prompt-model-metadata.md` §10.
+    ///
+    /// `prompt_version` only derives the two families the client maps itself —
+    /// `haiku` for Claude Haiku's own read schema, `cursor-0226` for Cursor's
+    /// Composer / Matterhorn slugs and the Grok product prompts — and keeps
+    /// this loop's neutral `latest` otherwise. See §9.5.
     ///
     /// The Composer family bits (`is_composer_matterhorn` and friends) stay
     /// off: the client reads them as "use Cursor's DSV3 prompt and tool
     /// shape", which would replace this loop's prompt, tool names and MCP
     /// handling at once. See `docs/protocol/cursor-prompt-model-metadata.md`
     /// §9 for the full switch set and why it cannot be enabled per field.
+    ///
+    /// `estimated_cache_ttl_ms` stays unset: it only rewrites the `Await` tool
+    /// description's wait-slice advice, and a wrong value would claim a
+    /// provider cache window this loop cannot guarantee (the window comes from
+    /// the gateway, not the plugin's `LocalModel`). Unset falls back to the
+    /// generic `60–270s` guidance. The client reads it only when
+    /// `disableBackgroundTaskFollowUp` is explicitly `false`; with no
+    /// `feature_flags` it keeps the legacy description. See §11.
+    ///
+    /// `persona` and `self_identity_name` are constants. With
+    /// `use_dsv3_harness` off the client takes its unified config, which reads
+    /// only `self_identity_name` for the "powered by …" line and never reads
+    /// `persona`; `persona` stays `auto` so it would still pass the client's
+    /// `KNOWN_PERSONAS` filter if the DSV3 branch were ever enabled. Neither
+    /// value is derived from the model, so the prefix stays put. See §12.
     fn prompt_model_metadata(
         &self,
         request: &pb::RunInferenceRunRequest,
         context_window_tokens: Option<u64>,
     ) -> pb::RunInferencePromptModelMetadata {
-        let (display_name, vendor) = self.model.map_or(("", "openai"), |model| {
-            (model.display_name.as_str(), model.vendor.as_str())
-        });
-        let anthropic = vendor.eq_ignore_ascii_case("anthropic")
-            || vendor.eq_ignore_ascii_case("messages")
-            || display_name.to_ascii_lowercase().contains("claude");
-        let name = display_name.to_ascii_lowercase();
-        let claude = anthropic && name.contains("claude");
-        let gpt5 = !anthropic && name.starts_with("gpt-5");
+        let identity = model_vendor::identity(self.model);
         pb::RunInferencePromptModelMetadata {
-            vendor: if anthropic { "anthropic" } else { "openai" }.into(),
-            prompt_version: "latest".into(),
-            is_claude_4x: claude,
-            is_sonnet4: claude && name.contains("sonnet"),
-            is_gpt5_family: gpt5,
-            is_gpt5: gpt5,
+            vendor: identity.vendor.into(),
+            prompt_version: identity.prompt_version.into(),
+            is_claude_4x: identity.claude,
+            is_sonnet4: identity.sonnet,
+            is_gpt5_family: identity.gpt5,
+            is_gpt5: identity.gpt5,
+            // Dead field on this path: `use_dsv3_harness` is false, so the
+            // client's unified config never reads it. See §12.
             persona: "auto".into(),
             self_identity_name: "Cursor".into(),
             agent_token_limit: context_window_tokens.and_then(saturating::option_i32_from_u64),
@@ -851,6 +857,7 @@ impl RunSetup<'_> {
             // `is_composer_matterhorn` and the rest of the Composer family bits
             // are left to `Default` (false) on purpose; see the doc comment on
             // this method and `docs/protocol/cursor-prompt-model-metadata.md` §9.
+            // `estimated_cache_ttl_ms` stays unset on purpose (same file §11).
             ..Default::default()
         }
     }
@@ -1269,30 +1276,6 @@ fn stream_response(
     }
 }
 
-/// The mode rows the official managed-local `RunReady` advertises, captured
-/// from Cursor 3.32.10 (`docs/up_sample.json`).
-///
-/// Only `agent` and `plan` carry a switch tool, and both may only switch
-/// between those two; every other mode answers in place. No row enables the
-/// `AskQuestion` tool, so the client reaches for it only through
-/// `ask_question_config` and plan mode asks inline instead.
-fn agent_mode_configs() -> Vec<pb::RunInferenceAgentModeConfig> {
-    const MODES: [&str; 6] = ["agent", "chat", "plan", "debug", "triage", "multitask"];
-    const SWITCH: [&str; 2] = ["plan", "agent"];
-    MODES
-        .into_iter()
-        .map(|mode| pb::RunInferenceAgentModeConfig {
-            mode_id: mode.into(),
-            enable_ask_question_tool: false,
-            switch_mode_tool_config: matches!(mode, "agent" | "plan").then(|| {
-                pb::RunInferenceSwitchModeToolConfig {
-                    target_modes: SWITCH.into_iter().map(str::to_owned).collect(),
-                }
-            }),
-        })
-        .collect()
-}
-
 fn invocation_error(output: &OutputHub, id: String, message: &str) {
     emit(
         output,
@@ -1375,34 +1358,98 @@ async fn start_recorder(
 mod tests {
     use super::*;
 
-    /// The client fails the whole run when `vendor` is not one it knows, so
-    /// every plugin `provider_type` must fold into a recognised label while
-    /// the provider wire format keeps coming from the plugin's protocol.
+    /// Family bits follow the folded vendor rather than the model's name: a
+    /// Claude model on an OpenAI-branded gateway is still Anthropic's tool
+    /// shape, and no folded vendor may claim the Composer family.
     #[test]
-    fn prompt_model_metadata_folds_plugin_vendors_into_known_labels() {
+    fn prompt_model_metadata_family_bits_follow_the_folded_vendor() {
         let cases = [
-            ("magpie", "DeepSeek V4.1", "openai"),
-            ("plugin", "GPT-6 Astra", "openai"),
-            ("", "GPT-6 Astra", "openai"),
-            ("anthropic", "Claude Opus 5.5", "anthropic"),
-            ("ANTHROPIC", "Claude Opus 5.5", "anthropic"),
-            ("messages", "Claude Opus 5.5", "anthropic"),
-            ("magpie", "Claude Sonnet 5.5", "anthropic"),
-            ("openai", "claude-4.5-sonnet", "anthropic"),
+            ("magpie", "claude-sonnet-4.5", "Sonnet 4.5", true, false),
+            ("openai", "claude-opus-5-5", "Opus 5.5", true, false),
+            ("magpie", "gpt-5-codex", "GPT-5 Codex", false, true),
+            ("google", "gemini-3-pro", "Gemini 3 Pro", false, false),
+            ("xai", "grok-4.6", "Grok 4.6", false, false),
         ];
-        for (vendor, display_name, expected) in cases {
+        for (provider_type, model_id, display_name, claude, gpt5) in cases {
             let local = LocalModel {
                 display_name: display_name.into(),
-                vendor: vendor.into(),
+                model_id: model_id.into(),
+                provider_type: provider_type.into(),
             };
-            let setup = run_setup(Some(&local), &[]);
-            let metadata =
-                setup.prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
-            assert_eq!(metadata.vendor, expected, "{vendor} / {display_name}");
-            assert_eq!(
-                metadata.prompt_version, "latest",
-                "{vendor} / {display_name}"
+            let metadata = run_setup(Some(&local), &[])
+                .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
+            assert_eq!(metadata.is_claude_4x, claude, "{display_name}");
+            assert_eq!(metadata.is_sonnet4, claude && model_id.contains("sonnet"));
+            assert_eq!(metadata.is_gpt5, gpt5, "{display_name}");
+            assert_eq!(metadata.is_gpt5_family, gpt5, "{display_name}");
+        }
+    }
+
+    /// The client fails the whole run when `vendor` is not one it knows, so
+    /// every plugin model must fold into an allowlisted label. The family is
+    /// read from the provider type, the plugin's model id and the display name;
+    /// anything unrecognised lands on `openai`, never `unknown`. The fold
+    /// itself is `model_vendor::tests`; this locks the wire value and the
+    /// prompt version it travels with.
+    #[test]
+    fn prompt_model_metadata_sends_allowlisted_vendors_and_prompt_versions() {
+        let cases = [
+            ("Anthropic", "Claude Opus 5.5", "latest"),
+            ("Claude Sonnet", "Claude Sonnet 5.5", "latest"),
+            ("claude-haiku-4.5", "Claude Haiku 4.5", "haiku"),
+            ("Composer 2.5 Fast", "composer-2.5", "cursor-0226"),
+            ("Vega", "vega-fast", "cursor-0226"),
+            ("openai", "GPT-6 Astra", "latest"),
+            ("google", "Gemini 3 Pro", "latest"),
+            ("xai", "Grok 4.6", "cursor-0226"),
+            ("zai", "GLM-5.3", "latest"),
+            ("magpie", "DeepSeek V4.1", "latest"),
+        ];
+        for (model_id, display_name, prompt_version) in cases {
+            let local = LocalModel {
+                display_name: display_name.into(),
+                model_id: model_id.into(),
+                provider_type: "plugin".into(),
+            };
+            let metadata = run_setup(Some(&local), &[])
+                .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
+            assert!(
+                ["anthropic", "openai", "google", "xai", "zai"].contains(&metadata.vendor.as_str()),
+                "{display_name}: {} is outside the client allowlist",
+                metadata.vendor
             );
+            assert_eq!(metadata.prompt_version, prompt_version, "{display_name}");
+            // A prompt version alone must not switch the client to Cursor's
+            // DSV3 harness; see `docs/protocol/cursor-prompt-model-metadata.md` §9.
+            assert!(!metadata.use_dsv3_harness, "{display_name}");
+            assert!(!metadata.is_composer_matterhorn, "{display_name}");
+        }
+    }
+
+    /// The client takes its unified config while `use_dsv3_harness` is off, and
+    /// that config only reads `self_identity_name` for the "powered by …" line.
+    /// `persona` must still be an allowlisted value in case the DSV3 branch is
+    /// ever enabled, and both stay constant across models so the system prefix
+    /// never moves. See `docs/protocol/cursor-prompt-model-metadata.md` §12.
+    #[test]
+    fn prompt_model_metadata_keeps_the_identity_fields_constant() {
+        let models = [
+            ("magpie", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+            ("anthropic", "claude-opus-5-5", "Claude Opus 5.5"),
+            ("xai", "grok-4.6-fast", "Grok 4.6"),
+            ("magpie", "matterhorn", "Matterhorn"),
+            ("", "", ""),
+        ];
+        for (provider_type, model_id, display_name) in models {
+            let local = LocalModel {
+                display_name: display_name.into(),
+                model_id: model_id.into(),
+                provider_type: provider_type.into(),
+            };
+            let metadata = run_setup(Some(&local), &[])
+                .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
+            assert_eq!(metadata.persona, "auto", "{display_name}");
+            assert_eq!(metadata.self_identity_name, "Cursor", "{display_name}");
         }
     }
 
@@ -1618,7 +1665,8 @@ mod tests {
     fn run_ready_declares_the_served_model_not_the_requested_display_name() {
         let local = LocalModel {
             display_name: "Deepseek V4.1 Flash".into(),
-            vendor: "openai".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+            provider_type: "magpie".into(),
         };
         let request = pb::RunInferenceRunRequest {
             requested_model: Some(pb::InferenceRequestedModel {
@@ -1681,40 +1729,6 @@ mod tests {
         );
     }
 
-    /// The client builds each turn's tool set and prompt from these rows, so
-    /// the shape has to match the official managed-local handshake: six rows,
-    /// a plan/agent switch on `agent` and `plan` only, and no per-mode
-    /// `AskQuestion` tool.
-    #[test]
-    fn agent_mode_configs_match_the_official_handshake() {
-        let configs = agent_mode_configs();
-        let modes: Vec<&str> = configs
-            .iter()
-            .map(|config| config.mode_id.as_str())
-            .collect();
-        assert_eq!(
-            modes,
-            ["agent", "chat", "plan", "debug", "triage", "multitask"]
-        );
-        assert!(
-            configs
-                .iter()
-                .all(|config| !config.enable_ask_question_tool)
-        );
-        for config in &configs {
-            let targets = config.switch_mode_tool_config.as_ref().map(|switch| {
-                switch
-                    .target_modes
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-            });
-            let expected =
-                matches!(config.mode_id.as_str(), "agent" | "plan").then(|| vec!["plan", "agent"]);
-            assert_eq!(targets, expected, "mode {}", config.mode_id);
-        }
-    }
-
     /// A plugin model can be named anything, including a Composer slug, so the
     /// family bits stay off no matter what the display name looks like. If
     /// any of them ever turns true the client switches to Cursor's DSV3
@@ -1731,13 +1745,22 @@ mod tests {
         for display_name in models {
             let local = LocalModel {
                 display_name: display_name.into(),
-                vendor: "openai".into(),
+                model_id: format!("{display_name}-plugin-id"),
+                provider_type: "plugin".into(),
             };
             let setup = run_setup(Some(&local), &[]);
             let request = pb::RunInferenceRunRequest::default();
             let metadata = setup.prompt_model_metadata(&request, Some(200_000));
-            assert_eq!(metadata.vendor, "openai", "{display_name}");
-            assert_eq!(metadata.prompt_version, "latest", "{display_name}");
+            // `vendor` now follows the family, so assert the allowlist instead
+            // of one label; the point here is the Composer bits stay off.
+            assert!(
+                ["anthropic", "openai", "google", "xai"].contains(&metadata.vendor.as_str()),
+                "{display_name}: {} is outside the client allowlist",
+                metadata.vendor
+            );
+            // The slug family does select the `cursor-0226` prompt version, but
+            // that alone must not switch the client to Cursor's DSV3 harness.
+            assert_eq!(metadata.prompt_version, "cursor-0226", "{display_name}");
             assert!(!metadata.is_composer1, "{display_name}");
             assert!(!metadata.is_composer15, "{display_name}");
             assert!(!metadata.is_composer2, "{display_name}");

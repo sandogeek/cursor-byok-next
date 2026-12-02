@@ -46,7 +46,10 @@ run_ready 能力位少
 | `summarization.model` | `gemini-3.7-flash-low`（独立模型） | 主模型 + `is_fallback_to_main_model` |
 | `summarization.max_prompt_chars` | 2,800,000 | 996,800（按 356k 窗口缩放） |
 | `summarization.background` | 6 个阈值字段全有 | 只有 2 个 percent 阈值 |
-| `prompt_model_metadata.vendor/prompt_version/self_identity_name` | `cursor` / `cursor-0226` / `Auto` | `openai` / `latest` / `Cursor`（`vendor` 由插件 `provider_type` 折叠，见 §10） |
+| `prompt_model_metadata.vendor/prompt_version/self_identity_name` | `cursor` / `cursor-0226` / `Auto` | `openai` / `latest` / `Cursor`；`vendor` 按插件模型家族折叠（见 §10），`prompt_version` 仅 Haiku 与 Composer/Grok slug 派生为 `haiku` / `cursor-0226`（见 §9.6），`self_identity_name` 是 unified 分支真正生效的自称位（见 §12） |
+| `prompt_model_metadata.persona` | `auto`（与 `self_identity_name="Auto"` 配对） | `auto`（常量；`use_dsv3_harness=false` 时客户端不读，见 §12） |
+| `prompt_model_metadata.estimated_cache_ttl_ms` | `3600000` | 缺（`Await` 描述走通用回退，见 `docs/protocol/cursor-prompt-model-metadata.md` §11） |
+| `prompt_cache_refill.idle_threshold_ms` | 缺 | 缺（空闲后不重放暖缓存） |
 
 对应代码：`apps/desktop/src/loop_service/inference.rs:770`（`run_ready_defaults`）、`:820`（`prompt_model_metadata`）、`:859`（`summarization_config`）。`vendor` 的取值与客户端消费路径见 `docs/protocol/cursor-prompt-model-metadata.md` §10。
 
@@ -130,7 +133,9 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 | P0 | `non_file_rules` 为空（本地 rules 目录为空，客户端 user rules 也未进 prompt） | upstream `<user_rules>` 6 块；本地 0 块 | `knowledge.rs:264` 只读本地 `rules/` |
 | P1 | 未广告 `request_compression` → 每轮全量请求；广告后需实现 zstd 解码 | 81,682 → 34,052；本地 122,600 | `inference.rs:677` |
 | P1 | `summarization` 阈值不全（缺 `unused_tokens_threshold_*`、`require_trigger_threshold_for_mid_loop_persist`、`discard_on_error`），模型复用主模型 | upstream 6 字段 + 独立 flash 模型；本地 2 字段 | `inference.rs:820` |
-| P1 | `reasoning_effort` / `effort_level` / `estimated_cache_ttl_ms` / `loop_nudge` / `post_tool_reminders` / `enable_semantic_search` / `smart_mode_classifier_*` 未设 → 模型身份与 `Auto` 路由相关 prompt 分支全关 | 见 §1 | `inference.rs:785` |
+| P1 | `reasoning_effort` / `effort_level` / `loop_nudge` / `post_tool_reminders` / `enable_semantic_search` / `smart_mode_classifier_*` 未设 → 模型身份与 `Auto` 路由相关 prompt 分支全关 | 见 §1 | `inference.rs:785` |
+| P2 | `prompt_model_metadata.estimated_cache_ttl_ms` 未设 → `Await` 工具不按 provider 缓存窗口分档；且本地 `feature_flags` 为空（`disableBackgroundTaskFollowUp` 非 `false`），客户端走 legacy `Await` 描述，不读 TTL。不影响 prompt 分支，缺省安全 | 见 `docs/protocol/cursor-prompt-model-metadata.md` §11 | `inference.rs` `prompt_model_metadata()` |
+| P2 | `run_ready.prompt_cache_refill`（`idle_threshold_ms`）未广告 → 空闲后不重放上一轮暖缓存 | `RunReady` field 25 | `inference.rs:766` |
 | P2 | `first_output_timing`、`metric_labels`、`config_fingerprint`、`thinking_notes`、`self_summary_flavor` 缺 | 见 §1 | `inference.rs:766` |
 | P2 | `accepts_agent_events` / `accepts_tool_call_events` / `accepts_delta_invocations` 未开 → 无 `trackPromptTokens` 等事件、无 delta | upstream BidiAppend 有 2 条 `agent_event` + `client_heartbeat`；本地只有 `invoke_model` + `finish_run` | `inference.rs:766` |
 | P2 | proto 落后客户端一版（§4） | daemon `static $()` | `protocols/cursor/run_inference.proto` |

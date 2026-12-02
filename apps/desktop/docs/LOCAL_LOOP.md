@@ -9,7 +9,9 @@
 
 ```text
 cursor-byok/server/src/                         apps/desktop/src/
-├── cursor/inference/service.rs                 loop_service/inference.rs   1652  按 request_id 路由 Local/Upstream
+├── cursor/inference/service.rs                 loop_service/inference.rs   1967  按 request_id 路由 Local/Upstream
+├── cursor/inference/…（无对应上游）             loop_service/model_vendor.rs 261 插件模型 → 客户端白名单 vendor / prompt_version / 家族位
+├── cursor/inference/…（无对应上游）             loop_service/handshake.rs     66 RunReady 模式表（agent_mode_configs）
 ├── cursor/inference/project.rs                 loop_service/project.rs     537  InferenceStreamRequest → ModelRequest
 ├── cursor/inference/output.rs                  loop_service/output.rs       88  可重放的 Connect 帧广播
 ├── cursor/inference/overflow.rs                loop_service/overflow.rs     26  context overflow 分类
@@ -105,7 +107,8 @@ Local serve()
 | 33 | `RunReady.resolved_model` | `request.requested_model.clone()` 原样回显 | 回显本 Run 的 `model_id`（`begin` 已把 Task 的显示名解析成插件 hash），`parameters` / `max_mode` 保持客户端请求值 | `resolved_model` 是客户端的身份锚点：后续每条 `invoke_model` 的 `requested_model`、图片 / 视频 / 搜索工具的 `modelId`、`toolCallEvent.getModelId()`、turn labeling 的 `modelName`、prompt-cache refill 与 delta-base 的 `model_changed` 判定都取它。回显显示名会让工具 RPC 带上游无法识别的 id、归因记录与本地调用记录（`model_hash` 为插件 id）互相矛盾；同一会话里一次兜底、一次直通还会误判 `model_changed`。`summarization.model` 同步用这个身份 |
 | 34 | `RunReady.prompt_model_metadata.agent_mode_configs` | grok-4.5 / 4.6 只下发 `["plan","agent"]` 两行的切换配置，`enable_ask_question_tool` 全部缺省 | 六行模式齐全；`agent` 与 `plan` 带 `target_modes=["plan","agent"]`，其余行没有切换工具；`enable_ask_question_tool` 显式 `false`（wire 上等价于缺省）；`use_new_plan_mode_prompts=false` | 本地此前「每行都开 AskQuestion、agent 行可切 5 个模式」在每轮多广告一个工具、且允许切到官方不允许的目标，工具面与官方不一致。字段的消费路径见 `docs/protocol/cursor-prompt-model-metadata.md` §8 |
 | 35 | `RunReady.prompt_model_metadata` 的 Composer 家族位 | upstream grok-4.5 是 `is_composer_matterhorn` / `is_grok45_product_prompt` / `use_dsv3_harness` 全 true + 178 个 `feature_flags` | 24/25/26/27/28/29/31/34 全 false，`feature_flags` 为空 | 这组位会把客户端切到 Cursor 自研的 DSV3 prompt、`simple` 沟通风格、PascalCase MCP 工具名与 Matterhorn user rules，与本 loop 自带的 prompt 和工具名冲突；插件模型名任意，slug 命中只说明名字像，不说明形态适配。理由与配对位见 `docs/protocol/cursor-prompt-model-metadata.md` §9 |
-| 36 | `RunReady.prompt_model_metadata.vendor` | 由 `ModelConfig.model_type` 推导：`Anthropic` → `"anthropic"`，其余 → `"openai"` | 由插件模型的 `provider_type` 推导并折叠：`anthropic` / `messages`（大小写不敏感）或显示名含 `claude` → `"anthropic"`，其余 → `"openai"` | 插件 `provider_type` 是 `magpie` / `plugin` / 任意串，原样透传会被客户端白名单判为 `unrecognized-model-family` 并让整轮 local loop 失败；折叠成两个白名单值只声明工具集形态，上游协议仍由 `plugins/adapters/` 的 `ProtocolKind` 决定。代价是 `google` / `xai` / `zai` 分支永不命中（GLM 参数提示等随之丢失）。客户端消费路径见 `docs/protocol/cursor-prompt-model-metadata.md` §10 |
+| 37 | `RunReady.prompt_model_metadata.prompt_version` | 由 resolved model 家族定：Composer / Matterhorn / Vega / Grok 4.x → `"cursor-0226"`，其余按 `ModelConfig` 落 `"latest"` | 同样由模型家族派生，但只取两个客户端自己会映射的值：模型 id / 显示名含 `haiku` → `"haiku"`（Haiku 专属 `{path, line_range}` 读工具 schema），含 `composer` / `matterhorn` / `vega` / `grok-4.5` / `grok-4.6` / `grok-4.7` → `"cursor-0226"`，其余 → `"latest"`（配合同表 §36 的 `vendor`，OpenAI / Claude / Gemini / GLM / DeepSeek 等保持本 loop 的中性 prompt） | 白名单只有 7 个值，其余会让整轮报 `unrecognized-model-family`。Haiku 的读工具是 `{path, line_range}`，发 `latest` 会让客户端广告 `{target_file, offset, limit}`，模型按错 schema 调用；Composer / Grok slug 在客户端本来就映射到 `cursor-0226`，反馈真实家族能拿回行号策略等分支。只改 `prompt_version` 不动 27/31：`vendor` 仍不是 `cursor`，客户端继续走 unified local agent config 与本 loop 的 prompt；测试 `prompt_model_metadata_sends_allowlisted_vendors_and_prompt_versions` 逐项锁定 `use_dsv3_harness` / `is_composer_matterhorn` 仍为 false。派生规则见 `docs/protocol/cursor-prompt-model-metadata.md` §9.5 |
+| 36 | `RunReady.prompt_model_metadata.vendor` | 由 `ModelConfig.model_type` 推导：`Anthropic` → `"anthropic"`，其余 → `"openai"`（`run_ready()` 内联） | 由模型家族推导，并与 `prompt_version`、Claude/GPT 家族位一起收在 `loop_service/model_vendor.rs::identity()`：`providerType` **整词**命中 `anthropic`/`claude`，或 id/名字含 `anthropic`/`claude`/`sonnet`/`opus`/`haiku` → `"anthropic"`；`google`/`gemini` → `"google"`；`xai`/`grok` → `"xai"`；`zai`/`zhipu`/`glm`（`z.ai` 同族）→ `"zai"`；其余（含 `magpie` / `plugin` / 空串 / DeepSeek / Qwen / Kimi）→ `"openai"` | 插件 `provider_type` 是网关品牌（`magpie` / `plugin`），原样透传会被客户端白名单判为 `unrecognized-model-family` 并让整轮 local loop 失败；家族写在插件 `model_id` 里，所以要三段一起认族，才能让 `google` / `xai` / `zai` 的工具集分支（GLM 的 `<arg_key>` 参数提示等）真正命中。识别不到落 `openai` 而非 `unknown`：两者都能过白名单，但 `unknown` 与 `anthropic`/`google`/`xai`/`zai` 共用同一工具集分支、无信息量，而这些模型实际就按通用 openai 形态服务。`providerType` 只按整词读、协议名（`messages`/`chat`/`responses`）不算家族词：Anthropic 兼容端点可以跑任何模型，按协议名认族会把 MiniMax / Kimi 这类网关错标成 `anthropic` 并套上 Anthropic 的工具面（MCP tuple schema、computer-use、semantic-search 参数）。`cursor` 不发（与 `dsv3-*` prompt_version 绑定）。上游协议仍由 `plugins/adapters/` 的 `ProtocolKind` 决定。折叠单独成模块，是为了让 `inference.rs` 保持在 2000 行以内（`deslop-please long-file`），也让这些纯函数能被独立测试。客户端消费路径见 `docs/protocol/cursor-prompt-model-metadata.md` §10 |
 
 ## 知识库同步边界
 
@@ -127,7 +130,7 @@ Local serve()
 12. 多个读流订阅并存时不能互相取消；只有最后一个订阅断开且超过重连宽限期，才允许取消整个 Run。从未订阅的 Run 不走这条宽限，改用握手超时。
 13. Run 正常结束仍保留末帧供迟到的读流重放；超时断开则关闭输出并释放历史，不能留下可重连的空 Run。从未订阅就结束的 Run 没有迟到读流，route 必须立刻删除。
 14. backend 只在 Tokio 上下文内启动，并发调用只能有一个启动任务；启动失败或任务 panic 必须回到 `Idle` 并唤醒地址等待者，不能永久卡住后续重试。
-15. `RunReady.prompt_model_metadata` 的 Composer 家族位（`is_composer_matterhorn` 与 24/25/26/28/29/31/34）对插件模型恒为 false，`feature_flags` 不填。它们决定客户端用哪套 prompt / 工具名 / MCP 形态，不能靠显示名匹配开启。
+15. `RunReady.prompt_model_metadata` 的 Composer 家族位（`is_composer_matterhorn` 与 24/25/26/28/29/31/34）对插件模型恒为 false，`feature_flags` 不填。它们决定客户端用哪套 prompt / 工具名 / MCP 形态，不能靠显示名匹配开启。`prompt_version` 可以派生（`haiku` / `cursor-0226` / `latest`，见 §37），但它不构成开启这组位的理由。
 
 ## 刻意不做
 
