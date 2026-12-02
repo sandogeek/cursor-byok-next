@@ -23,7 +23,7 @@ docs/protocol/
 ├── cursor-inference-service.md        InferenceService 服务级：方法表、传输降级、帧顺序、local loop 开关
 ├── cursor-agent-loop-routing.md       local loop 与 backend loop 的取舍：谁跑循环、何时落到哪条、降级方向
 ├── cursor-backend-loop-interception.md 设计草案：backend loop 的非官方模型 fail fast 与调用明细
-└── cursor-prompt-model-metadata.md    RunInferencePromptModelMetadata 的模型身份位（is_opus55 等）
+└── cursor-prompt-model-metadata.md    RunInferencePromptModelMetadata 的模型身份位（vendor / prompt_version / agent_mode_configs / Composer 家族位）
 ```
 
 新增一个方法/消息的分析时，优先在对应包文件里加一节；只有新包才新建文件，并在上表登记。

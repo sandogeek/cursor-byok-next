@@ -804,6 +804,19 @@ impl RunSetup<'_> {
 
     /// Prompt-model metadata, derived from the vendor and display name the
     /// model advertises.
+    ///
+    /// `vendor` must be one the client recognises: plugins report `magpie` or
+    /// `plugin`, neither of which is on the client's list, and an unknown value
+    /// fails the whole run with `unrecognized-model-family` instead of
+    /// degrading. It is folded to the tool-set shape only — the provider wire
+    /// format comes from the plugin's `protocol`, not from this field. See
+    /// `docs/protocol/cursor-prompt-model-metadata.md` §10.
+    ///
+    /// The Composer family bits (`is_composer_matterhorn` and friends) stay
+    /// off: the client reads them as "use Cursor's DSV3 prompt and tool
+    /// shape", which would replace this loop's prompt, tool names and MCP
+    /// handling at once. See `docs/protocol/cursor-prompt-model-metadata.md`
+    /// §9 for the full switch set and why it cannot be enabled per field.
     fn prompt_model_metadata(
         &self,
         request: &pb::RunInferenceRunRequest,
@@ -829,11 +842,15 @@ impl RunSetup<'_> {
             self_identity_name: "Cursor".into(),
             agent_token_limit: context_window_tokens.and_then(saturating::option_i32_from_u64),
             agent_mode_configs: agent_mode_configs(),
+            use_new_plan_mode_prompts: Some(false),
             ask_question_config: Some(pb::RunInferenceAskQuestionConfig {
                 tool_name: "AskQuestion".into(),
                 ..Default::default()
             }),
             subagent_model_config: Some(subagent_model_config(self.model_id, self.models, request)),
+            // `is_composer_matterhorn` and the rest of the Composer family bits
+            // are left to `Default` (false) on purpose; see the doc comment on
+            // this method and `docs/protocol/cursor-prompt-model-metadata.md` §9.
             ..Default::default()
         }
     }
@@ -1252,15 +1269,22 @@ fn stream_response(
     }
 }
 
+/// The mode rows the official managed-local `RunReady` advertises, captured
+/// from Cursor 3.32.10 (`docs/up_sample.json`).
+///
+/// Only `agent` and `plan` carry a switch tool, and both may only switch
+/// between those two; every other mode answers in place. No row enables the
+/// `AskQuestion` tool, so the client reaches for it only through
+/// `ask_question_config` and plan mode asks inline instead.
 fn agent_mode_configs() -> Vec<pb::RunInferenceAgentModeConfig> {
     const MODES: [&str; 6] = ["agent", "chat", "plan", "debug", "triage", "multitask"];
-    const SWITCH: [&str; 5] = ["agent", "chat", "plan", "debug", "multitask"];
+    const SWITCH: [&str; 2] = ["plan", "agent"];
     MODES
         .into_iter()
         .map(|mode| pb::RunInferenceAgentModeConfig {
             mode_id: mode.into(),
-            enable_ask_question_tool: true,
-            switch_mode_tool_config: (mode == "agent").then(|| {
+            enable_ask_question_tool: false,
+            switch_mode_tool_config: matches!(mode, "agent" | "plan").then(|| {
                 pb::RunInferenceSwitchModeToolConfig {
                     target_modes: SWITCH.into_iter().map(str::to_owned).collect(),
                 }
@@ -1350,6 +1374,37 @@ async fn start_recorder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The client fails the whole run when `vendor` is not one it knows, so
+    /// every plugin `provider_type` must fold into a recognised label while
+    /// the provider wire format keeps coming from the plugin's protocol.
+    #[test]
+    fn prompt_model_metadata_folds_plugin_vendors_into_known_labels() {
+        let cases = [
+            ("magpie", "DeepSeek V4.1", "openai"),
+            ("plugin", "GPT-6 Astra", "openai"),
+            ("", "GPT-6 Astra", "openai"),
+            ("anthropic", "Claude Opus 5.5", "anthropic"),
+            ("ANTHROPIC", "Claude Opus 5.5", "anthropic"),
+            ("messages", "Claude Opus 5.5", "anthropic"),
+            ("magpie", "Claude Sonnet 5.5", "anthropic"),
+            ("openai", "claude-4.5-sonnet", "anthropic"),
+        ];
+        for (vendor, display_name, expected) in cases {
+            let local = LocalModel {
+                display_name: display_name.into(),
+                vendor: vendor.into(),
+            };
+            let setup = run_setup(Some(&local), &[]);
+            let metadata =
+                setup.prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
+            assert_eq!(metadata.vendor, expected, "{vendor} / {display_name}");
+            assert_eq!(
+                metadata.prompt_version, "latest",
+                "{vendor} / {display_name}"
+            );
+        }
+    }
 
     #[test]
     fn invocation_cancellation_propagates_from_the_run() {
@@ -1624,6 +1679,82 @@ mod tests {
             config.model.map(|model| model.model_id),
             Some(SERVED_MODEL_ID.into())
         );
+    }
+
+    /// The client builds each turn's tool set and prompt from these rows, so
+    /// the shape has to match the official managed-local handshake: six rows,
+    /// a plan/agent switch on `agent` and `plan` only, and no per-mode
+    /// `AskQuestion` tool.
+    #[test]
+    fn agent_mode_configs_match_the_official_handshake() {
+        let configs = agent_mode_configs();
+        let modes: Vec<&str> = configs
+            .iter()
+            .map(|config| config.mode_id.as_str())
+            .collect();
+        assert_eq!(
+            modes,
+            ["agent", "chat", "plan", "debug", "triage", "multitask"]
+        );
+        assert!(
+            configs
+                .iter()
+                .all(|config| !config.enable_ask_question_tool)
+        );
+        for config in &configs {
+            let targets = config.switch_mode_tool_config.as_ref().map(|switch| {
+                switch
+                    .target_modes
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+            });
+            let expected =
+                matches!(config.mode_id.as_str(), "agent" | "plan").then(|| vec!["plan", "agent"]);
+            assert_eq!(targets, expected, "mode {}", config.mode_id);
+        }
+    }
+
+    /// A plugin model can be named anything, including a Composer slug, so the
+    /// family bits stay off no matter what the display name looks like. If
+    /// any of them ever turns true the client switches to Cursor's DSV3
+    /// prompt, tool names and MCP shape instead of this loop's.
+    #[test]
+    fn prompt_model_metadata_never_claims_a_composer_family() {
+        let models = [
+            "Composer 2.5 Fast",
+            "composer-2-6",
+            "Vega",
+            "Grok 4.6",
+            "Matterhorn",
+        ];
+        for display_name in models {
+            let local = LocalModel {
+                display_name: display_name.into(),
+                vendor: "openai".into(),
+            };
+            let setup = run_setup(Some(&local), &[]);
+            let request = pb::RunInferenceRunRequest::default();
+            let metadata = setup.prompt_model_metadata(&request, Some(200_000));
+            assert_eq!(metadata.vendor, "openai", "{display_name}");
+            assert_eq!(metadata.prompt_version, "latest", "{display_name}");
+            assert!(!metadata.is_composer1, "{display_name}");
+            assert!(!metadata.is_composer15, "{display_name}");
+            assert!(!metadata.is_composer2, "{display_name}");
+            assert!(!metadata.is_composer_matterhorn, "{display_name}");
+            assert!(!metadata.is_grok45_product_prompt, "{display_name}");
+            assert!(!metadata.is_grok46_product_prompt, "{display_name}");
+            assert!(!metadata.is_raw_training_slug, "{display_name}");
+            assert!(!metadata.use_dsv3_harness, "{display_name}");
+            assert!(
+                metadata.feature_flags.is_empty(),
+                "{display_name}: flags decide tool and prompt shape too"
+            );
+            // The handshake still names the served model, so this stays a
+            // metadata-bit decision rather than a downgraded run.
+            let ready = setup.run_ready_defaults(&request);
+            assert!(ready.resolved_model.is_some(), "{display_name}");
+        }
     }
 
     /// End to end over the local stream: the plugin id the run was started
