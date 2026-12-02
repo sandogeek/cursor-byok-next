@@ -39,6 +39,7 @@ cursor-byok-nsh/
     │   ├── PLUGIN_RUNTIME_VM.md   # 独立 QuickJS VM、oxc 编译、native 能力与验收
     │   ├── PLUGIN_PROTOCOL_ADAPTERS.md # 协议适配器下沉 Rust
     │   ├── LOCAL_LOOP.md          # local loop 服务端接入
+    │   ├── RUN_READY_PARITY.md    # RunReady 字段对齐上游：补/不补清单与落地顺序
     │   ├── MODEL_CALLS.md         # Magpie 调用记录
     │   ├── SYSTEM_SETTINGS.md     # 系统设置：端口 / 调用记录 / 外观 / 语言 / 数据目录
     │   ├── PLUGIN_DECLARATIVE_UI.md # 插件 View 声明式 UI 协议、白名单与 QuickJS UI VM

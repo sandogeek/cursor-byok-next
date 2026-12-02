@@ -128,7 +128,7 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 | 级别 | 差距 | 证据 | 落点 |
 |---|---|---|---|
 | P0 | `run_ready.prompt_model_metadata` 只有 8 个字段，`feature_flags` 全空 → 客户端全量 verbose prompt | 系统 prompt 9,834 vs 1,817 chars；工具 65.6KB vs 14.2KB；prompt tokens 31,196 vs 20,082 | `inference.rs:832` |
-| P0 | `response_info` 从未发送 | upstream frame 35；客户端兜底 `{id:"",messages:[]}` | `inference.rs:1044` 只做 `single_response` |
+| P0 | `response_info` 从未发送 | upstream frame 35；客户端兜底 `{id:"",messages:[]}` | `inference.rs:1104` 只做 `single_response` |
 | P0 | thinking 语义缺 `is_already_summarized` / `signature` / `model_name` | upstream frame 2–6 vs local 2–9 | 同上 |
 | P0 | `non_file_rules` 为空（本地 rules 目录为空，客户端 user rules 也未进 prompt） | upstream `<user_rules>` 6 块；本地 0 块 | `knowledge.rs:264` 只读本地 `rules/` |
 | P1 | 未广告 `request_compression` → 每轮全量请求；广告后需实现 zstd 解码 | 81,682 → 34,052；本地 122,600 | `inference.rs:677` |
@@ -140,14 +140,16 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 | P2 | `accepts_agent_events` / `accepts_tool_call_events` / `accepts_delta_invocations` 未开 → 无 `trackPromptTokens` 等事件、无 delta | upstream BidiAppend 有 2 条 `agent_event` + `client_heartbeat`；本地只有 `invoke_model` + `finish_run` | `inference.rs:766` |
 | — | `accepts_tool_call_events` **有意保持关闭**（不是待补项）：批次只在服务端统计用，本地 handler 不读，开了每次 `invoke_model` / `finish_run` 只多带明文批次字节 | 关掉完全静默，无 warn、无错误码 | `docs/protocol/aiserver-v1.md`「`accepts_tool_call_events`（field 15）」 |
 | — | `accepts_client_first_call_timings` / `_on_heartbeat` **有意保持关闭**（不是待补项）：两端 handler 都不读时序；开 23 还会多一条带 26 字段时序的心跳帧（不受 field 7 控制） | 关掉完全静默；本仓库不返回 `x-cursor-agent-transport-mode`，所以 http1 不会自动挡住 16 | `docs/protocol/aiserver-v1.md`「`accepts_client_first_call_timings`（field 16 / 23）」 |
-| P2 | proto 落后客户端一版（§4） | daemon `static $()` | `protocols/cursor/run_inference.proto` |
+| P2 | proto 落后客户端一版（§4） | daemon `static $()` | `protocols/cursor/run_inference.proto`；对齐取舍见 `apps/desktop/docs/RUN_READY_PARITY.md` |
 | ~~P3~~ | `agent_mode_configs[0].switch_mode_tool_config.target_modes`：本地 `["agent","chat","plan","debug","multitask"]`，upstream `["plan","agent"]` | 见 §1 | **已对齐**（`inference.rs` `agent_mode_configs()`，见 `docs/protocol/cursor-prompt-model-metadata.md` §8） |
 
 ---
 
 ## 6. 补齐时的两个约束
 
-1. **`feature_flags` 是「产品形态」开关，不是越多越好**。`compactShellDescription` 只对 IDE/CLI 本地 agent 生效；`dynamicToolProfile: "final"` 会把 MCP 从静态工具改成动态命名空间（我们的 `mcp_server_catalog` 就得换成 `<dynamic_tools>` 形态，工具执行依赖客户端 `CallDynamicTool`），`userMessageTimestamps` 会往每条 user 消息插 `<timestamp>`。这些必须按我们自己的模型/产品定位逐项实验，不能整包抄 upstream 的 grok 配置。
+逐字段的「补 / 不补」清单与落地顺序见 `apps/desktop/docs/RUN_READY_PARITY.md`；本节只留两项全局约束。
+
+1. **`feature_flags` 是「产品形态」开关，不是越多越好**。`compactShellDescription` 只对 IDE/CLI 本地 agent 生效；`dynamicToolProfile: "final"` 会把 MCP 从静态工具改成动态命名空间（我们的 `mcp_server_catalog` 就得换成 `<dynamic_tools>` 形态，工具执行依赖客户端 `CallDynamicTool`），`userMessageTimestamps` 会往每条 user 消息插 `<timestamp>`。这些必须按我们自己的模型/产品定位逐项实验，不能整包抄 upstream 的 grok 配置。注意它同时是 `promptConfig` 的开关：`feature_flags` 为空时客户端不构造 `promptConfig`，`enable_line_numbers` / `use_sparse_read_line_numbers` / `loop_nudge` 写了也不生效。
 2. **这些字段都在 prompt 前缀里**，`docs/protocol/cursor-prompt-model-metadata.md` 已经写明派生规则只能依赖稳定的模型配置，不能按请求/回合变化，否则 prefix cache 失效；本地目前 `run_ready` 每 run 一次、天然稳定，补字段时保持这个性质。
 
 如果需要，我可以把这份对照（附解码脚本与帧级证据）整理进 `docs/protocol/` 的对应文件，再按 P0→P1 拆成可执行的改动。
