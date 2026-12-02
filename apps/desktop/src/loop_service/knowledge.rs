@@ -1,4 +1,14 @@
-//! Local Cursor user rules, stored as markdown plus a JSON sidecar.
+//! Cursor user rules: an upstream-first markdown mirror with an offline journal.
+//!
+//! Every knowledge-base mutation replays pending writes before trying upstream.
+//! Successful list responses replace the local mirror; unavailable upstreams
+//! leave the journal intact for a later request. `RunReady` reads this same
+//! store, so an online list is enough for subsequent local runs to see rules.
+//!
+//! The ownership boundary differs from upstream's axum handlers: all disk work
+//! runs on the blocking pool. An operation lock covers replay, upstream I/O and
+//! the resulting write; a separate disk lock serializes blocking pool access,
+//! including `RunReady` reads, without reacquiring the caller's operation lock.
 
 use std::{
     collections::BTreeMap,
@@ -12,6 +22,21 @@ use crate::{Error, Result, protocol::proto::agent::v1 as pb};
 
 const META_FILE: &str = "meta.json";
 const RULE_EXTENSION: &str = "md";
+const LOCAL_ID_PREFIX: &str = "local-";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum JournalOp {
+    Add,
+    Update,
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct JournalEntry {
+    pub op: JournalOp,
+    pub id: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuleRecord {
@@ -27,6 +52,8 @@ pub struct RuleRecord {
 struct Meta {
     #[serde(default)]
     rules: BTreeMap<String, RuleMeta>,
+    #[serde(default)]
+    journal: Vec<JournalEntry>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -125,7 +152,7 @@ impl RuleStore {
     ///
     /// Fails when `id` is not a valid rule id, or the file or metadata index
     /// cannot be written.
-    pub fn remove(&self, id: &str) -> Result<()> {
+    pub(crate) fn remove(&self, id: &str) -> Result<()> {
         validate_id(id)?;
         remove_file_if_exists(&self.rule_path(id))?;
         let mut meta = self.read_meta();
@@ -133,6 +160,104 @@ impl RuleStore {
             self.write_meta(&meta)?;
         }
         Ok(())
+    }
+
+    /// Replaces a locally-created id with the id assigned by upstream, including
+    /// any later journal entries for the same rule.
+    pub(crate) fn promote(&self, old_id: &str, new_id: &str) -> Result<()> {
+        validate_id(old_id)?;
+        validate_id(new_id)?;
+        std::fs::rename(self.rule_path(old_id), self.rule_path(new_id))?;
+        let mut meta = self.read_meta();
+        if let Some(rule) = meta.rules.remove(old_id) {
+            meta.rules.insert(new_id.into(), rule);
+        }
+        for entry in &mut meta.journal {
+            if entry.id == old_id {
+                entry.id = new_id.into();
+            }
+        }
+        self.write_meta(&meta)
+    }
+
+    /// Replaces the mirror after a complete upstream list. Callers hold the
+    /// store lock and only do this after the journal has drained, so pending
+    /// local writes cannot be overwritten by the response.
+    pub(crate) fn replace_all(&self, records: &[RuleRecord]) -> Result<()> {
+        let mut meta = self.read_meta();
+        meta.rules.clear();
+        for record in records {
+            validate_id(&record.id)?;
+            crate::atomic::write(&self.rule_path(&record.id), record.knowledge.as_bytes())?;
+            meta.rules.insert(record.id.clone(), RuleMeta::from(record));
+        }
+        for entry in std::fs::read_dir(&self.root)? {
+            let path = entry?.path();
+            if path.extension().and_then(|value| value.to_str()) != Some(RULE_EXTENSION) {
+                continue;
+            }
+            let keep = path
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .is_some_and(|id| meta.rules.contains_key(id));
+            if !keep {
+                remove_file_if_exists(&path)?;
+            }
+        }
+        self.write_meta(&meta)
+    }
+
+    pub(crate) fn journal_front(&self) -> Option<JournalEntry> {
+        self.read_meta().journal.into_iter().next()
+    }
+
+    pub(crate) fn pop_journal(&self) -> Result<()> {
+        let mut meta = self.read_meta();
+        if !meta.journal.is_empty() {
+            meta.journal.remove(0);
+            self.write_meta(&meta)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_add(&self, id: &str) -> Result<()> {
+        let mut meta = self.read_meta();
+        meta.journal.push(JournalEntry {
+            op: JournalOp::Add,
+            id: id.into(),
+        });
+        self.write_meta(&meta)
+    }
+
+    pub(crate) fn record_update(&self, id: &str) -> Result<()> {
+        let mut meta = self.read_meta();
+        if journal_contains(&meta.journal, id, JournalOp::Add) {
+            // Replaying add reads the latest file, so a second update is redundant.
+            return Ok(());
+        }
+        let op = if id.starts_with(LOCAL_ID_PREFIX) {
+            JournalOp::Add
+        } else {
+            JournalOp::Update
+        };
+        if !journal_contains(&meta.journal, id, op) {
+            meta.journal.push(JournalEntry { op, id: id.into() });
+            self.write_meta(&meta)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_remove(&self, id: &str) -> Result<()> {
+        let mut meta = self.read_meta();
+        let never_synced = journal_contains(&meta.journal, id, JournalOp::Add);
+        meta.journal.retain(|entry| entry.id != id);
+        if !never_synced && !id.starts_with(LOCAL_ID_PREFIX) {
+            meta.journal.push(JournalEntry {
+                op: JournalOp::Remove,
+                id: id.into(),
+            });
+        }
+        self.write_meta(&meta)
     }
 
     fn rule_path(&self, id: &str) -> PathBuf {
@@ -193,6 +318,10 @@ impl From<&RuleRecord> for RuleMeta {
     }
 }
 
+fn journal_contains(journal: &[JournalEntry], id: &str, op: JournalOp) -> bool {
+    journal.iter().any(|entry| entry.id == id && entry.op == op)
+}
+
 fn timestamp(created_at: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(created_at).map_or(0, |time| time.timestamp_millis())
 }
@@ -241,7 +370,10 @@ impl std::fmt::Debug for KnowledgeService {
 
 struct Inner {
     store: RuleStore,
+    /// Serializes replay, upstream I/O and the resulting local write.
     lock: tokio::sync::Mutex<()>,
+    /// A separate disk lock: `run` is called while `lock` is already held.
+    disk_lock: tokio::sync::Mutex<()>,
 }
 
 impl KnowledgeService {
@@ -255,6 +387,7 @@ impl KnowledgeService {
             inner: Arc::new(Inner {
                 store: RuleStore::open(root)?,
                 lock: tokio::sync::Mutex::new(()),
+                disk_lock: tokio::sync::Mutex::new(()),
             }),
         })
     }
@@ -273,6 +406,7 @@ impl KnowledgeService {
             .into_iter()
             .filter(|record| !record.knowledge.trim().is_empty())
             .map(|record| pb::CursorRule {
+                full_path: record.id,
                 content: record.knowledge,
                 source: i32::from(pb::CursorRuleSource::User),
                 ..Default::default()
@@ -280,17 +414,23 @@ impl KnowledgeService {
             .collect()
     }
 
-    /// Runs one store operation under the write lock, on the blocking pool: rule
-    /// files and the metadata index are filesystem work that must not occupy an
-    /// async worker.
-    pub(crate) async fn run<F, T>(&self, operation: F) -> Result<T>
+    /// Serializes a complete knowledge-base operation. The caller holds this
+    /// guard across replay and upstream I/O; individual filesystem steps still
+    /// go through `run`, which dispatches them to the blocking pool.
+    pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.lock.lock().await
+    }
+
+    /// Runs one filesystem step of the operation holding the store lock. The
+    /// blocking pool owns all directory and file I/O, never an async worker.
+    pub async fn run<F, T>(&self, operation: F) -> Result<T>
     where
         F: FnOnce(&RuleStore) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
-            let _guard = inner.lock.blocking_lock();
+            let _guard = inner.disk_lock.blocking_lock();
             operation(&inner.store)
         })
         .await
@@ -334,6 +474,28 @@ mod tests {
         store.remove("200").unwrap();
         assert!(store.get("200").unwrap().is_none());
         assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn local_cursor_rules_keep_their_identity_and_user_source() {
+        let root = tempfile::tempdir().unwrap();
+        let service = KnowledgeService::with_root(root.path().join("rules")).unwrap();
+        service
+            .run(|store| {
+                store.upsert(&record(
+                    "local-rule",
+                    "使用中文输出结果",
+                    "2026-01-01T00:00:00.000Z",
+                ))?;
+                store.upsert(&record("blank", " \n ", "2026-02-01T00:00:00.000Z"))
+            })
+            .await
+            .unwrap();
+        let rules = service.local_cursor_rules().await;
+        assert_eq!(rules.len(), 1, "blank rules must not reach the prompt");
+        assert_eq!(rules[0].full_path, "local-rule");
+        assert_eq!(rules[0].content, "使用中文输出结果");
+        assert_eq!(rules[0].source, i32::from(pb::CursorRuleSource::User));
     }
 
     #[test]

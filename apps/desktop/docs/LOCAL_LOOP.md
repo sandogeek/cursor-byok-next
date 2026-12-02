@@ -30,7 +30,8 @@ cursor-byok/server/src/                         apps/desktop/src/
 ├── cursor/services/server_config.rs            backend/server_config.rs     40  http2_config=FORCE_ALL_DISABLED
 ├── cursor/services/compatibility.rs            backend/compatibility.rs     71  空 unary stub（三个元数据 RPC 合一）
 ├── cursor/services/model_catalog.rs            backend/catalog.rs          616  Magpie 并入 picker
-└── cursor/services/knowledge/                  backend/knowledge.rs        532  本地 md CRUD，无 journal（读写走 spawn_blocking）
+├── cursor/services/knowledge/store.rs           loop_service/knowledge.rs   509  md + meta.json、journal、两锁分工与 RunReady 投影
+└── cursor/services/knowledge/{mod,sync}.rs      backend/knowledge.rs        738  上游优先 RPC、journal 回放与完整列表镜像
 ```
 
 行数为 `wc -l` 实测，含测试和空行、不含生成代码。proto 由 `apps/desktop/build.rs` 从 `protocols/cursor/{agent_v1,run_inference}.proto` 编译；`aiserver_v1.proto` 不全量编译（重复消息名），Bidi / IsConnected 手写，schema 用字符串断言守住。
@@ -70,7 +71,7 @@ Local serve()
 |---|---|---|---|---|
 | 1 | Provider | 内置 OpenAI/Anthropic HTTP + Magpie | Magpie `provider.invoke` + 宿主协议适配器 | AGENTS.md：不做 engine；标准协议在 `plugins/adapters/`，见 `PLUGIN_PROTOCOL_ADAPTERS.md` |
 | 2 | AgentService/Run* | 有 RunSSE handler + RunEngine | 不进白名单，无 handler | backend loop 需要 engine；local loop 拒绝的 turn 必须仍可达官方 |
-| 3 | 知识库 | 上游优先 + journal 回放 | 只本地 md CRUD | 本仓库不做 journal 同步；读失败返回空列表，不阻断 RunInference |
+| 3 | 知识库 | 上游优先 + 本地 md 镜像 + journal 回放 | 同步策略相同；`RunReady.non_file_rules` 从同一规则存储投影，带规则 id 与 `USER` 来源 | Cursor 云端全局 / 团队规则不属于 KnowledgeBase memories，不能当作本地目录缺失的回归；读失败返回空列表，不阻断 RunInference |
 | 4 | WriteGitCommitMessage | 可配本地模型生成 | 一律转发官方 | 没有 commit settings / Store |
 | 5 | 模型目录 | SQLite 内置模型 + 插件模型 merge | 只 merge Magpie | 没有内置模型表 |
 | 6 | 调用记录 | CallRecorder + SQLite | `calls/` + Magpie 首个 HTTP 观测 | 见 `MODEL_CALLS.md`；只记录本地 Magpie，不记录官方模型 |
@@ -87,7 +88,7 @@ Local serve()
 | 17 | 重放历史上限 | 重放缓冲不设上限，随 Run 增长 | `OutputHub` 只保留最近 `MAX_REPLAY_FRAMES`（4096）帧，更早的帧计入 `dropped_frames`；服务端 10s `Heartbeat` 走 `emit_live` 不入历史 | 订阅者迟到时重放整条流是常态；无上限的历史让一个没人读的 Run 一直占内存，且心跳不应挤占重放窗口 |
 | 18 | 适配器工具累积 | 每个适配器各自维护 `ToolState` 与 `update_tool`，`Chat` 用 `String`、`Responses` 用 `Option<String>` + `ended` | 统一为 `adapters/tools.rs` 的 `ToolState`：`merge_call_id`/`merge_name` 处理片段，`take_start`/`take_arguments_delta`/`take_end` 各自只在未发出时返回事件 | 两种协议对同一件事（何时发 start / 参数增量 / end）的簿记只写一次；`String` 与 `Option` 的差异由空值判定吸收，事件序列不变 |
 | 19 | local loop 白名单 | 白名单与路由表各一份 | `backend::PROVIDED_PATHS` 是唯一来源，`harness::proxy::is_local_path` 查它 | 漂移时请求直通官方且无任何报错；合成一份后，加路由就自动可被改写 |
-| 20 | 知识库读写的执行线程 | axum handler 里直接同步读目录与文件 | 每次操作一次 `spawn_blocking`，锁也在阻塞线程内获取 | `read_dir` + 逐文件 `read_to_string` 在 async worker 上会占住运行时线程；锁改 `blocking_lock` 后不再与 async 任务争用 |
+| 20 | 知识库读写的执行线程与锁 | axum handler 持有单一异步锁，锁内直接同步读目录与文件 | 操作锁覆盖回放、上游 I/O 和最终写入；磁盘锁在 `spawn_blocking` 内保护文件与 `meta.json`，`RunReady` 也经磁盘锁读取 | 磁盘 I/O 不占 async worker；操作锁持有时不能在同一线程重入，磁盘锁因此独立，回放与写入也不会越过彼此 |
 | 21 | 转发请求的公共准备 | `forward_request` 与 `forward_buffered` 各写一遍路径/头部处理 | 抽 `PreparedUpstream::new` | 两份代码一旦有一边漏删 hop-by-hop 头，同一个字段会在一条路径上泄漏到上游 |
 | 22 | 计数饱和转换 | 五处私有 `as_i64` / `i32_tokens` / `count_i32` / `saturating_u32` | 统一 `src/saturating.rs` | 同名函数五份，其中一份把超限值变成 `None`、其余饱和到上限；“超限时消失还是饱和”必须是一个决定 |
 | 23 | 数据目录 | `harness::data_dir()` 被 backend / plugins / calls 反向依赖 | 独立 `src/storage.rs` | 取一个路径不该让四个模块依赖接管层；harness 只是它的一个调用方 |
@@ -100,6 +101,10 @@ Local serve()
 | 30 | 后端启动的失败重试 | 启动失败后状态停在不可再试 | 失败后回到 `Idle`，下一次 `status()` / `setEnabled` 会重试 | 应用可以在引擎尚未就绪时被调用；一次失败不该让 local loop 永久关着 |
 | 31 | 握手超时 | `wait_route` 无限等；从未订阅的本地 Run 只靠 300s 读流宽限，而宽限只在 `Subscription::drop` 上 | `wait_route` 30s 超时返回 `Error::Timeout`；本地 Run 创建后 30s 无人订阅则走断开清理，`FinishRun` 后若仍无订阅也删 route | Cursor `StallDetector` 默认 30s；SSE 等不到 route 或 BidiAppend 开了 Run 却从不订阅时，不能静默挂起或把 `serve` / 插件 HTTP 留到进程结束 |
 | 32 | picker 标签 | 每个插件模型带一个 `model_picker_badges` 标签（`VARIANT_ACCENT`，蓝底显示插件名） | 结构照 proto 声明，但不填内容（`Vec::new()`） | picker 每一行都挂同一个蓝标签，既不是状态也不是需要扫描的分类，只是重复模型来源；来源已由 `plugin:` id、vendor 与分组表达。字段保留是为了 wire schema 与上游一致，删字段会让「官方带标签的模型」这类差异无从对照 |
+
+## 知识库同步边界
+
+四个 KnowledgeBase RPC 在操作锁内先顺序回放 journal，再访问上游。不可达、非 2xx 或响应无法解码时保留 journal，降级本地；上游明确 `success: false` 时丢弃该条日志，避免永久阻塞。在线新增保存上游 id；离线新增使用 `local-*`，恢复后先推 Add，再同步替换规则文件、metadata 和 journal 中的 id。只有完整且成功的 List 才覆盖镜像，带 `git_origin` 的列表不覆盖。journal 压缩遵循上游：离线 Add 后 Update 只留 Add，Add 后 Remove 取消，重复 Update 合并，已同步规则的 Remove 保留。
 
 ## 必须保持的不变量
 
@@ -124,7 +129,6 @@ Local serve()
 - backend-loop fail-fast 草案（`docs/protocol/cursor-backend-loop-interception.md`）
 - 真 HTTP/2 bidi `RunInference`、Poll、WebSocket
 - 内置 OpenAI/Anthropic HTTP provider
-- 知识库上游回放
 - 官方 Cursor 追踪、外部 API 调用记录、首页用量概览（Magpie local loop 记录见 `MODEL_CALLS.md`）
 
 ## 验证
@@ -134,4 +138,4 @@ cargo test -p nsh-app-cursor-byok-next --lib
 cd apps/desktop && nsh check && nsh test
 ```
 
-`plugin_model_starts_a_local_inference_run` 覆盖：`plugin:` id 的 BidiAppend 开本地 Run，RunInferenceSSE 立刻给出 `RunReady`。`wait_route_times_out_when_no_bidi_append_arrives` / `a_local_run_without_a_subscriber_expires_after_the_handshake` / `subscribing_before_the_handshake_deadline_keeps_the_run` / `finishing_an_unsubscribed_run_forgets_its_route` 用虚拟时钟覆盖握手超时、从未订阅的回收、订阅后保活，以及未订阅 `FinishRun` 删 route。`the_last_subscription_cancels_a_disconnected_run_after_its_grace_period` 用虚拟时钟覆盖重连与超时清理；`magpie_invocation_serializes_files_per_protocol` 与 `magpie_invocation_propagates_cancellation` 走真实 QuickJS 插件 + 本地假网关，验证 Responses / Chat 的 PDF、Messages 的纯文本文档，以及取消后关闭上游 HTTP。`magpie_invocation_marks_resource_invalid_on_http_401` 覆盖鉴权失败把资源标为 `invalid`。`magpie_invoke_frame_does_not_include_or_grow_with_the_model_body` 固定模型 / 资源 / 等长 ID，比较短历史、长历史和 1 MiB 附件的 `provider.invoke` 帧：帧大小不变，且无正文、工具定义或附件标记，标准路径 SDK 投影次数为 0。`magpie_catalog_through_quickjs` 继续覆盖模型目录 worker 路径；协议请求体与 SSE 等价性见 `PLUGIN_PROTOCOL_ADAPTERS.md`。真实 Cursor + 已配置 Magpie 网关的端到端 turn 仍需单独验收。
+`plugin_model_starts_a_local_inference_run` 覆盖：`plugin:` id 的 BidiAppend 开本地 Run，RunInferenceSSE 立刻给出 `RunReady`，其中本地 `local-always.md` 投影为带 id、`USER` 来源和正文的 `non_file_rules`；`local_cursor_rules_keep_their_identity_and_user_source` 同时覆盖空白规则过滤。`wait_route_times_out_when_no_bidi_append_arrives` / `a_local_run_without_a_subscriber_expires_after_the_handshake` / `subscribing_before_the_handshake_deadline_keeps_the_run` / `finishing_an_unsubscribed_run_forgets_its_route` 用虚拟时钟覆盖握手超时、从未订阅的回收、订阅后保活，以及未订阅 `FinishRun` 删 route。`the_last_subscription_cancels_a_disconnected_run_after_its_grace_period` 用虚拟时钟覆盖重连与超时清理；`magpie_invocation_serializes_files_per_protocol` 与 `magpie_invocation_propagates_cancellation` 走真实 QuickJS 插件 + 本地假网关，验证 Responses / Chat 的 PDF、Messages 的纯文本文档，以及取消后关闭上游 HTTP。`magpie_invocation_marks_resource_invalid_on_http_401` 覆盖鉴权失败把资源标为 `invalid`。`magpie_invoke_frame_does_not_include_or_grow_with_the_model_body` 固定模型 / 资源 / 等长 ID，比较短历史、长历史和 1 MiB 附件的 `provider.invoke` 帧：帧大小不变，且无正文、工具定义或附件标记，标准路径 SDK 投影次数为 0。`magpie_catalog_through_quickjs` 继续覆盖模型目录 worker 路径；协议请求体与 SSE 等价性见 `PLUGIN_PROTOCOL_ADAPTERS.md`。知识库测试另覆盖 journal 压缩、离线 id 提升、完整镜像删除陈旧规则、在线 List 写入镜像并供 `local_cursor_rules()` 读取、过滤 List 不覆盖镜像，以及真实回环端口上离线 Add → 恢复后先回放 Add → 提升 id → 更新镜像。全部使用临时目录和回环假上游或已关闭端口，不访问真实账号。

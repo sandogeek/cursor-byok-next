@@ -602,6 +602,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let plugins = PluginHost::for_test(root.path()).unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
+        std::fs::write(
+            root.path().join("rules").join("local-always.md"),
+            "使用中文输出结果",
+        )
+        .unwrap();
         let router = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
         append(
             &router,
@@ -644,10 +649,16 @@ mod tests {
             .expect("stream started")
             .unwrap();
         let ready: pb::RunInferenceServerMessage = protocol::decode_unary(&frame).unwrap();
-        assert!(matches!(
-            ready.message,
-            Some(pb::run_inference_server_message::Message::RunReady(_))
-        ));
+        let Some(pb::run_inference_server_message::Message::RunReady(ready)) = ready.message else {
+            panic!("expected RunReady");
+        };
+        assert_eq!(ready.non_file_rules.len(), 1);
+        assert_eq!(ready.non_file_rules[0].full_path, "local-always");
+        assert_eq!(ready.non_file_rules[0].content, "使用中文输出结果");
+        assert_eq!(
+            ready.non_file_rules[0].source,
+            i32::from(agent::CursorRuleSource::User)
+        );
     }
 
     #[tokio::test]

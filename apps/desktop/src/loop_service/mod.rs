@@ -8,4 +8,4 @@ mod project;
 mod subagent_models;
 
 pub(crate) use inference::{InferenceRoute, InferenceService, decode_append};
-pub(crate) use knowledge::{KnowledgeService, RuleRecord, RuleStore};
+pub(crate) use knowledge::{JournalEntry, JournalOp, KnowledgeService, RuleRecord, RuleStore};

@@ -44,6 +44,16 @@ fn upstream_client() -> reqwest::Client {
     }
 }
 
+impl CursorProxy {
+    #[cfg(test)]
+    pub(crate) fn at(upstream: &str) -> Self {
+        Self {
+            client: upstream_client(),
+            upstream: upstream.trim_end_matches('/').into(),
+        }
+    }
+}
+
 impl Default for CursorProxy {
     fn default() -> Self {
         Self {
