@@ -105,6 +105,10 @@
   width: 180px;
 }
 
+.route-column {
+  width: 84px;
+}
+
 .method-column {
   width: 72px;
 }
@@ -163,6 +167,30 @@
 
 .request-id-text {
   color: #8bc2cc;
+}
+
+.route-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.route-badge.local {
+  border-color: #376858;
+  background: var(--accent-soft);
+  color: #bce8d9;
+}
+
+.route-badge.upstream {
+  border-color: #3b5360;
+  background: #1f2b31;
+  color: #93c4d6;
 }
 
 .empty-state {

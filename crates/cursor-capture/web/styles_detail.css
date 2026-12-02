@@ -123,6 +123,37 @@
   font-size: 11px;
 }
 
+.panel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  margin-right: 8px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.panel-toggle[hidden] {
+  display: none;
+}
+
+.panel-toggle:not([hidden]) + .copy-button {
+  margin-left: 0;
+}
+
+.panel-toggle input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.panel-toggle:has(input:checked) {
+  color: #bce8d9;
+}
+
 .panel-content {
   min-height: 0;
   overflow: auto;

@@ -49,8 +49,13 @@
         </label>
         <div id="endpoint-filter" class="segmented-control" role="group" aria-label="接口过滤" data-i18n-aria-label="filters.endpoint">
           <button class="active" type="button" data-value="all" data-i18n="filters.all">全部</button>
-          <button type="button" data-value="runsse">RunSSE</button>
+          <button type="button" data-value="runinferencesse">RunInferenceSSE</button>
           <button type="button" data-value="bidiappend">BidiAppend</button>
+        </div>
+        <div id="route-filter" class="segmented-control" role="group" aria-label="来源过滤" data-i18n-aria-label="filters.route">
+          <button class="active" type="button" data-value="all" data-i18n="filters.all">全部</button>
+          <button type="button" data-value="local">Local</button>
+          <button type="button" data-value="upstream">Upstream</button>
         </div>
         <details id="bidi-message-filter" class="multi-select-filter" hidden>
           <summary data-i18n="filters.allMessageTypes">全部消息类型</summary>
@@ -77,6 +82,7 @@
                 <th data-i18n="table.url">网址</th>
                 <th class="request-id-column">Request ID</th>
                 <th class="kind-column" data-i18n="table.message">消息</th>
+                <th class="route-column" data-i18n="table.route">来源</th>
                 <th class="method-column" data-i18n="table.method">方法</th>
                 <th class="code-column" data-i18n="table.status">状态</th>
                 <th class="size-column" data-i18n="table.response">响应</th>
@@ -119,6 +125,10 @@
                   <button type="button" data-tab="frames" data-i18n="tabs.frames">帧</button>
                   <button type="button" data-tab="raw" data-i18n="tabs.raw">原始</button>
                 </nav>
+                <label id="hide-heartbeat-label" class="panel-toggle" hidden>
+                  <input id="hide-heartbeat-checkbox" type="checkbox" />
+                  <span data-i18n="frames.hideHeartbeat">隐藏 heartbeat</span>
+                </label>
                 <button class="copy-button" type="button" data-copy-side="response" title="复制" data-i18n="actions.copy" data-i18n-title="actions.copy">复制</button>
               </div>
               <div id="response-content" class="panel-content"></div>

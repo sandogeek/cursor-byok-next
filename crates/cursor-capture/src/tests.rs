@@ -22,7 +22,7 @@ use crate::decode::{
     streaming_request_message_type, streaming_response_message_type,
 };
 use crate::store::ExchangeStore;
-use crate::types::{Exchange, ExchangeState, ExchangeSummary, Payload};
+use crate::types::{Exchange, ExchangeRoute, ExchangeState, ExchangeSummary, Payload};
 
 #[test]
 fn loopback_address_is_required() {
@@ -42,14 +42,14 @@ fn snake_case_matches_upstream() {
 }
 
 #[test]
-fn run_sse_uses_hardcoded_stream_types() {
+fn run_inference_sse_uses_reflected_stream_types() {
     assert_eq!(
-        streaming_request_message_type("/agent.v1.AgentService/RunSSE").as_deref(),
+        streaming_request_message_type("/aiserver.v1.InferenceService/RunInferenceSSE").as_deref(),
         Some("aiserver.v1.BidiRequestId")
     );
     assert_eq!(
-        streaming_response_message_type("/agent.v1.AgentService/RunSSE").as_deref(),
-        Some("agent.v1.AgentServerMessage")
+        streaming_response_message_type("/aiserver.v1.InferenceService/RunInferenceSSE").as_deref(),
+        Some("aiserver.v1.RunInferenceServerMessage")
     );
 }
 
@@ -181,18 +181,19 @@ fn sample_exchange(id: &str, conversation_id: &str, request_id: &str) -> Exchang
             id: id.into(),
             started_at: Utc::now(),
             method: "POST".into(),
-            url: "https://api2.cursor.sh/agent.v1.AgentService/RunSSE".into(),
+            url: "https://api2.cursor.sh/aiserver.v1.InferenceService/RunInferenceSSE".into(),
             host: "api2.cursor.sh".into(),
-            path: "/agent.v1.AgentService/RunSSE".into(),
+            path: "/aiserver.v1.InferenceService/RunInferenceSSE".into(),
             status: Some(200),
             state: ExchangeState::Completed,
+            route: ExchangeRoute::Local,
             duration_ms: 12,
             request_bytes: 4,
             response_bytes: 8,
             request_id: request_id.into(),
             conversation_id: conversation_id.into(),
             request_kind: "run_request".into(),
-            response_kind: "text".into(),
+            response_kind: "invocation_response".into(),
             frame_count: 1,
             error: None,
         },
@@ -206,15 +207,22 @@ fn store_associates_conversation_by_request_id() {
     let dir = TempDir::new().unwrap();
     let store = ExchangeStore::persistent(dir.path().join("capture.db"), 20).unwrap();
     let _ = store.create(sample_exchange("1", "conv-a", "req-a"));
-    let id = store.create(sample_exchange("2", "", ""));
+    // Creating an exchange with an already-seen request_id associates it right away.
+    let immediate = store.create(sample_exchange("2", "", "req-a"));
+    assert_eq!(
+        store.get("2").unwrap().unwrap().summary.conversation_id,
+        "conv-a"
+    );
+    drop(immediate);
+    let id = store.create(sample_exchange("3", "", ""));
     store.update(&id, |exchange| {
         exchange.summary.request_id = "req-a".into();
     });
-    let two = store.get("2").unwrap().unwrap();
-    assert_eq!(two.summary.conversation_id, "conv-a");
+    let three = store.get("3").unwrap().unwrap();
+    assert_eq!(three.summary.conversation_id, "conv-a");
     let conversations = store.conversations().unwrap();
     assert_eq!(conversations.len(), 1);
-    assert_eq!(conversations[0].exchange_count, 2);
+    assert_eq!(conversations[0].exchange_count, 3);
 }
 
 #[test]

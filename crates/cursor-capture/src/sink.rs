@@ -6,7 +6,7 @@
 //! only hand over a bounded job, and this thread runs it: it owns the decode
 //! state and the store write, and it is the only place that blocks.
 
-use std::sync::mpsc::{SyncSender, TrySendError};
+use tokio::sync::mpsc::{Sender, channel, error::TrySendError};
 
 /// How many capture jobs may queue before the forwarding path stops capturing.
 ///
@@ -21,17 +21,17 @@ pub(super) type CaptureJob = Box<dyn FnOnce() + Send + 'static>;
 /// Hands capture work to the background thread.
 #[derive(Clone, Debug)]
 pub(super) struct CaptureSink {
-    jobs: SyncSender<CaptureJob>,
+    jobs: Sender<CaptureJob>,
 }
 
 impl CaptureSink {
     /// Starts the sink thread; it stops when every [`CaptureSink`] clone is gone.
     pub(super) fn start() -> Self {
-        let (jobs, receiver) = std::sync::mpsc::sync_channel::<CaptureJob>(CAPTURE_QUEUE_JOBS);
+        let (jobs, mut receiver) = channel::<CaptureJob>(CAPTURE_QUEUE_JOBS);
         std::thread::Builder::new()
             .name("cursor-capture-store".into())
             .spawn(move || {
-                while let Ok(job) = receiver.recv() {
+                while let Some(job) = receiver.blocking_recv() {
                     job();
                 }
             })
@@ -44,7 +44,7 @@ impl CaptureSink {
     pub(super) fn submit(&self, job: CaptureJob) -> bool {
         match self.jobs.try_send(job) {
             Ok(()) => true,
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Full(_) | TrySendError::Closed(_)) => false,
         }
     }
 

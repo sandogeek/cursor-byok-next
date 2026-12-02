@@ -1,9 +1,9 @@
 # 移植记录：Cursor 协议调试器（Go cursor-capture → Rust）
 
 上游实现：`cursor-byok/support/cursor-capture/`（2338 行 Go + 2179 行原版 web，无 Go 单测）。
-本移植：`crates/cursor-capture/`（3219 行 Rust，含单测 + 188 行 build.rs；web 原样拷贝 2179 行）。
+本移植：`crates/cursor-capture/`（5059 行 Rust，含单测 + 204 行 build.rs；web 适配 local loop，2306 行）。
 
-范围原来只有一件事：**独立进程把 Cursor API 流量转到 `api2.cursor.sh`，边转发边抓包，并用原版调试页查看**。独立 CLI 仍是这个模型（不改 harness MITM，不重写 web）。桌面应用可在可选 Cargo feature `cursor-capture` 下把同一套存储和调试页编进 backend，见文末「桌面接入」。
+范围原来只有一件事：**独立进程把 Cursor API 流量转到 `api2.cursor.sh`，边转发边抓包，并用调试页查看**。独立 CLI 仍是这个模型（不改 harness MITM）。桌面应用在可选 Cargo feature `cursor-capture` 下把同一套流式抓包管线接入 `harness/proxy.rs` MITM `CursorRelay`，调试页挂在 backend 同一端口的 `/__debuger__/`，见文末「桌面接入」。
 
 ## 目录映射
 
@@ -24,20 +24,22 @@ cursor-byok/support/cursor-capture/
 crates/cursor-capture/
 ├── src/
 │   ├── main.rs         114 行  CLI（`--no-open`）
-│   ├── lib.rs           16 行  模块入口
+│   ├── lib.rs           25 行  模块入口
 │   ├── config.rs       152 行  回环地址与默认值
-│   ├── types.rs        242 行  JSON 契约
-│   ├── capture.rs      222 行  http_body 限长拷贝与收尾状态
-│   ├── decode.rs      1180 行  Connect 帧 + prost-reflect
-│   ├── store.rs        693 行  捕获编号、内存窗口 + rusqlite
-│   ├── proxy.rs        657 行  axum 转发 + 捕获
-│   ├── web.rs          186 行  原版 API / SSE / rust-embed
-│   └── tests.rs        453 行  解码 / 存储 / 流式转发 / 调试 API
-├── build.rs            188 行  清洗提取 proto 再编 FileDescriptorSet
-└── web/               2179 行  原样拷贝上游页面
+│   ├── types.rs        256 行  JSON 契约（含 ExchangeRoute）
+│   ├── capture.rs      224 行  http_body 限长拷贝与收尾状态
+│   ├── decode.rs      1322 行  Connect 帧 + prost-reflect
+│   ├── record.rs       901 行  统一实时流式抓包管线（Recorder / Tee）
+│   ├── sink.rs          98 行  后台单线程有界队列
+│   ├── store.rs        913 行  捕获编号、内存窗口 + rusqlite
+│   ├── proxy.rs        271 行  axum 转发（委托 Recorder）
+│   ├── web.rs          229 行  调试 API / SSE / rust-embed
+│   └── tests.rs        554 行  解码 / 存储 / 流式转发 / 调试 API
+├── build.rs            204 行  清洗提取 proto 再编 FileDescriptorSet
+└── web/               2306 行  调试界面（已适配 local loop）
 ```
 
-行数为 `wc -l` 实测。web 两侧字节级相同，不计入 Rust 差异。
+行数为 `wc -l` 实测。web 在原版基础上已移除 `RunSSE` 过滤并适配 `RunInferenceSSE`、`Local`/`Upstream` 来源筛选与隐藏 `heartbeat` 帧开关。
 
 ## 差异清单
 
@@ -86,8 +88,8 @@ crates/cursor-capture/
 | 调试页在 `/__debuger__/`，其余路径转发上游 | `server.go` mux | `proxy.rs` nest + fallback |
 | 敏感头脱敏为 `[已隐藏]` | `isSensitiveHeader` | 同名单 |
 | 单向载荷上限 2MiB，帧上限 2000 | `types.go` 默认值 | 同 |
-| RunSSE 请求帧是 `aiserver.v1.BidiRequestId`，响应帧是 `agent.v1.AgentServerMessage` | `decode.go` | 同，有单测 |
-| 抓包同时覆盖两条 loop：`RunSSE`（backend loop）与 `RunInferenceSSE` / `BidiAppend`（local loop） | `decode.go` 硬编码 RunSSE，其余走通用 descriptor | 同；哪条 loop 归哪个方法见 `docs/protocol/cursor-agent-loop-routing.md` |
+| 抓包聚焦 local loop | 上游硬编码 `AgentService/RunSSE`（backend loop），web 过滤 `RunSSE` | 删除 `RUN_SSE_PATH` 硬编码与 web `RunSSE` 按钮，改为 `RunInferenceSSE` + `BidiAppend`；按 `rpc_method_descriptor` 反射解码流式类型，`UpdateConversationMetadataRequest` 与 `x-request-id` 参与会话关联；详情帧面板增加「隐藏 heartbeat」开关 | 本项目主打 local loop，不再接管 `AgentService/Run*` |
+| 来源归属与统一流式管线 | 仅支持上游转发，无来源字段；`Recorder::tee_request` 完成后才入库 | `ExchangeSummary.route` 区分 `local` / `upstream`（UI 增加来源列与筛选）；`Server` 与 `Recorder` 共用同一套 `ConnectFrameDecoder` 增量解码管线，桌面端 `RunInferenceSSE` 进行中即实时显示 `Streaming` 与帧 | 桌面端抓包需要同时看到本地 local loop 与转发官方的流量并实时调试 |
 | BidiAppend 解 hex/binary 内层 `RunInferenceClientMessage`，抽出 `conversation_id` | `decodeBidiClientMessage`（上游当时按 backend-loop 路径错解成 `AgentClientMessage`） | `decode_bidi_client_message` |
 | 同 `request_id` 的捕获补齐 `conversation_id` | `associateConversationLocked` | `associate_conversation_locked` |
 | JSON 字段名 camelCase：`startedAt` / `decodedLanguage` / `rawHex` | Go struct tag | serde `rename_all = "camelCase"` |
@@ -149,9 +151,9 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 
 ## 桌面接入
 
-桌面 app 在 Cargo feature `cursor-capture` 打开时，把 backend 的出站 `forward_request` / `forward_buffered` 流量同时录到 `cursor-capture` 的 `ExchangeStore`。系统设置出现 Debug 分组（运行时开关 + 清空），调试 Web UI 挂在 backend 同一端口的 `/__debuger__/`。feature 关闭时：相关代码不进二进制，设置页没有 Debug 分组。**Release / 默认 `nsh` 构建关闭此 feature。**
+桌面 app 在 Cargo feature `cursor-capture` 打开时，在 MITM 入口 [harness/proxy.rs](../src/harness/proxy.rs) 的 `CursorRelay` 按 `capture_enabled` 开关实时录制**全部 `*.cursor.sh` 解密流量**（含走本地 local loop 的 `RunInferenceSSE` / `BidiAppend`、经 `backend/proxy.rs` 转发官方的请求、以及未进白名单的 `UploadConversationBlobs` / `WarmUp` 等 RPC）。系统设置出现 Debug 分组（运行时开关 + 清空），调试 Web UI 挂在 backend 同一端口的 `/__debuger__/`。feature 关闭时：相关代码不进二进制，设置页没有 Debug 分组。**Release / 默认 `nsh` 构建关闭此 feature。**
 
-不碰 CA、接管启停顺序、harness.json 读写路径，也不改 `harness/proxy.rs` 的 MITM TLS relay。只 MITM `*.cursor.sh` 的上游校验不变。本地应答不经 `forward_*`，因此不会被录制。
+不碰 CA、接管启停顺序、harness.json 读写路径，也不改 `harness/proxy.rs` 的只解密 `*.cursor.sh` 校验。来自本地 `backend` 的响应若经过 `backend/proxy.rs` 的 `forward_request` / `forward_buffered`（或 `Error::Http*` 上游失败），会携带内部头 `x-cursor-byok-route: upstream`；`CursorRelay::relay_response` 读取并剥离该头后将 `ExchangeSummary.route` 记为 `upstream`，其余经过本地 `backend` 应答的请求记为 `local`，未进白名单直连上游的请求记为 `upstream`。
 
 ### 与独立 CLI 的差异
 
@@ -160,7 +162,7 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 | # | 主题 | 独立 CLI | 桌面 feature | 原因 |
 |---|---|---|---|---|
 | 31 | 进程边界 | 独立进程监听自己的端口 | feature 条件编译进 desktop，与 backend 同进程，省 IPC、共享 backend 端口 | 计划原拟 14 |
-| 32 | upstream 来源 | 拦截发往该进程的全部 TLS/HTTP | 只 tee `backend/proxy.rs` 的 `forward_request` / `forward_buffered`；本地应答不经此 | 计划原拟 15 |
+| 32 | upstream 来源 | 拦截发往该进程的全部 HTTP | 在 `harness/proxy.rs` 的 `CursorRelay` 录制全部解密后的 `*.cursor.sh` 流量，并与 `backend/proxy.rs` 通过内部响应头区分 `local` / `upstream` | 覆盖 local loop 本地应答与未进白名单的 RPC，不遗漏也不重复录制 |
 | 33 | 开关 | CLI 参数，进程级 | `harness.json` 的 `captureEnabled` + 设置页 Switch，`AtomicBool` 无锁热切换 | 计划原拟 16 |
 | 34 | debug UI 端口 | 独立 loopback 端口上的 `/__debuger__/` | 与 backend 同端口，前缀 `/__debuger__/` | 计划原拟 17 |
 
@@ -172,8 +174,9 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 |---|---|
 | Feature 名 | `cursor-capture`（`apps/desktop/Cargo.toml`，`default` 为空） |
 | 启用 | `cargo check/test/clippy -p nsh-app-cursor-byok-next --features cursor-capture` |
-| 捕获点 | `apps/desktop/src/backend/proxy.rs`：`forward_request`（流式 tee，不缓冲完整响应）与 `forward_buffered`（组装后再入队） |
-| 录制对象 | 出站到 `api2.cursor.sh`（或请求头指定的 Cursor HTTPS 上游）的转发 |
+| 捕获点 | `apps/desktop/src/harness/proxy.rs`：`CursorRelay` 在 MITM 解密后为所有 `*.cursor.sh` HTTP 请求挂载 `Recorder::tee_request` |
+| 归属标记 | `backend/proxy.rs` 与 `error.rs`（`Http` / `HttpStatus`）给经上游转发的响应附加内部头 `x-cursor-byok-route: upstream`，`CursorRelay` 剥离后标为 `upstream`，纯本地应答标为 `local` |
+| 录制对象 | 全部经过 MITM 的 `*.cursor.sh` 流量（本地 local loop + 转发官方 + 未进白名单的 RPC） |
 | 存储 | `~/.cursor-byok-next/cursor-proxy-debugger.db`（`storage::data_dir()` 失败时退到临时目录；打不开 SQLite 时退到内存窗口，并记日志） |
 | 与 CLI 共用 db | 是，库文件名与路径约定相同 |
 | 调试 UI | `http://127.0.0.1:{backend_port}/__debuger__/` |

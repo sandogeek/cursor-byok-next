@@ -19,7 +19,7 @@
 
   .runtime-status code,
   .kind-column,
-  .request-table td:nth-child(5) {
+  .route-column {
     display: none;
   }
 
@@ -125,14 +125,8 @@
   }
 
   .request-table .index-column,
-  .request-table th:nth-child(2),
-  .request-table td:nth-child(2),
   .size-column,
-  .request-table th:nth-child(8),
-  .request-table td:nth-child(8),
-  .time-column,
-  .request-table th:nth-child(9),
-  .request-table td:nth-child(9) {
+  .time-column {
     display: none;
   }
 

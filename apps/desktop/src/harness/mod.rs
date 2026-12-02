@@ -39,6 +39,8 @@ use self::{
 
 pub use self::account::request_uses_local_cursor_token;
 pub use self::process::terminate_cursor as quit_cursor;
+#[cfg(feature = "cursor-capture")]
+pub use self::proxy::{ProxyCapture, ROUTE_HEADER};
 pub use self::proxy::{Routing as ProxyRouting, UPSTREAM_URL_HEADER, is_cursor_host};
 
 /// Errors from copying Cursor's files and from running the proxy.
@@ -185,6 +187,8 @@ pub struct CursorHarness {
     /// Whether the user wants takeover, and the port last bound. Mirrors
     /// `harness.json` so the proxy can be restarted on the same port.
     intent: RwLock<HarnessState>,
+    #[cfg(feature = "cursor-capture")]
+    capture: Option<ProxyCapture>,
 }
 
 impl std::fmt::Debug for CursorHarness {
@@ -214,7 +218,22 @@ impl CursorHarness {
             routing: Routing::default(),
             proxy: Mutex::new(ProxyRuntime::default()),
             intent: RwLock::new(intent),
+            #[cfg(feature = "cursor-capture")]
+            capture: None,
         }
+    }
+
+    /// Restores the previous run's intent and attaches MITM traffic capture.
+    #[cfg(feature = "cursor-capture")]
+    #[must_use]
+    pub fn with_capture(paths: HarnessPaths, capture: ProxyCapture) -> Self {
+        let mut harness = Self::new(paths);
+        capture.enabled.store(
+            harness.intent.read().capture_enabled,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        harness.capture = Some(capture);
+        harness
     }
 
     /// Connects a loopback local service. If takeover is already running, this
@@ -331,7 +350,13 @@ impl CursorHarness {
         let _operation = self.operation.lock().await;
         self.update_intent(|intent| intent.capture_enabled = enabled)
             .await?;
-        Ok(self.intent.read().capture_enabled)
+        let current = self.intent.read().capture_enabled;
+        if let Some(capture) = &self.capture {
+            capture
+                .enabled
+                .store(current, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(current)
     }
 
     /// The one read-modify-write of the intent. Callers hold `operation`.
@@ -511,7 +536,15 @@ impl CursorHarness {
             let preferred = intent
                 .preferred_port
                 .request(intent.proxy_port, DEFAULT_PROXY_PORT);
-            let started = proxy.start(self.routing.clone(), ca, preferred).await?;
+            let started = proxy
+                .start(
+                    self.routing.clone(),
+                    ca,
+                    preferred,
+                    #[cfg(feature = "cursor-capture")]
+                    self.capture.clone(),
+                )
+                .await?;
             if preferred != 0 && started.port != preferred {
                 tracing::warn!(
                     requested = preferred,

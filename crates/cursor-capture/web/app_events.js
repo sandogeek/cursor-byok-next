@@ -51,6 +51,21 @@ elements.endpointFilter.addEventListener("click", (event) => {
   renderList();
 });
 
+elements.routeFilter.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-value]");
+  if (!button) return;
+  state.route = button.dataset.value;
+  for (const item of elements.routeFilter.querySelectorAll("button")) {
+    item.classList.toggle("active", item === button);
+  }
+  renderList();
+});
+
+elements.hideHeartbeatCheckbox.addEventListener("change", (event) => {
+  state.hideHeartbeat = event.target.checked;
+  renderDetail();
+});
+
 elements.bidiMessageOptions.addEventListener("change", (event) => {
   const checkbox = event.target.closest('input[type="checkbox"]');
   if (!checkbox) return;

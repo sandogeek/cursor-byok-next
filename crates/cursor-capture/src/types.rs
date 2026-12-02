@@ -58,6 +58,17 @@ impl Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Whether an exchange was answered locally by the app or forwarded to Cursor upstream.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeRoute {
+    /// Handled locally by the app's local loop or local stubs.
+    Local,
+    /// Forwarded to Cursor's upstream hosts.
+    #[default]
+    Upstream,
+}
+
 /// Where an exchange is in its request/response lifecycle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +116,9 @@ pub struct ExchangeSummary {
     #[serde(default)]
     pub status: Option<u16>,
     pub state: ExchangeState,
+    /// Whether this exchange was served locally or forwarded upstream.
+    #[serde(default)]
+    pub route: ExchangeRoute,
     pub duration_ms: i64,
     pub request_bytes: i64,
     pub response_bytes: i64,

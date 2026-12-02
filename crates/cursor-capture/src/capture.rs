@@ -7,8 +7,8 @@ use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
 use pin_project_lite::pin_project;
 
-type OnChunk = Box<dyn FnMut(&[u8]) + Send + 'static>;
-type OnDone = Box<dyn FnOnce(CapturedBody) + Send + 'static>;
+type OnChunk = Box<dyn FnMut(&[u8]) + Send + Sync + 'static>;
+type OnDone = Box<dyn FnOnce(CapturedBody) + Send + Sync + 'static>;
 
 /// How a captured body ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,11 +142,11 @@ impl<B: Body> std::fmt::Debug for CaptureBody<B> {
 
 impl<B: Body> CaptureBody<B> {
     /// Wraps `inner`, forwarding each chunk to `on_chunk`.
-    pub fn new(
+    pub(crate) fn new(
         inner: B,
         limit: usize,
-        on_chunk: impl FnMut(&[u8]) + Send + 'static,
-        on_done: impl FnOnce(CapturedBody) + Send + 'static,
+        on_chunk: impl FnMut(&[u8]) + Send + Sync + 'static,
+        on_done: impl FnOnce(CapturedBody) + Send + Sync + 'static,
     ) -> Self {
         Self {
             inner,

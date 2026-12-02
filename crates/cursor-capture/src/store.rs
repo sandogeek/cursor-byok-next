@@ -112,7 +112,7 @@ fn row_limit(max: usize) -> i64 {
 }
 
 /// A new exchange, as returned by `ExchangeStore::create`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 #[must_use]
 pub(crate) struct CaptureId {
     generation: u64,
@@ -391,24 +391,6 @@ impl ExchangeStore {
         id
     }
 
-    /// Creates an exchange only if no [`ExchangeStore::clear`] happened since
-    /// `expected_generation` was sampled.
-    pub(crate) fn create_in_generation(
-        &self,
-        expected_generation: u64,
-        exchange: Exchange,
-    ) -> Option<CaptureId> {
-        let (id, event) = {
-            let mut inner = self.inner.lock();
-            if self.generation() != expected_generation {
-                return None;
-            }
-            Self::create_locked(&mut inner, expected_generation, exchange)
-        };
-        self.publish(event);
-        Some(id)
-    }
-
     fn create_locked(
         inner: &mut Inner,
         generation: u64,
@@ -421,7 +403,12 @@ impl ExchangeStore {
         };
         inner.next_number += 1;
         exchange.summary.id.clone_from(&id.number);
+        let request_id = exchange.summary.request_id.clone();
+        let conversation_id = exchange.summary.conversation_id.clone();
         cache_exchange(inner, exchange);
+        if !request_id.is_empty() || !conversation_id.is_empty() {
+            associate_conversation_locked(inner, &id.number, &request_id, conversation_id);
+        }
         persist_locked(inner, &id.number);
         let event = StoreEvent {
             kind: StoreEventKind::Created,

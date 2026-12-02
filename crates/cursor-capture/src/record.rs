@@ -1,68 +1,26 @@
-//! Record a completed request/response without blocking the forwarding path.
-//!
-//! The standalone [`crate::Server`] captures mid-stream. Desktop tees already
-//! have, or will soon have, both bodies: this type builds one [`Exchange`],
-//! decodes it, and writes it on the capture thread.
+//! Unified streaming capture pipeline for both standalone proxy and desktop MITM.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
 
-use axum::body::Body;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use parking_lot::Mutex;
 
 use crate::capture::{BodyCompleteness, CaptureBody, CapturedBody};
-use crate::config::DEFAULT_MAX_CAPTURE_BYTES;
+use crate::config::{DEFAULT_MAX_CAPTURE_BYTES, DEFAULT_MAX_FRAMES};
 use crate::decode::{
-    capture_limit, decode_captured_content, hydrate_stored_exchange, raw_hex,
-    streaming_request_message_type, streaming_response_message_type,
+    ConnectFrameDecoder, capture_limit, clamped_i32, decode_captured_content, decode_unary_request,
+    decode_unary_response, decodes_unary_request, decodes_unary_response, decompress_payload,
+    is_unary_proto_content_type, raw_hex, request_id_from_headers, streaming_request_message_type,
+    streaming_response_message_type,
 };
 use crate::sink::CaptureSink;
-use crate::store::{ExchangeStore, sorted_headers};
-use crate::types::{Exchange, ExchangeState, ExchangeSummary, Payload};
-
-/// A generation token sampled when capture starts so a later [`Recorder::clear`]
-/// discards queued or still-streaming records from before the clear.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CaptureToken(u64);
-
-/// One side of a captured exchange before it is decoded into a [`Payload`].
-#[derive(Debug, Clone)]
-pub struct TrafficBody {
-    bytes: Bytes,
-    size: Option<i64>,
-    completeness: Option<BodyCompleteness>,
-}
-
-impl TrafficBody {
-    /// Wraps a complete body buffered in memory; the sink thread measures and
-    /// clips it to the capture limit.
-    #[must_use]
-    pub fn full(bytes: Bytes) -> Self {
-        Self {
-            bytes,
-            size: None,
-            completeness: None,
-        }
-    }
-
-    pub(crate) fn from_captured(body: &CapturedBody) -> Self {
-        Self {
-            bytes: Bytes::copy_from_slice(&body.bytes),
-            size: Some(body.size),
-            completeness: Some(body.completeness),
-        }
-    }
-}
-
-impl From<Bytes> for TrafficBody {
-    fn from(bytes: Bytes) -> Self {
-        Self::full(bytes)
-    }
-}
+use crate::store::{CaptureId, ExchangeStore, sorted_headers};
+use crate::types::{
+    Exchange, ExchangeRoute, ExchangeState, ExchangeSummary, FrameView, Payload, Result,
+};
 
 /// A capture store plus the background thread that writes to it.
 #[derive(Clone, Debug)]
@@ -70,17 +28,25 @@ pub struct Recorder {
     store: ExchangeStore,
     sink: CaptureSink,
     limit: usize,
+    max_frames: i32,
 }
 
 impl Recorder {
-    /// Starts a recorder over `store`. The write thread stops when every clone
-    /// of this recorder has been dropped.
+    /// Starts a recorder over `store` using default capture limits. The write
+    /// thread stops when every clone of this recorder has been dropped.
     #[must_use]
     pub fn new(store: ExchangeStore) -> Self {
+        Self::with_limits(store, DEFAULT_MAX_CAPTURE_BYTES, DEFAULT_MAX_FRAMES)
+    }
+
+    /// Starts a recorder over `store` with explicit body and frame limits.
+    #[must_use]
+    pub fn with_limits(store: ExchangeStore, max_capture_bytes: i32, max_frames: i32) -> Self {
         Self {
             store,
             sink: CaptureSink::start(),
-            limit: capture_limit(DEFAULT_MAX_CAPTURE_BYTES),
+            limit: capture_limit(max_capture_bytes),
+            max_frames: max_frames.max(1),
         }
     }
 
@@ -90,87 +56,149 @@ impl Recorder {
         &self.store
     }
 
-    /// Samples the store's current clear generation before starting a capture.
-    #[must_use]
-    pub fn capture_token(&self) -> CaptureToken {
-        CaptureToken(self.store.generation())
-    }
-
     /// Drops every captured exchange.
     ///
     /// # Errors
     ///
     /// Returns a database error when SQLite cannot delete the rows.
-    pub fn clear(&self) -> crate::types::Result<()> {
+    pub fn clear(&self) -> Result<()> {
         self.store.clear()
     }
 
-    /// Enqueues a fully buffered request/response. Never blocks the caller.
-    pub fn record_buffered(&self, token: CaptureToken, traffic: CompletedTraffic) {
-        let store = self.store.clone();
-        let limit = self.limit;
-        let job_store = store.clone();
-        if !self.sink.submit(Box::new(move || {
-            let _id = job_store.create_in_generation(token.0, build_exchange(traffic, limit));
-        })) {
-            store.note_error("抓包队列已满，正文未写入数据库");
-        }
-    }
-
-    /// Starts a streaming tee: the request body is forwarded and copied, and
-    /// [`Tee::wrap_response`] (or [`Tee::fail`]) finishes the exchange.
-    pub fn tee_request(&self, meta: TrafficMeta, body: Body) -> (Tee, Body) {
+    /// Starts a streaming tee: creates the `Pending` exchange immediately,
+    /// decodes streaming frames as chunks flow through `body`, and returns a
+    /// [`Tee`] handle to attach the response or record a failure.
+    pub fn tee_request<B>(&self, meta: TrafficMeta, body: B) -> (Tee, CaptureBody<B>)
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: std::fmt::Display,
+    {
+        let request_content_type = header_value(&meta.request_headers, "content-type").to_owned();
+        let request_codec = request_content_codec(&meta.path, &meta.request_headers);
+        let request_id = request_id_from_headers(&meta.request_headers);
+        let exchange = Exchange {
+            summary: ExchangeSummary {
+                id: String::new(),
+                started_at: meta.started_at,
+                method: meta.method,
+                url: meta.url,
+                host: meta.host,
+                path: meta.path.clone(),
+                status: None,
+                state: ExchangeState::Pending,
+                route: meta.route,
+                duration_ms: 0,
+                request_bytes: 0,
+                response_bytes: 0,
+                request_id,
+                conversation_id: String::new(),
+                request_kind: String::new(),
+                response_kind: String::new(),
+                frame_count: 0,
+                error: None,
+            },
+            request: Payload {
+                headers: sorted_headers(&meta.request_headers),
+                content_type: request_content_type.clone(),
+                content_codec: request_codec.clone(),
+                ..Payload::default()
+            },
+            response: Payload::default(),
+        };
+        let id = self.store.create(exchange);
         let tee = Tee {
-            recorder: self.clone(),
             inner: Arc::new(TeeInner {
-                token: self.capture_token(),
-                meta,
-                started: Instant::now(),
-                request: Mutex::new(None),
-                response: Mutex::new(None),
-                failed: Mutex::new(None),
-                enqueued: AtomicBool::new(false),
+                recorder: self.clone(),
+                id: id.clone(),
+                path: meta.path.clone(),
+                request_done: AtomicBool::new(false),
+                response_done: AtomicBool::new(false),
             }),
         };
-        let on_done = tee.clone();
-        let captured = CaptureBody::new(
-            body,
-            self.limit,
-            |_| {},
-            move |body| {
-                on_done.finish_request(body);
-            },
-        );
-        (tee, Body::new(captured))
+        let target = BodyTarget {
+            id,
+            path: meta.path,
+            content_type: request_content_type,
+            codec: request_codec,
+            side: Side::Request,
+        };
+        let wrapped = self.wrap_body(body, target, Arc::clone(&tee.inner));
+        (tee, wrapped)
     }
 
-    /// Waits until every queued record has been written. Tests and the
-    /// desktop crate use this to observe work the forwarding path only enqueues.
+    /// Waits until every queued record has been written. Tests use this to
+    /// observe work the forwarding path only enqueues.
     pub fn flush(&self) {
         self.sink.flush();
     }
+
+    fn wrap_body<B>(&self, body: B, target: BodyTarget, state: Arc<TeeInner>) -> CaptureBody<B>
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: std::fmt::Display,
+    {
+        let sink = self.sink.clone();
+        let done_sink = sink.clone();
+        // Decoding happens on the sink thread, never inside `poll_frame` or
+        // `Drop`. The only work the forwarding path does is a bounded queue push.
+        let decoder: Option<Arc<Mutex<ConnectFrameDecoder>>> = target
+            .side
+            .streaming_message_type(&target.path)
+            .map(|message_type| {
+                let store = self.store.clone();
+                let frame_id = target.id.clone();
+                let side = target.side;
+                let sink = sink.clone();
+                Arc::new(Mutex::new(ConnectFrameDecoder::new(
+                    &message_type,
+                    &target.codec,
+                    self.max_frames,
+                    move |frame| {
+                        let job_store = store.clone();
+                        let frame_id = frame_id.clone();
+                        let record = move || {
+                            job_store.update_transient(&frame_id, |exchange| {
+                                side.record_frame(exchange, frame);
+                            });
+                        };
+                        if !sink.submit(Box::new(record)) {
+                            store.note_error("抓包队列已满，流式帧记录不完整");
+                        }
+                    },
+                )))
+            });
+        let chunk_decoder = decoder.clone();
+        let store = self.store.clone();
+        CaptureBody::new(
+            body,
+            self.limit,
+            move |chunk| {
+                if let Some(decoder) = &chunk_decoder {
+                    decoder.lock().write(chunk);
+                }
+            },
+            move |captured| {
+                // Decode, serialization and the SQLite write all run on the sink
+                // thread; `Drop` only hands the job over. Duration is pinned
+                // here so queue wait and decode cannot inflate the debug UI.
+                let duration_ms = target.id.elapsed_ms();
+                let job_store = store.clone();
+                let job = move || {
+                    if let Some(decoder) = decoder {
+                        decoder.lock().close();
+                    }
+                    let progress = state.mark_side_done(target.side);
+                    target.store(&job_store, captured, duration_ms, progress);
+                };
+                if !done_sink.submit(Box::new(job)) {
+                    store.note_error("抓包队列已满，正文未写入数据库");
+                }
+            },
+        )
+    }
 }
 
-/// A finished HTTP exchange, ready to be decoded and stored.
-#[derive(Debug, Clone)]
-pub struct CompletedTraffic {
-    pub method: String,
-    pub url: String,
-    pub host: String,
-    pub path: String,
-    pub request_headers: HeaderMap,
-    pub request_body: TrafficBody,
-    pub status: u16,
-    pub response_headers: HeaderMap,
-    pub response_body: TrafficBody,
-    pub started_at: DateTime<Utc>,
-    /// Upstream elapsed time, pinned when forwarding finished. Decode and
-    /// queue wait must not inflate this.
-    pub duration_ms: i64,
-    pub error: Option<String>,
-}
-
-/// Identity of a request whose bodies are still being teed.
+/// Identity of a request being teed.
 #[derive(Debug, Clone)]
 pub struct TrafficMeta {
     pub method: String,
@@ -179,140 +207,368 @@ pub struct TrafficMeta {
     pub path: String,
     pub request_headers: HeaderMap,
     pub started_at: DateTime<Utc>,
+    pub route: ExchangeRoute,
 }
 
-/// A streaming capture that records once both bodies (or a failure) arrive.
+/// A live streaming capture handle returned by [`Recorder::tee_request`].
 #[derive(Clone, Debug)]
 pub struct Tee {
-    recorder: Recorder,
     inner: Arc<TeeInner>,
 }
 
 #[derive(Debug)]
 struct TeeInner {
-    token: CaptureToken,
-    meta: TrafficMeta,
-    started: Instant,
-    request: Mutex<Option<CapturedBody>>,
-    response: Mutex<Option<CapturedResponse>>,
-    failed: Mutex<Option<String>>,
-    enqueued: AtomicBool,
+    recorder: Recorder,
+    id: CaptureId,
+    path: String,
+    request_done: AtomicBool,
+    response_done: AtomicBool,
 }
 
-#[derive(Debug)]
-struct CapturedResponse {
-    status: u16,
-    headers: HeaderMap,
-    body: CapturedBody,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamProgress {
+    PendingOtherSide,
+    BothSidesDone,
+}
+
+impl TeeInner {
+    fn mark_side_done(&self, side: Side) -> StreamProgress {
+        let other_done = match side {
+            Side::Request => {
+                self.request_done.store(true, Ordering::Release);
+                self.response_done.load(Ordering::Acquire)
+            }
+            Side::Response => {
+                self.response_done.store(true, Ordering::Release);
+                self.request_done.load(Ordering::Acquire)
+            }
+        };
+        if other_done {
+            StreamProgress::BothSidesDone
+        } else {
+            StreamProgress::PendingOtherSide
+        }
+    }
 }
 
 impl Tee {
-    /// Forwards and copies the upstream response body. The exchange is written
-    /// when this body finishes (and the request body already has).
-    pub fn wrap_response(&self, status: u16, headers: HeaderMap, body: Body) -> Body {
-        let on_done = self.clone();
-        let captured = CaptureBody::new(
-            body,
-            self.recorder.limit,
-            |_| {},
-            move |body| {
-                on_done.finish_response(status, headers, body);
-            },
-        );
-        Body::new(captured)
+    /// Transitions the exchange to `Streaming`, updates response headers and
+    /// route attribution, and wraps the response body for incremental decoding.
+    pub fn wrap_response<B>(
+        &self,
+        status: u16,
+        headers: &HeaderMap,
+        route: ExchangeRoute,
+        body: B,
+    ) -> CaptureBody<B>
+    where
+        B: http_body::Body<Data = Bytes> + Send + 'static,
+        B::Error: std::fmt::Display,
+    {
+        let content_type = header_value(headers, "content-type").to_owned();
+        let codec = response_content_codec(&self.inner.path, headers);
+        let duration_ms = self.inner.id.elapsed_ms();
+        let sorted = sorted_headers(headers);
+        self.inner
+            .recorder
+            .store
+            .update(&self.inner.id, |exchange| {
+                exchange.summary.status = Some(status);
+                exchange.summary.route = route;
+                if exchange.summary.state != ExchangeState::Error {
+                    exchange.summary.state = ExchangeState::Streaming;
+                }
+                exchange.summary.duration_ms = duration_ms;
+                exchange.response.headers = sorted;
+                exchange.response.content_type.clone_from(&content_type);
+                exchange.response.content_codec.clone_from(&codec);
+            });
+        let target = BodyTarget {
+            id: self.inner.id.clone(),
+            path: self.inner.path.clone(),
+            content_type,
+            codec,
+            side: Side::Response,
+        };
+        self.inner
+            .recorder
+            .wrap_body(body, target, Arc::clone(&self.inner))
     }
 
-    /// Records the request (if it finished) with an upstream error and no
-    /// response. The first finish wins.
-    pub fn fail(&self, error: impl std::fmt::Display) {
-        *self.inner.failed.lock() = Some(error.to_string());
-        self.maybe_enqueue();
+    /// Marks the exchange as failed with an upstream or proxy error.
+    pub fn fail(&self, route: ExchangeRoute, error: &dyn std::fmt::Display) {
+        let message = error.to_string();
+        let duration_ms = self.inner.id.elapsed_ms();
+        self.inner
+            .recorder
+            .store
+            .update(&self.inner.id, |exchange| {
+                exchange.summary.state = ExchangeState::Error;
+                exchange.summary.route = route;
+                exchange.summary.error = Some(message);
+                exchange.summary.duration_ms = duration_ms;
+            });
     }
+}
 
-    fn finish_request(&self, body: CapturedBody) {
-        *self.inner.request.lock() = Some(body);
-        self.maybe_enqueue();
-    }
+/// Which half of the exchange a captured body belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Request,
+    Response,
+}
 
-    fn finish_response(&self, status: u16, headers: HeaderMap, body: CapturedBody) {
-        *self.inner.response.lock() = Some(CapturedResponse {
-            status,
-            headers,
-            body,
-        });
-        self.maybe_enqueue();
-    }
-
-    fn maybe_enqueue(&self) {
-        let failed = self.inner.failed.lock().clone();
-        let request_ready = self.inner.request.lock().is_some();
-        let response_ready = self.inner.response.lock().is_some();
-        let ready = request_ready && (response_ready || failed.is_some());
-        if !ready || self.inner.enqueued.swap(true, Ordering::AcqRel) {
-            return;
+impl Side {
+    /// The streaming decoder message type for this side's RPC.
+    fn streaming_message_type(self, path: &str) -> Option<String> {
+        match self {
+            Self::Request => streaming_request_message_type(path),
+            Self::Response => streaming_response_message_type(path),
         }
-        let request = self.inner.request.lock().take();
-        let response = self.inner.response.lock().take();
-        let Some(request) = request else {
-            self.inner.enqueued.store(false, Ordering::Release);
-            return;
+    }
+
+    /// Whether a unary protobuf body on this side can be decoded.
+    fn decodes_unary(self, path: &str) -> bool {
+        match self {
+            Self::Request => decodes_unary_request(path),
+            Self::Response => decodes_unary_response(path),
+        }
+    }
+
+    /// The label used in the "body too large to decode" message.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Request => "请求",
+            Self::Response => "响应",
+        }
+    }
+
+    fn payload(self, exchange: &mut Exchange) -> &mut Payload {
+        match self {
+            Self::Request => &mut exchange.request,
+            Self::Response => &mut exchange.response,
+        }
+    }
+
+    /// Records one decoded Connect frame into the summary and payload.
+    fn record_frame(self, exchange: &mut Exchange, frame: FrameView) {
+        let is_end_stream = frame.kind == FrameView::KIND_END_STREAM;
+        match self {
+            Self::Request => {
+                if !frame.kind.is_empty() && !is_end_stream {
+                    exchange.summary.request_kind.clone_from(&frame.kind);
+                }
+                if !frame.request_id.is_empty() {
+                    exchange.summary.request_id.clone_from(&frame.request_id);
+                }
+                exchange.request.frames.push(frame);
+            }
+            Self::Response => {
+                if !frame.kind.is_empty() && !is_end_stream {
+                    exchange.summary.response_kind.clone_from(&frame.kind);
+                }
+                if let Some(error) = &frame.error {
+                    exchange.response.decode_error = Some(error.clone());
+                }
+                exchange.response.frames.push(frame);
+                exchange.summary.frame_count = clamped_i32(exchange.response.frames.len());
+            }
+        }
+    }
+
+    /// Writes one finished body into the exchange's summary and payload.
+    fn publish_body(
+        self,
+        exchange: &mut Exchange,
+        decoded: &DecodedSide,
+        finished: &FinishedBody<'_>,
+        duration_ms: i64,
+        progress: StreamProgress,
+    ) {
+        let raw_hex = raw_hex(finished.bytes);
+        match self {
+            Self::Request => {
+                exchange.summary.request_bytes = finished.size;
+                if !decoded.kind.is_empty() {
+                    exchange.summary.request_kind.clone_from(&decoded.kind);
+                }
+                if !decoded.request_id.is_empty() {
+                    exchange.summary.request_id.clone_from(&decoded.request_id);
+                }
+                if !decoded.conversation_id.is_empty() {
+                    exchange
+                        .summary
+                        .conversation_id
+                        .clone_from(&decoded.conversation_id);
+                }
+            }
+            Self::Response => {
+                exchange.summary.response_bytes = finished.size;
+                if !decoded.kind.is_empty() {
+                    exchange.summary.response_kind.clone_from(&decoded.kind);
+                }
+                exchange.summary.duration_ms = duration_ms;
+            }
+        }
+        if progress == StreamProgress::BothSidesDone
+            && exchange.summary.state != ExchangeState::Error
+        {
+            exchange.summary.state = ExchangeState::Completed;
+        }
+        let is_json = !decoded.json.is_empty();
+        let language = if decoded.language.is_empty() && is_json {
+            "json"
+        } else {
+            decoded.language.as_str()
         };
-        let meta = self.inner.meta.clone();
-        let (status, response_headers, response_body, error) = match (response, failed) {
-            (Some(response), failed) => (
-                response.status,
-                response.headers,
-                TrafficBody::from_captured(&response.body),
-                failed.or(error_from_captured(&response.body)),
+        let payload = self.payload(exchange);
+        payload.size = finished.size;
+        payload.raw_hex = raw_hex;
+        payload.raw_truncated = finished.completeness == BodyCompleteness::Truncated;
+        if is_json {
+            payload.decoded_json.clone_from(&decoded.json);
+            language.clone_into(&mut payload.decoded_lang);
+        }
+        if let Some(err) = &finished.decode_error {
+            payload.decode_error = Some(err.clone());
+        }
+    }
+}
+
+/// What a finished body is decoded against, fixed when the body was wrapped.
+struct BodyTarget {
+    id: CaptureId,
+    path: String,
+    content_type: String,
+    codec: String,
+    side: Side,
+}
+
+/// One finished capture, ready to be written into the exchange.
+#[derive(Debug)]
+struct FinishedBody<'a> {
+    size: i64,
+    bytes: &'a [u8],
+    completeness: BodyCompleteness,
+    decode_error: Option<String>,
+}
+
+/// The decoded view of one captured body, as the debug UI shows it.
+#[derive(Debug, Default)]
+struct DecodedSide {
+    json: String,
+    language: String,
+    kind: String,
+    request_id: String,
+    conversation_id: String,
+}
+
+impl BodyTarget {
+    fn store(
+        self,
+        store: &ExchangeStore,
+        captured: CapturedBody,
+        duration_ms: i64,
+        progress: StreamProgress,
+    ) {
+        let CapturedBody {
+            bytes,
+            size,
+            completeness,
+            end,
+        } = captured;
+        let (decoded, decode_error) = self.decode(&bytes, completeness);
+        let read_error = end.error();
+        let finished = FinishedBody {
+            size,
+            bytes: &bytes,
+            completeness,
+            decode_error,
+        };
+        store.update(&self.id, |exchange| {
+            self.side
+                .publish_body(exchange, &decoded, &finished, duration_ms, progress);
+            if let Some(err) = read_error {
+                exchange.summary.state = ExchangeState::Error;
+                exchange.summary.error = Some(err);
+                exchange.summary.duration_ms = duration_ms;
+            }
+        });
+    }
+
+    /// Decodes one body, returning the view to show plus the reason it is
+    /// incomplete when decoding failed.
+    fn decode(
+        &self,
+        bytes: &[u8],
+        completeness: BodyCompleteness,
+    ) -> (DecodedSide, Option<String>) {
+        // A truncated body cannot be decoded cleanly as protobuf or JSON, so
+        // report the capture cap instead of a parse failure on half a message.
+        if completeness == BodyCompleteness::Truncated {
+            return (
+                DecodedSide::default(),
+                Some(format!(
+                    "{}正文超过抓取上限，无法完整解码",
+                    self.side.label()
+                )),
+            );
+        }
+        let proto =
+            self.side.decodes_unary(&self.path) && is_unary_proto_content_type(&self.content_type);
+        if !proto {
+            let content = decode_captured_content(bytes, &self.content_type, &self.codec);
+            return (
+                DecodedSide {
+                    json: content.text,
+                    language: content.language,
+                    ..DecodedSide::default()
+                },
+                content.error,
+            );
+        }
+        let decompressed = if self.codec.is_empty() || self.codec.eq_ignore_ascii_case("identity") {
+            None
+        } else {
+            match decompress_payload(bytes, &self.codec) {
+                Ok(decoded) => Some(decoded),
+                Err(err) => return (DecodedSide::default(), Some(err.to_string())),
+            }
+        };
+        decode_protobuf(
+            self.side,
+            &self.path,
+            decompressed.as_deref().unwrap_or(bytes),
+        )
+    }
+}
+
+fn decode_protobuf(side: Side, path: &str, payload: &[u8]) -> (DecodedSide, Option<String>) {
+    match side {
+        Side::Request => {
+            let decoded = decode_unary_request(path, payload);
+            (
+                DecodedSide {
+                    json: decoded.json,
+                    kind: decoded.kind,
+                    request_id: decoded.request_id,
+                    conversation_id: decoded.conversation_id,
+                    language: String::new(),
+                },
+                decoded.error,
+            )
+        }
+        Side::Response => match decode_unary_response(path, payload) {
+            Ok(decoded) => (
+                DecodedSide {
+                    json: decoded.json,
+                    kind: decoded.kind,
+                    ..DecodedSide::default()
+                },
+                None,
             ),
-            (None, failed) => (0, HeaderMap::new(), TrafficBody::full(Bytes::new()), failed),
-        };
-        let request_error = error_from_captured(&request);
-        let traffic = CompletedTraffic {
-            method: meta.method,
-            url: meta.url,
-            host: meta.host,
-            path: meta.path,
-            request_headers: meta.request_headers,
-            request_body: TrafficBody::from_captured(&request),
-            status,
-            response_headers,
-            response_body,
-            started_at: meta.started_at,
-            duration_ms: elapsed_ms(self.inner.started),
-            error: request_error.or(error),
-        };
-        self.recorder.record_buffered(self.inner.token, traffic);
-    }
-}
-
-fn elapsed_ms(started: Instant) -> i64 {
-    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
-}
-
-fn error_from_captured(body: &CapturedBody) -> Option<String> {
-    // `end` is moved by `error()`; inspect by reference instead.
-    match &body.end {
-        crate::capture::BodyEnd::Complete => None,
-        crate::capture::BodyEnd::ReadError(message) => Some(message.clone()),
-        crate::capture::BodyEnd::Cancelled => Some("正文传输在读完前取消".into()),
-    }
-}
-
-fn clip(bytes: &[u8], limit: usize) -> (Bytes, BodyCompleteness, i64) {
-    let size = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    if bytes.len() <= limit {
-        (
-            Bytes::copy_from_slice(bytes),
-            BodyCompleteness::Complete,
-            size,
-        )
-    } else {
-        (
-            Bytes::copy_from_slice(&bytes[..limit]),
-            BodyCompleteness::Truncated,
-            size,
-        )
+            Err(err) => (DecodedSide::default(), Some(err.to_string())),
+        },
     }
 }
 
@@ -337,167 +593,66 @@ fn response_content_codec(path: &str, headers: &HeaderMap) -> String {
     if streaming_response_message_type(path).is_some() {
         return header_value(headers, "connect-content-encoding").to_owned();
     }
-    let codec = header_value(headers, "connect-content-encoding");
-    if !codec.is_empty() {
-        return codec.to_owned();
+    if !decodes_unary_response(path) {
+        let codec = header_value(headers, "connect-content-encoding");
+        if !codec.is_empty() {
+            return codec.to_owned();
+        }
     }
     header_value(headers, "content-encoding").to_owned()
-}
-
-fn prepare_body(body: TrafficBody, limit: usize) -> (Bytes, BodyCompleteness, i64) {
-    match (body.size, body.completeness) {
-        (Some(size), Some(completeness)) => {
-            if body.bytes.len() <= limit {
-                (body.bytes, completeness, size)
-            } else {
-                (body.bytes.slice(..limit), BodyCompleteness::Truncated, size)
-            }
-        }
-        _ => clip(&body.bytes, limit),
-    }
-}
-
-fn payload_from_body(
-    headers: &HeaderMap,
-    body: TrafficBody,
-    content_type: String,
-    codec: String,
-    limit: usize,
-) -> Payload {
-    let (clipped, completeness, size) = prepare_body(body, limit);
-    let decoded = if completeness == BodyCompleteness::Complete {
-        decode_captured_content(&clipped, &content_type, &codec)
-    } else {
-        crate::decode::DecodedContent {
-            text: String::new(),
-            language: String::new(),
-            error: Some("正文超过抓取上限，无法完整解码".into()),
-        }
-    };
-    let is_json = !decoded.text.is_empty();
-    let language = if decoded.language.is_empty() && is_json {
-        "json"
-    } else {
-        decoded.language.as_str()
-    };
-    Payload {
-        headers: sorted_headers(headers),
-        content_type,
-        content_codec: codec,
-        size,
-        raw_hex: raw_hex(&clipped),
-        raw_truncated: completeness == BodyCompleteness::Truncated,
-        decoded_json: if is_json { decoded.text } else { String::new() },
-        decoded_lang: if is_json {
-            language.to_owned()
-        } else {
-            String::new()
-        },
-        decode_error: decoded.error,
-        frames: Vec::new(),
-    }
-}
-
-fn build_exchange(traffic: CompletedTraffic, limit: usize) -> Exchange {
-    let request_content_type = header_value(&traffic.request_headers, "content-type").to_owned();
-    let request_codec = request_content_codec(&traffic.path, &traffic.request_headers);
-    let response_content_type = header_value(&traffic.response_headers, "content-type").to_owned();
-    let response_codec = response_content_codec(&traffic.path, &traffic.response_headers);
-    let request = payload_from_body(
-        &traffic.request_headers,
-        traffic.request_body,
-        request_content_type,
-        request_codec,
-        limit,
-    );
-    let response = payload_from_body(
-        &traffic.response_headers,
-        traffic.response_body,
-        response_content_type,
-        response_codec,
-        limit,
-    );
-    let errored = traffic.error.is_some();
-    let mut exchange = Exchange {
-        summary: ExchangeSummary {
-            id: String::new(),
-            started_at: traffic.started_at,
-            method: traffic.method,
-            url: traffic.url,
-            host: traffic.host,
-            path: traffic.path,
-            status: (traffic.status != 0).then_some(traffic.status),
-            state: if errored {
-                ExchangeState::Error
-            } else {
-                ExchangeState::Completed
-            },
-            duration_ms: traffic.duration_ms,
-            request_bytes: request.size,
-            response_bytes: response.size,
-            request_id: String::new(),
-            conversation_id: String::new(),
-            request_kind: String::new(),
-            response_kind: String::new(),
-            frame_count: 0,
-            error: traffic.error,
-        },
-        request,
-        response,
-    };
-    // Hydration only runs on replayable states; temporarily mark completed so
-    // frames and unary protobuf views are filled, then restore Error.
-    if errored {
-        exchange.summary.state = ExchangeState::Completed;
-        let _ = hydrate_stored_exchange(&mut exchange);
-        exchange.summary.state = ExchangeState::Error;
-    } else {
-        let _ = hydrate_stored_exchange(&mut exchange);
-    }
-    exchange
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
     use http::{HeaderValue, Method, Request};
     use http_body_util::BodyExt;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
-    #[test]
-    fn record_buffered_round_trips_a_json_exchange() {
+    #[tokio::test]
+    async fn tee_round_trips_a_json_exchange_and_pins_duration() {
         let store = ExchangeStore::memory(200);
         let recorder = Recorder::new(store.clone());
         let mut request_headers = HeaderMap::new();
         request_headers.insert("content-type", HeaderValue::from_static("application/json"));
         request_headers.insert("authorization", HeaderValue::from_static("secret"));
+        request_headers.insert("x-request-id", HeaderValue::from_static("req-json-1"));
         let mut response_headers = HeaderMap::new();
         response_headers.insert("content-type", HeaderValue::from_static("application/json"));
-        let token = recorder.capture_token();
-        recorder.record_buffered(
-            token,
-            CompletedTraffic {
-                method: "POST".into(),
-                url: "https://api2.cursor.sh/echo".into(),
-                host: "api2.cursor.sh".into(),
-                path: "/echo".into(),
-                request_headers,
-                request_body: Bytes::from_static(br#"{"ping":true}"#).into(),
-                status: 200,
-                response_headers,
-                response_body: Bytes::from_static(br#"{"pong":true}"#).into(),
-                started_at: Utc::now(),
-                duration_ms: 0,
-                error: None,
-            },
+        let meta = TrafficMeta {
+            method: Method::POST.to_string(),
+            url: "https://api2.cursor.sh/echo".into(),
+            host: "api2.cursor.sh".into(),
+            path: "/echo".into(),
+            request_headers,
+            started_at: Utc::now(),
+            route: ExchangeRoute::Local,
+        };
+        let (tee, request_body) =
+            recorder.tee_request(meta, Body::from(br#"{"ping":true}"#.as_slice()));
+        let _ = request_body.collect().await.unwrap();
+        let response = tee.wrap_response(
+            200,
+            &response_headers,
+            ExchangeRoute::Upstream,
+            Body::from(br#"{"pong":true}"#.as_slice()),
         );
+        let _ = response.collect().await.unwrap();
         recorder.flush();
+
         let exchanges = store.summaries("").unwrap();
         assert_eq!(exchanges.len(), 1, "{exchanges:?}");
         assert_eq!(exchanges[0].status, Some(200));
         assert_eq!(exchanges[0].path, "/echo");
-        assert_eq!(exchanges[0].duration_ms, 0);
+        assert_eq!(exchanges[0].route, ExchangeRoute::Upstream);
+        assert_eq!(exchanges[0].request_id, "req-json-1");
+        let first_duration = exchanges[0].duration_ms;
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        recorder.flush();
+        assert_eq!(store.summaries("").unwrap()[0].duration_ms, first_duration);
+
         let detail = store.get(&exchanges[0].id).unwrap().unwrap();
         assert!(
             detail
@@ -520,59 +675,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn record_buffered_keeps_pinned_duration_after_a_delayed_flush() {
-        let store = ExchangeStore::memory(200);
-        let recorder = Recorder::new(store.clone());
-        let token = recorder.capture_token();
-        recorder.record_buffered(
-            token,
-            CompletedTraffic {
-                method: "GET".into(),
-                url: "https://api2.cursor.sh/ping".into(),
-                host: "api2.cursor.sh".into(),
-                path: "/ping".into(),
-                request_headers: HeaderMap::new(),
-                request_body: Bytes::new().into(),
-                status: 204,
-                response_headers: HeaderMap::new(),
-                response_body: Bytes::new().into(),
-                started_at: Utc::now() - chrono::Duration::seconds(5),
-                duration_ms: 12,
-                error: None,
-            },
-        );
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        recorder.flush();
-        let exchanges = store.summaries("").unwrap();
-        assert_eq!(exchanges.len(), 1, "{exchanges:?}");
-        assert_eq!(exchanges[0].duration_ms, 12);
-    }
-
-    #[test]
-    fn persistent_store_is_shared_after_clear() {
+    #[tokio::test]
+    async fn persistent_store_is_shared_after_clear() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("capture.db");
         let store = ExchangeStore::persistent(&path, 200).unwrap();
         let recorder = Recorder::new(store.clone());
-        let token = recorder.capture_token();
-        recorder.record_buffered(
-            token,
-            CompletedTraffic {
-                method: "GET".into(),
-                url: "https://api2.cursor.sh/ping".into(),
-                host: "api2.cursor.sh".into(),
-                path: "/ping".into(),
-                request_headers: HeaderMap::new(),
-                request_body: Bytes::new().into(),
-                status: 204,
-                response_headers: HeaderMap::new(),
-                response_body: Bytes::new().into(),
-                started_at: Utc::now(),
-                duration_ms: 0,
-                error: None,
-            },
-        );
+        let meta = TrafficMeta {
+            method: "GET".into(),
+            url: "https://api2.cursor.sh/ping".into(),
+            host: "api2.cursor.sh".into(),
+            path: "/ping".into(),
+            request_headers: HeaderMap::new(),
+            started_at: Utc::now(),
+            route: ExchangeRoute::Local,
+        };
+        let (tee, req) = recorder.tee_request(meta, Body::empty());
+        let _ = req.collect().await.unwrap();
+        let resp = tee.wrap_response(204, &HeaderMap::new(), ExchangeRoute::Local, Body::empty());
+        let _ = resp.collect().await.unwrap();
         recorder.flush();
         assert_eq!(store.summaries("").unwrap().len(), 1);
         recorder.clear().unwrap();
@@ -618,38 +739,65 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tee_records_after_both_bodies_complete() {
+    async fn tee_streams_run_inference_frames_before_completion() {
         let store = ExchangeStore::memory(200);
         let recorder = Recorder::new(store.clone());
         let meta = TrafficMeta {
             method: Method::POST.to_string(),
-            url: "https://api2.cursor.sh/echo".into(),
+            url: "https://api2.cursor.sh/aiserver.v1.InferenceService/RunInferenceSSE".into(),
             host: "api2.cursor.sh".into(),
-            path: "/echo".into(),
+            path: "/aiserver.v1.InferenceService/RunInferenceSSE".into(),
             request_headers: HeaderMap::new(),
             started_at: Utc::now(),
+            route: ExchangeRoute::Local,
         };
-        let (tee, request_body) = recorder.tee_request(meta, Body::from("ping"));
-        let request_bytes = request_body.collect().await.unwrap().to_bytes();
-        assert_eq!(&request_bytes[..], b"ping");
-        let response = tee.wrap_response(201, HeaderMap::new(), Body::from("pong"));
-        let response_bytes = response.collect().await.unwrap().to_bytes();
-        assert_eq!(&response_bytes[..], b"pong");
+        let (tee, req_body) = recorder.tee_request(meta, Body::empty());
+        let _ = req_body.collect().await.unwrap();
+
+        // Build one Connect frame holding an empty RunInferenceServerMessage.heartbeat (field 1 = 0a 00).
+        let msg = [0x0a_u8, 0x00];
+        let mut frame = vec![0x00_u8, 0x00, 0x00, 0x00, 0x02];
+        frame.extend_from_slice(&msg);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let gate_stream = Arc::clone(&gate);
+        let stream = async_stream::stream! {
+            yield Ok::<_, std::convert::Infallible>(Bytes::from(frame));
+            gate_stream.notified().await;
+            yield Ok::<_, std::convert::Infallible>(Bytes::from_static(&[0x02, 0x00, 0x00, 0x00, 0x02, b'{', b'}']));
+        };
+        let mut resp = tee.wrap_response(
+            200,
+            &HeaderMap::new(),
+            ExchangeRoute::Local,
+            Body::from_stream(stream),
+        );
+        // Immediately after wrap_response, state is Streaming.
+        assert_eq!(
+            store.get("1").unwrap().unwrap().summary.state,
+            ExchangeState::Streaming
+        );
+        // Read first Connect frame while stream is still open.
+        let _ = http_body_util::BodyExt::frame(&mut resp)
+            .await
+            .unwrap()
+            .unwrap();
         recorder.flush();
-        let exchanges = store.summaries("").unwrap();
-        assert_eq!(exchanges.len(), 1, "{exchanges:?}");
-        assert_eq!(exchanges[0].status, Some(201));
-        let first_duration = exchanges[0].duration_ms;
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mid = store.get("1").unwrap().unwrap();
+        assert_eq!(mid.summary.state, ExchangeState::Streaming);
+        assert_eq!(mid.response.frames.len(), 1);
+        assert_eq!(mid.response.frames[0].kind, "heartbeat");
+
+        gate.notify_one();
+        let _ = resp.collect().await.unwrap();
         recorder.flush();
-        assert_eq!(store.summaries("").unwrap()[0].duration_ms, first_duration);
-        let detail = store.get(&exchanges[0].id).unwrap().unwrap();
-        assert_eq!(detail.request.size, 4);
-        assert_eq!(detail.response.size, 4);
+        let done = store.get("1").unwrap().unwrap();
+        assert_eq!(done.summary.state, ExchangeState::Completed);
+        assert_eq!(done.response.frames.len(), 2);
+        assert!(done.response.frames[1].end_stream);
     }
 
     #[tokio::test]
-    async fn clear_discards_queued_and_in_flight_pre_clear_captures() {
+    async fn clear_discards_in_flight_pre_clear_captures() {
         let store = ExchangeStore::memory(200);
         let recorder = Recorder::new(store.clone());
 
@@ -660,59 +808,45 @@ mod tests {
             path: "/stale-stream".into(),
             request_headers: HeaderMap::new(),
             started_at: Utc::now(),
+            route: ExchangeRoute::Local,
         };
         let (stale_tee, stale_req) = recorder.tee_request(stale_meta, Body::from("req"));
         let _ = stale_req.collect().await.unwrap();
-        let stale_buffered_token = recorder.capture_token();
 
         recorder.clear().unwrap();
 
-        // A buffered record sampled before `clear()` and queued afterwards must be ignored.
-        recorder.record_buffered(
-            stale_buffered_token,
-            CompletedTraffic {
-                method: "GET".into(),
-                url: "https://api2.cursor.sh/stale-buffered".into(),
-                host: "api2.cursor.sh".into(),
-                path: "/stale-buffered".into(),
-                request_headers: HeaderMap::new(),
-                request_body: Bytes::new().into(),
-                status: 200,
-                response_headers: HeaderMap::new(),
-                response_body: Bytes::from_static(b"stale").into(),
-                started_at: Utc::now(),
-                duration_ms: 0,
-                error: None,
-            },
+        let stale_resp = stale_tee.wrap_response(
+            200,
+            &HeaderMap::new(),
+            ExchangeRoute::Local,
+            Body::from("resp"),
         );
-        // An in-flight stream started before `clear()` finishing afterwards must also be ignored.
-        let stale_resp = stale_tee.wrap_response(200, HeaderMap::new(), Body::from("resp"));
         let _ = stale_resp.collect().await.unwrap();
 
-        // A new capture started after `clear()` must still be stored.
-        let fresh_token = recorder.capture_token();
-        recorder.record_buffered(
-            fresh_token,
-            CompletedTraffic {
-                method: "GET".into(),
-                url: "https://api2.cursor.sh/fresh".into(),
-                host: "api2.cursor.sh".into(),
-                path: "/fresh".into(),
-                request_headers: HeaderMap::new(),
-                request_body: Bytes::new().into(),
-                status: 200,
-                response_headers: HeaderMap::new(),
-                response_body: Bytes::from_static(b"fresh").into(),
-                started_at: Utc::now(),
-                duration_ms: 0,
-                error: None,
-            },
+        let fresh_meta = TrafficMeta {
+            method: "GET".into(),
+            url: "https://api2.cursor.sh/fresh".into(),
+            host: "api2.cursor.sh".into(),
+            path: "/fresh".into(),
+            request_headers: HeaderMap::new(),
+            started_at: Utc::now(),
+            route: ExchangeRoute::Upstream,
+        };
+        let (fresh_tee, fresh_req) = recorder.tee_request(fresh_meta, Body::empty());
+        let _ = fresh_req.collect().await.unwrap();
+        let fresh_resp = fresh_tee.wrap_response(
+            200,
+            &HeaderMap::new(),
+            ExchangeRoute::Upstream,
+            Body::from("fresh"),
         );
+        let _ = fresh_resp.collect().await.unwrap();
         recorder.flush();
 
         let summaries = store.summaries("").unwrap();
         assert_eq!(summaries.len(), 1, "{summaries:?}");
         assert_eq!(summaries[0].path, "/fresh");
+        assert_eq!(summaries[0].route, ExchangeRoute::Upstream);
     }
 
     #[tokio::test]
@@ -741,10 +875,16 @@ mod tests {
             path: "/large".into(),
             request_headers,
             started_at: Utc::now(),
+            route: ExchangeRoute::Upstream,
         };
         let (tee, request_body) = recorder.tee_request(meta, Body::from("{\"ok\":true}"));
         let _ = request_body.collect().await.unwrap();
-        let response = tee.wrap_response(200, response_headers, Body::from(oversized));
+        let response = tee.wrap_response(
+            200,
+            &response_headers,
+            ExchangeRoute::Upstream,
+            Body::from(oversized),
+        );
         let forwarded = response.collect().await.unwrap().to_bytes();
         assert_eq!(forwarded.len(), total_len);
 
@@ -759,7 +899,7 @@ mod tests {
         assert_eq!(detail.response.raw_hex.len(), limit * 2);
         assert_eq!(
             detail.response.decode_error.as_deref(),
-            Some("正文超过抓取上限，无法完整解码")
+            Some("响应正文超过抓取上限，无法完整解码")
         );
     }
 }

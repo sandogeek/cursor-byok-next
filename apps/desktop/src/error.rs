@@ -121,10 +121,25 @@ impl IntoResponse for Error {
             StatusCode::BAD_GATEWAY => "unavailable",
             _ => "internal",
         };
-        (
+        let is_upstream_http = matches!(self, Self::Http(_) | Self::HttpStatus { .. });
+        let response = (
             status,
             Json(serde_json::json!({ "code": code, "message": self.to_string() })),
         )
-            .into_response()
+            .into_response();
+        #[cfg(feature = "cursor-capture")]
+        let response = {
+            let mut response = response;
+            if is_upstream_http {
+                response.headers_mut().insert(
+                    crate::harness::ROUTE_HEADER,
+                    axum::http::HeaderValue::from_static("upstream"),
+                );
+            }
+            response
+        };
+        #[cfg(not(feature = "cursor-capture"))]
+        let _ = is_upstream_http;
+        response
     }
 }

@@ -18,10 +18,9 @@ const BIDI_REQUEST_ID_MESSAGE: &str = "aiserver.v1.BidiRequestId";
 const BIDI_APPEND_MESSAGE: &str = "aiserver.v1.BidiAppendRequest";
 /// The frame inside a `BidiAppend.data` / `data_binary`. The local loop's write
 /// direction is `RunInferenceClientMessage` (the same oneof `InferenceService/
-/// RunInference` streams), not `AgentClientMessage`: the Cursor agent-host pump
-/// appends `input.toBinary()` for whichever inference client it holds, so a
-/// `finish_run`, `invoke_model`, or `run_request` shows up here. `AgentClientMessage`
-/// only travels over the backend loop's `AgentService/RunSSE`.
+/// RunInference` streams): the Cursor agent-host pump appends `input.toBinary()`
+/// for whichever inference client it holds, so a `run_request`, `invoke_model`,
+/// or `finish_run` shows up here.
 const RUN_INFERENCE_CLIENT_MESSAGE: &str = "aiserver.v1.RunInferenceClientMessage";
 /// Connect frame flag bits, from the Connect protocol spec.
 const CONNECT_FLAG_COMPRESSED: u8 = 0x01;
@@ -88,7 +87,6 @@ pub const AI_DEFAULT_MODEL_NUDGE_DATA_PATH: &str =
     "/aiserver.v1.AiService/GetDefaultModelNudgeData";
 pub const MCP_GET_KNOWN_SERVERS_PATH: &str = "/aiserver.v1.MCPRegistryService/GetKnownServers";
 pub const SERVER_GET_CONFIG_PATH: &str = "/aiserver.v1.ServerConfigService/GetServerConfig";
-pub const RUN_SSE_PATH: &str = "/agent.v1.AgentService/RunSSE";
 
 static POOL: LazyLock<DescriptorPool> = LazyLock::new(|| {
     DescriptorPool::decode(CURSOR_DESCRIPTORS)
@@ -448,11 +446,22 @@ fn conversation_id_from_client_message(message: &DynamicMessage) -> String {
 
 fn conversation_id_from_unary_request(message: &DynamicMessage) -> String {
     match message.descriptor().full_name() {
-        "agent.v1.NotifyConversationCloneRequest" | "agent.v1.UploadConversationBlobsRequest" => {
-            string_field(message, "conversation_id")
-        }
+        "agent.v1.NotifyConversationCloneRequest"
+        | "agent.v1.UploadConversationBlobsRequest"
+        | "agent.v1.UpdateConversationMetadataRequest" => string_field(message, "conversation_id"),
         _ => String::new(),
     }
+}
+
+/// Extracts `x-request-id` from HTTP headers when present.
+#[must_use]
+pub(crate) fn request_id_from_headers(headers: &http::HeaderMap) -> String {
+    headers
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// A decoded unary response: its JSON form and the message kind that produced it.
@@ -1086,12 +1095,6 @@ fn unary_response_message(path: &str) -> Option<(prost_reflect::MessageDescripto
 }
 
 fn streaming_message_type(path: &str, direction: RpcDirection) -> Option<String> {
-    if path == RUN_SSE_PATH {
-        return Some(match direction {
-            RpcDirection::Request => "aiserver.v1.BidiRequestId".into(),
-            RpcDirection::Response => "agent.v1.AgentServerMessage".into(),
-        });
-    }
     let method = rpc_method_descriptor(path)?;
     if !method.is_client_streaming() && !method.is_server_streaming() {
         return None;

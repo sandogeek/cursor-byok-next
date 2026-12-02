@@ -31,19 +31,21 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 crates/cursor-capture/
 ├── Cargo.toml          依赖；二进制名 cursor-capture
 ├── README.md           本文件
-├── build.rs        188 行  清洗 protocols/cursor 的 proto，protox 编成 FileDescriptorSet
+├── build.rs        204 行  清洗 protocols/cursor 的 proto，protox 编成 FileDescriptorSet
 ├── src/
-│   ├── main.rs      90 行  CLI 解析、监听、优雅退出
-│   ├── lib.rs       16 行  模块入口与公开导出
-│   ├── config.rs   121 行  回环校验、默认值、浏览器地址
-│   ├── types.rs    129 行  Exchange / Payload / FrameView 的 JSON 契约（camelCase）
-│   ├── capture.rs  138 行  正文限长拷贝包装器（边转发边取样）
-│   ├── decode.rs   937 行  Connect 帧切分、解压、prost-reflect 动态解码、历史回填
-│   ├── store.rs    601 行  内存窗口 + SQLite 持久化 + SSE 广播、会话关联
-│   ├── proxy.rs    591 行  axum 路由 + hyper 转发 + 请求/响应收尾
-│   ├── web.rs      165 行  调试 API、SSE、内嵌静态页
-│   └── tests.rs    431 行  解码 / 存储 / 流式转发 / 调试 API 测试
-└── web/           2179 行  原版调试界面（HTML + Alpine，原样拷贝上游）
+│   ├── main.rs     114 行  CLI 解析、监听、优雅退出
+│   ├── lib.rs       25 行  模块入口与公开导出
+│   ├── config.rs   152 行  回环校验、默认值、浏览器地址
+│   ├── types.rs    256 行  Exchange / Payload / FrameView / ExchangeRoute 的 JSON 契约（camelCase）
+│   ├── capture.rs  224 行  正文限长拷贝包装器（边转发边取样）
+│   ├── decode.rs  1322 行  Connect 帧切分、解压、prost-reflect 动态解码、历史回填
+│   ├── record.rs   901 行  统一实时流式抓包管线（Recorder / Tee）
+│   ├── sink.rs      98 行  后台单线程有界队列
+│   ├── store.rs    913 行  内存窗口 + SQLite 持久化 + SSE 广播、会话关联
+│   ├── proxy.rs    271 行  axum 路由 + hyper 转发（委托 Recorder）
+│   ├── web.rs      229 行  调试 API、SSE、内嵌静态页
+│   └── tests.rs    554 行  解码 / 存储 / 流式转发 / 调试 API 测试
+└── web/           2306 行  调试界面（已适配 local loop）
 ```
 
 行数为 `wc -l` 实测，含注释与空行，不含构建期生成的 `cursor.bin`。
@@ -87,8 +89,8 @@ Cursor / 调试客户端
 | 清洗 | 拼接反斜杠续行；`Parent_Child` 改写为 `Parent.Child`；编译报“类型未定义”时把该名字替换为 `bytes`（最多 500 轮，仍失败即构建失败） |
 | 帧 | 5 字节头（1 字节 flags + 4 字节大端长度），`0x01` 压缩、`0x02` end-stream；单帧上限 64 MiB，收满 `max_frames` 后停止解码 |
 | 解压 | `gzip` / `deflate` / `br` / `identity`；流式读 `connect-content-encoding`，普通响应读 `content-encoding` |
-| 流式类型 | `RunSSE` 硬编码请求 `aiserver.v1.BidiRequestId`、响应 `agent.v1.AgentServerMessage`；`RunInferenceSSE` 按 proto 的 streaming 方法取 input/output。`RunSSE` 抓的是 backend loop 的帧，`RunInferenceSSE` 抓的是 local loop 的帧（见 `docs/protocol/cursor-agent-loop-routing.md`） |
-| 一元类型 | 白名单内 RPC 直接映射消息名（BidiAppend、AvailableModels、GetServerConfig、GetKnownServers…），未登记的一元方法从 `MethodDescriptor` 取 input/output |
+| 流式类型 | `RunInferenceSSE` 按 proto 的 streaming 方法取 input（`aiserver.v1.BidiRequestId`）/ output（`aiserver.v1.RunInferenceServerMessage`），捕获 local loop 帧；不再硬编码已废弃的 `AgentService/RunSSE` |
+| 一元类型 | 白名单内 RPC 直接映射消息名（BidiAppend、AvailableModels、GetServerConfig、GetKnownServers…），未登记的一元方法从 `MethodDescriptor` 取 input/output；`x-request-id` 请求头也参与请求与会话关联 |
 | BidiAppend | 解 `BidiAppendRequest`，再解 hex / binary 内层 `RunInferenceClientMessage`（local loop 的写方向帧），抽出 `conversation_id`，输出外层与内层合并视图 |
 | 非 proto | JSON 美化、文本按 MIME 标语言，其余给截断 hex |
 

@@ -22,6 +22,18 @@ export function formatState(value) {
   return key ? t(key) : value || "-";
 }
 
+// visibleFrames 过滤掉按当前开关需要隐藏的帧（如 heartbeat）。
+export function visibleFrames(side, frames = [], state) {
+  const items = Array.isArray(frames) ? frames : [];
+  if (side !== "response" || !state?.hideHeartbeat) return items;
+  return items.filter((frame) => frame.kind !== "heartbeat");
+}
+
+// formatRoute 将路由归属格式化为当前语言的标签。
+export function formatRoute(route) {
+  return route === "local" ? t("route.local") : t("route.upstream");
+}
+
 // currentCopyText 根据当前标签页提取可复制的载荷文本。
 export function currentCopyText(side, state) {
   const payload = state.selected?.[side];
@@ -29,7 +41,11 @@ export function currentCopyText(side, state) {
   const tab = state.tabs[side];
   if (tab === "headers") return (payload.headers || []).map((item) => `${item.name}: ${item.value}`).join("\n");
   if (tab === "raw") return payload.rawHex || "";
-  if (tab === "frames") return (payload.frames || []).map((frame) => frame.json || frame.rawHex || frame.error || "").join("\n\n");
+  if (tab === "frames") {
+    return visibleFrames(side, payload.frames, state)
+      .map((frame) => frame.json || frame.rawHex || frame.error || "")
+      .join("\n\n");
+  }
   return payload.decodedJson || "";
 }
 

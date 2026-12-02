@@ -446,12 +446,16 @@ impl Harness {
     /// Restores the proxy port and the on/off intent of the previous run.
     pub fn new() -> Result<Self, HarnessError> {
         let paths = HarnessPaths::managed()?;
-        let inner = CursorHarness::new(paths);
         #[cfg(feature = "cursor-capture")]
-        shared_capture_enabled().store(
-            inner.capture_enabled(),
-            std::sync::atomic::Ordering::Relaxed,
+        let inner = CursorHarness::with_capture(
+            paths,
+            harness::ProxyCapture {
+                recorder: cursor_capture::Recorder::new(shared_exchange_store()),
+                enabled: shared_capture_enabled(),
+            },
         );
+        #[cfg(not(feature = "cursor-capture"))]
+        let inner = CursorHarness::new(paths);
         Ok(Self {
             inner: Arc::new(inner),
             backend: backend_addr(),
@@ -554,8 +558,7 @@ impl Harness {
         enabled: bool,
     ) -> Result<(), HarnessError> {
         let harness = this.with(|harness| Arc::clone(&harness.inner));
-        let enabled = harness.set_capture_enabled(enabled).await?;
-        shared_capture_enabled().store(enabled, std::sync::atomic::Ordering::Relaxed);
+        let _ = harness.set_capture_enabled(enabled).await?;
         Ok(())
     }
 
@@ -1795,11 +1798,11 @@ fn shared_exchange_store() -> cursor_capture::ExchangeStore {
         .clone()
 }
 
-/// The process-wide capture switch, shared with the running [`backend::proxy::CursorProxy`].
+/// The process-wide capture switch, shared with the running MITM proxy.
 /// Initialized to `false` until [`Harness::new`] (or [`Harness::set_capture_enabled`])
 /// writes the value from `harness.json`.
 #[cfg(feature = "cursor-capture")]
-pub(crate) fn shared_capture_enabled() -> Arc<std::sync::atomic::AtomicBool> {
+fn shared_capture_enabled() -> Arc<std::sync::atomic::AtomicBool> {
     Arc::clone(CAPTURE_ENABLED.get_or_init(|| Arc::new(std::sync::atomic::AtomicBool::new(false))))
 }
 

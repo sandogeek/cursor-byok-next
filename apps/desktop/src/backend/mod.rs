@@ -88,20 +88,19 @@ impl Backend {
     ) -> Result<Self> {
         let knowledge = KnowledgeService::with_root(rules_dir)?;
         let inference = InferenceService::new(plugins.clone(), knowledge.clone(), calls);
-        #[cfg(feature = "cursor-capture")]
-        let proxy = {
-            let store =
-                exchange_store.unwrap_or_else(|| cursor_capture::ExchangeStore::memory(200));
-            proxy::CursorProxy::with_capture(
-                cursor_capture::Recorder::new(store),
-                crate::shared_capture_enabled(),
-            )
-        };
-        #[cfg(not(feature = "cursor-capture"))]
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
-        let app = router(plugins, inference, proxy, knowledge, catalog, addr);
+        let app = router(
+            plugins,
+            inference,
+            proxy,
+            knowledge,
+            catalog,
+            addr,
+            #[cfg(feature = "cursor-capture")]
+            exchange_store,
+        );
         Ok(Self::serve(listener, addr, app))
     }
 
@@ -243,6 +242,7 @@ fn router(
     knowledge: KnowledgeService,
     catalog: Arc<catalog::CatalogSettings>,
     listen_addr: SocketAddr,
+    #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
 ) -> Router {
     let router = inference_routes(Router::new())
         .merge(account_routes())
@@ -250,11 +250,14 @@ fn router(
         .merge(knowledge_routes())
         .merge(misc_routes());
     #[cfg(feature = "cursor-capture")]
-    let router = router.merge(cursor_capture::debug_router_with(
-        proxy.recorder.store().clone(),
-        listen_addr.to_string(),
-        cursor_capture::DEFAULT_UPSTREAM_URL,
-    ));
+    let router = {
+        let store = exchange_store.unwrap_or_else(|| cursor_capture::ExchangeStore::memory(200));
+        router.merge(cursor_capture::debug_router_with(
+            store,
+            listen_addr.to_string(),
+            cursor_capture::DEFAULT_UPSTREAM_URL,
+        ))
+    };
     #[cfg(not(feature = "cursor-capture"))]
     let _ = listen_addr;
     router
@@ -506,6 +509,8 @@ pub(crate) fn router_for_test(
         knowledge,
         Arc::new(catalog),
         "127.0.0.1:0".parse().expect("loopback test address"),
+        #[cfg(feature = "cursor-capture")]
+        None,
     )
 }
 

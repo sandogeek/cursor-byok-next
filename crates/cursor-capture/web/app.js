@@ -1,7 +1,7 @@
 // app.js 管理协议调试器列表筛选、详情编辑器和实时事件交互。
 import { getLocale, setLocale, t, translateDocument } from "./i18n.js";
 import { bindEvents, renderPauseState } from "./app_events.js";
-import { escapeHTML, formatBytes, formatDuration, formatHex, formatState, renderDecodeError, renderTruncated } from "./view_helpers.js";
+import { escapeHTML, formatBytes, formatDuration, formatHex, formatRoute, formatState, renderDecodeError, renderTruncated, visibleFrames } from "./view_helpers.js";
 const monacoReady = loadMonaco();
 const editorSlots = {
   request: { editor: null, model: null, host: null, token: 0, value: "", language: "plaintext" },
@@ -18,7 +18,9 @@ const state = {
   requestId: "",
   conversationId: "",
   endpoint: "all",
+  route: "all",
   bidiMessageKinds: new Set(),
+  hideHeartbeat: false,
   showOptions: false,
   sortOrder: "desc",
   paused: false,
@@ -41,8 +43,11 @@ const elements = {
   requestIdInput: document.querySelector("#request-id-input"),
   conversationSelect: document.querySelector("#conversation-select"),
   endpointFilter: document.querySelector("#endpoint-filter"),
+  routeFilter: document.querySelector("#route-filter"),
   bidiMessageFilter: document.querySelector("#bidi-message-filter"),
   bidiMessageOptions: document.querySelector("#bidi-message-options"),
+  hideHeartbeatLabel: document.querySelector("#hide-heartbeat-label"),
+  hideHeartbeatCheckbox: document.querySelector("#hide-heartbeat-checkbox"),
   showOptionsCheckbox: document.querySelector("#show-options-checkbox"),
   sortOrder: document.querySelector("#sort-order"),
   requestCount: document.querySelector("#request-count"),
@@ -74,6 +79,7 @@ async function loadStatus() {
   elements.serviceAddress.textContent = `http://${state.status.serviceAddr}`;
   elements.upstreamURL.textContent = state.status.upstreamURL;
   elements.showOptionsCheckbox.checked = state.showOptions;
+  elements.hideHeartbeatCheckbox.checked = state.hideHeartbeat;
 }
 
 async function refreshList() {
@@ -172,12 +178,14 @@ function filteredExchanges() {
   return state.exchanges
     .filter((item) => {
       if (!state.showOptions && String(item.method || "").toUpperCase() === "OPTIONS") return false;
-      if (state.endpoint === "runsse" && !item.path.toLowerCase().includes("runsse")) return false;
+      const route = item.route === "local" ? "local" : "upstream";
+      if (state.route !== "all" && route !== state.route) return false;
+      if (state.endpoint === "runinferencesse" && !item.path.toLowerCase().includes("runinferencesse")) return false;
       if (state.endpoint === "bidiappend" && !item.path.toLowerCase().includes("bidiappend")) return false;
       if (state.endpoint === "bidiappend" && state.bidiMessageKinds.size > 0 && !state.bidiMessageKinds.has(item.requestKind || "")) return false;
       if (requestId && !String(item.requestId || "").toLowerCase().includes(requestId)) return false;
       if (!query) return true;
-      return [item.url, item.requestId, item.requestKind, item.responseKind, item.state, String(item.status)]
+      return [item.url, item.requestId, item.requestKind, item.responseKind, route, item.state, String(item.status)]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query));
     })
@@ -219,21 +227,23 @@ function renderList() {
   elements.requestList.innerHTML = [...groups.entries()]
     .map(([conversationID, items]) => {
       const label = conversationID || t("groups.unassigned");
-      const header = `<tr class="conversation-group"><td colspan="9"><span>${escapeHTML(t("groups.conversation"))}</span><code title="${escapeHTML(label)}">${escapeHTML(label)}</code><strong>${items.length}</strong></td></tr>`;
+      const header = `<tr class="conversation-group"><td colspan="10"><span>${escapeHTML(t("groups.conversation"))}</span><code title="${escapeHTML(label)}">${escapeHTML(label)}</code><strong>${items.length}</strong></td></tr>`;
       const rows = items.map((item) => {
       const selected = item.id === state.selectedId ? " selected" : "";
       const statusClass = item.status >= 400 ? "error" : item.status ? "success" : "";
+      const route = item.route === "local" ? "local" : "upstream";
       const kind = item.responseKind || item.requestKind || "-";
       return `<tr class="${selected.trim()}" data-id="${escapeHTML(item.id)}">
         <td><span class="row-state ${escapeHTML(item.state)}"></span></td>
-        <td><code>${escapeHTML(item.id)}</code></td>
+        <td class="index-column"><code>${escapeHTML(item.id)}</code></td>
         <td title="${escapeHTML(item.url)}"><code>${escapeHTML(item.url)}</code></td>
         <td title="${escapeHTML(item.requestId || "")}"><code class="request-id-text">${escapeHTML(item.requestId || "-")}</code></td>
-        <td><span class="kind-text">${escapeHTML(kind)}</span></td>
+        <td class="kind-column"><span class="kind-text">${escapeHTML(kind)}</span></td>
+        <td class="route-column"><span class="route-badge ${route}">${escapeHTML(formatRoute(route))}</span></td>
         <td><span class="method-text">${escapeHTML(item.method)}</span></td>
         <td><span class="status-text ${statusClass}">${item.status || "-"}</span></td>
-        <td>${formatBytes(item.responseBytes)}</td>
-        <td>${formatDuration(item.durationMs)}</td>
+        <td class="size-column">${formatBytes(item.responseBytes)}</td>
+        <td class="time-column">${formatDuration(item.durationMs)}</td>
       </tr>`;
       }).join("");
       return header + rows;
@@ -257,6 +267,7 @@ function renderDetail() {
   if (!state.selected) {
     disposeEditor("request");
     disposeEditor("response");
+    elements.hideHeartbeatLabel.hidden = true;
     elements.selectionSummary.innerHTML = `<span class="method-badge">POST</span><span class="status-badge">${escapeHTML(t("selection.waiting"))}</span><code>${escapeHTML(t("selection.prompt"))}</code>`;
     elements.requestContent.classList.remove("editor-active");
     elements.responseContent.classList.remove("editor-active");
@@ -266,7 +277,11 @@ function renderDetail() {
   }
   const item = state.selected;
   const statusClass = item.status >= 200 && item.status < 400 ? "success" : "";
-  elements.selectionSummary.innerHTML = `<span class="method-badge">${escapeHTML(item.method)}</span><span class="status-badge ${statusClass}">${escapeHTML(item.status || formatState(item.state))}</span><code>${escapeHTML(item.url)}</code>`;
+  const route = item.route === "local" ? "local" : "upstream";
+  const showingResponseFrames = Boolean(item.response?.frames?.length)
+    && (state.tabs.response === "frames" || (state.tabs.response === "body" && !item.response?.decodedJson));
+  elements.hideHeartbeatLabel.hidden = !showingResponseFrames;
+  elements.selectionSummary.innerHTML = `<span class="method-badge">${escapeHTML(item.method)}</span><span class="route-badge ${route}">${escapeHTML(formatRoute(route))}</span><span class="status-badge ${statusClass}">${escapeHTML(item.status || formatState(item.state))}</span><code>${escapeHTML(item.url)}</code>`;
   renderPayload("request", item.request, state.tabs.request);
   renderPayload("response", item.response, state.tabs.response);
 }
@@ -299,12 +314,13 @@ function renderPayload(side, payload, tab) {
     return;
   }
   if (tab === "frames") {
-    const document = frameEditorDocument(payload.frames);
-    if (!document) {
-      renderStaticPayload(side, `<div class="notice">${escapeHTML(t("notices.noFrames"))}</div>`);
+    const frames = visibleFrames(side, payload.frames, state);
+    if (!frames.length) {
+      const noticeKey = payload.frames?.length ? "notices.noVisibleFrames" : "notices.noFrames";
+      renderStaticPayload(side, `<div class="notice">${escapeHTML(t(noticeKey))}</div>`);
       return;
     }
-    renderEditorPayload(side, document, "json", "");
+    renderEditorPayload(side, frameEditorDocument(frames), "json", "");
     return;
   }
   if (payload.decodedJson) {
@@ -312,7 +328,12 @@ function renderPayload(side, payload, tab) {
     return;
   }
   if (payload.frames?.length) {
-    renderEditorPayload(side, frameEditorDocument(payload.frames), "json", "");
+    const frames = visibleFrames(side, payload.frames, state);
+    if (!frames.length) {
+      renderStaticPayload(side, `<div class="notice">${escapeHTML(t("notices.noVisibleFrames"))}</div>`);
+      return;
+    }
+    renderEditorPayload(side, frameEditorDocument(frames), "json", "");
     return;
   }
   if (payload.decodeError) {

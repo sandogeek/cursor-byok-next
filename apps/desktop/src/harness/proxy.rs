@@ -6,7 +6,17 @@
 //! untouched, so an app with no backend yet still leaves Cursor fully working.
 
 use std::{net::SocketAddr, sync::Arc};
+#[cfg(feature = "cursor-capture")]
+use std::{
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+    task::{Context, Poll},
+};
 
+#[cfg(feature = "cursor-capture")]
+use chrono::Utc;
+#[cfg(feature = "cursor-capture")]
+use hudsucker::hyper::body::Body as HttpBody;
 use hudsucker::{
     Body, HttpContext, HttpHandler, Proxy, RequestOrResponse,
     certificate_authority::RcgenAuthority,
@@ -20,6 +30,26 @@ use super::{Error, Result, ca::LoadedCa};
 
 /// The header the local backend reads to know where the request was going.
 pub const UPSTREAM_URL_HEADER: &str = "x-server-upstream-url";
+/// Internal response header set by `backend::proxy` when a locally routed
+/// request was forwarded upstream, stripped by `CursorRelay` before returning.
+#[cfg(feature = "cursor-capture")]
+pub const ROUTE_HEADER: &str = "x-cursor-byok-route";
+
+/// Capture sink and live toggle injected into the MITM proxy when the
+/// `cursor-capture` feature is enabled.
+#[cfg(feature = "cursor-capture")]
+#[derive(Clone, Debug)]
+pub struct ProxyCapture {
+    pub recorder: cursor_capture::Recorder,
+    pub enabled: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "cursor-capture")]
+#[derive(Clone)]
+struct InFlightCapture {
+    tee: cursor_capture::Tee,
+    routed_to_backend: bool,
+}
 
 /// Leaf certificates hudsucker may keep cached per host. Cursor opens many
 /// connections to a handful of `*.cursor.sh` hosts.
@@ -91,6 +121,7 @@ impl ProxyRuntime {
         routing: Routing,
         ca: LoadedCa,
         requested_port: u16,
+        #[cfg(feature = "cursor-capture")] capture: Option<ProxyCapture>,
     ) -> Result<StartedProxy> {
         if let Some(live) = self.live() {
             return Ok(live.started.clone());
@@ -107,7 +138,13 @@ impl ProxyRuntime {
             .with_listener(listener)
             .with_ca(authority)
             .with_rustls_connector(aws_lc_rs::default_provider())
-            .with_http_handler(CursorRelay { routing })
+            .with_http_handler(CursorRelay {
+                routing,
+                #[cfg(feature = "cursor-capture")]
+                capture,
+                #[cfg(feature = "cursor-capture")]
+                in_flight: None,
+            })
             .with_graceful_shutdown(async move {
                 let _ = done.await;
             })
@@ -231,23 +268,52 @@ impl Routing {
 #[derive(Clone)]
 struct CursorRelay {
     routing: Routing,
+    #[cfg(feature = "cursor-capture")]
+    capture: Option<ProxyCapture>,
+    #[cfg(feature = "cursor-capture")]
+    in_flight: Option<InFlightCapture>,
 }
 
-impl HttpHandler for CursorRelay {
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "hudsucker's HttpHandler trait declares every hook async"
-    )]
-    async fn handle_request(
-        &mut self,
-        _ctx: &HttpContext,
-        mut request: Request<Body>,
-    ) -> RequestOrResponse {
+impl CursorRelay {
+    fn relay_request(&mut self, mut request: Request<Body>) -> RequestOrResponse {
         let original = request.uri().clone();
-        if let Some(backend) = self
-            .routing
-            .routes(original.host().unwrap_or_default(), original.path())
+        let host = original.host().unwrap_or_default().to_owned();
+        let path = original.path().to_owned();
+        let backend = self.routing.routes(&host, &path);
+
+        #[cfg(feature = "cursor-capture")]
         {
+            self.in_flight = None;
+            if request.method() != hudsucker::hyper::Method::CONNECT
+                && is_cursor_host(&host)
+                && let Some(capture) = &self.capture
+                && capture.enabled.load(Ordering::Relaxed)
+            {
+                let initial_route = if backend.is_some() {
+                    cursor_capture::ExchangeRoute::Local
+                } else {
+                    cursor_capture::ExchangeRoute::Upstream
+                };
+                let meta = cursor_capture::TrafficMeta {
+                    method: request.method().to_string(),
+                    url: original.to_string(),
+                    host,
+                    path,
+                    request_headers: request.headers().clone(),
+                    started_at: Utc::now(),
+                    route: initial_route,
+                };
+                let (parts, body) = request.into_parts();
+                let (tee, wrapped) = capture.recorder.tee_request(meta, body);
+                request = Request::from_parts(parts, into_hudsucker_body(wrapped));
+                self.in_flight = Some(InFlightCapture {
+                    tee,
+                    routed_to_backend: backend.is_some(),
+                });
+            }
+        }
+
+        if let Some(backend) = backend {
             let Ok(upstream) = original.to_string().parse() else {
                 return bad_gateway("the original Cursor URL is not a valid header");
             };
@@ -261,6 +327,86 @@ impl HttpHandler for CursorRelay {
             *request.uri_mut() = uri;
         }
         request.into()
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    fn relay_response(&mut self, mut response: Response<Body>) -> Response<Body> {
+        let forwarded_upstream = response
+            .headers_mut()
+            .remove(ROUTE_HEADER)
+            .and_then(|value| value.to_str().ok().map(|text| text == "upstream"))
+            .unwrap_or(false);
+        let Some(in_flight) = self.in_flight.take() else {
+            return response;
+        };
+        let route = if !in_flight.routed_to_backend || forwarded_upstream {
+            cursor_capture::ExchangeRoute::Upstream
+        } else {
+            cursor_capture::ExchangeRoute::Local
+        };
+        let (parts, body) = response.into_parts();
+        let wrapped =
+            in_flight
+                .tee
+                .wrap_response(parts.status.as_u16(), &parts.headers, route, body);
+        Response::from_parts(parts, into_hudsucker_body(wrapped))
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    fn relay_error(&mut self, error: &dyn std::fmt::Display) -> Response<Body> {
+        if let Some(in_flight) = self.in_flight.take() {
+            let route = if in_flight.routed_to_backend {
+                cursor_capture::ExchangeRoute::Local
+            } else {
+                cursor_capture::ExchangeRoute::Upstream
+            };
+            in_flight.tee.fail(route, error);
+        }
+        tracing::error!(%error, "failed to forward Cursor request");
+        Response::builder()
+            .status(StatusCode::BAD_GATEWAY)
+            .body(Body::empty())
+            .expect("a static bad gateway response is valid")
+    }
+}
+
+impl HttpHandler for CursorRelay {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "hudsucker's HttpHandler trait declares every hook async"
+    )]
+    async fn handle_request(
+        &mut self,
+        _ctx: &HttpContext,
+        request: Request<Body>,
+    ) -> RequestOrResponse {
+        self.relay_request(request)
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "hudsucker's HttpHandler trait declares every hook async"
+    )]
+    async fn handle_response(
+        &mut self,
+        _ctx: &HttpContext,
+        response: Response<Body>,
+    ) -> Response<Body> {
+        self.relay_response(response)
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "hudsucker's HttpHandler trait declares every hook async"
+    )]
+    async fn handle_error(
+        &mut self,
+        _ctx: &HttpContext,
+        error: hudsucker::hyper_util::client::legacy::Error,
+    ) -> Response<Body> {
+        self.relay_error(&error)
     }
 
     /// Only Cursor's own hosts are decrypted; every other connection is
@@ -291,6 +437,25 @@ impl HttpHandler for CursorRelay {
     ) -> bool {
         hello.server_name().is_some_and(is_cursor_host)
     }
+}
+
+#[cfg(feature = "cursor-capture")]
+fn into_hudsucker_body(body: cursor_capture::CaptureBody<Body>) -> Body {
+    let mut pinned: Pin<Box<cursor_capture::CaptureBody<Body>>> = Box::pin(body);
+    Body::from_stream(futures_util::stream::poll_fn(
+        move |cx: &mut Context<'_>| loop {
+            match pinned.as_mut().poll_frame(cx) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    if let Ok(data) = frame.into_data() {
+                        return Poll::Ready(Some(Ok(data)));
+                    }
+                }
+                Poll::Ready(Some(Err(err))) => return Poll::Ready(Some(Err(err))),
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            }
+        },
+    ))
 }
 
 fn bad_gateway(message: &'static str) -> RequestOrResponse {
@@ -339,7 +504,13 @@ mod tests {
         let mut runtime = ProxyRuntime::default();
 
         let started = runtime
-            .start(Routing::default(), test_ca(dir.path()), 0)
+            .start(
+                Routing::default(),
+                test_ca(dir.path()),
+                0,
+                #[cfg(feature = "cursor-capture")]
+                None,
+            )
             .await
             .unwrap();
         assert!(started.port != 0);
@@ -347,7 +518,13 @@ mod tests {
         assert_eq!(runtime.port(), Some(started.port));
 
         let again = runtime
-            .start(Routing::default(), test_ca(dir.path()), 0)
+            .start(
+                Routing::default(),
+                test_ca(dir.path()),
+                0,
+                #[cfg(feature = "cursor-capture")]
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(again, started);
@@ -368,7 +545,13 @@ mod tests {
         let mut runtime = ProxyRuntime::default();
 
         let started = runtime
-            .start(Routing::default(), test_ca(dir.path()), taken)
+            .start(
+                Routing::default(),
+                test_ca(dir.path()),
+                taken,
+                #[cfg(feature = "cursor-capture")]
+                None,
+            )
             .await
             .unwrap();
 
@@ -381,7 +564,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut runtime = ProxyRuntime::default();
         let started = runtime
-            .start(Routing::default(), test_ca(dir.path()), 0)
+            .start(
+                Routing::default(),
+                test_ca(dir.path()),
+                0,
+                #[cfg(feature = "cursor-capture")]
+                None,
+            )
             .await
             .unwrap();
 
@@ -483,6 +672,10 @@ mod tests {
         let routing = Routing::default();
         let relay = CursorRelay {
             routing: routing.clone(),
+            #[cfg(feature = "cursor-capture")]
+            capture: None,
+            #[cfg(feature = "cursor-capture")]
+            in_flight: None,
         };
         assert_eq!(
             relay
@@ -509,6 +702,116 @@ mod tests {
         assert_eq!(
             routing.routes("api2.cursor.sh", "/auth/stripe_profile"),
             None
+        );
+    }
+
+    #[cfg(feature = "cursor-capture")]
+    #[tokio::test]
+    async fn relay_captures_all_cursor_traffic_with_route_attribution() {
+        async fn run_turn(
+            routing: &Routing,
+            capture: &ProxyCapture,
+            url: &str,
+            response_route: Option<&'static str>,
+        ) -> (Uri, Option<hudsucker::hyper::header::HeaderValue>) {
+            let mut relay = CursorRelay {
+                routing: routing.clone(),
+                capture: Some(capture.clone()),
+                in_flight: None,
+            };
+            let req = Request::post(url).body(Body::from("req")).unwrap();
+            let RequestOrResponse::Request(forwarded) = relay.relay_request(req) else {
+                panic!("expected request");
+            };
+            let forwarded_uri = forwarded.uri().clone();
+            let mut body = forwarded.into_body();
+            while let Some(frame) =
+                std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+            {
+                let _ = frame.unwrap();
+            }
+            let mut upstream_resp = Response::new(Body::from("resp"));
+            if let Some(value) = response_route {
+                upstream_resp.headers_mut().insert(
+                    ROUTE_HEADER,
+                    hudsucker::hyper::header::HeaderValue::from_static(value),
+                );
+            }
+            let resp = relay.relay_response(upstream_resp);
+            let leaked_header = resp.headers().get(ROUTE_HEADER).cloned();
+            let mut resp_body = resp.into_body();
+            while let Some(frame) =
+                std::future::poll_fn(|cx| Pin::new(&mut resp_body).poll_frame(cx)).await
+            {
+                let _ = frame.unwrap();
+            }
+            (forwarded_uri, leaked_header)
+        }
+
+        let store = cursor_capture::ExchangeStore::memory(200);
+        let recorder = cursor_capture::Recorder::new(store.clone());
+        let enabled = Arc::new(AtomicBool::new(false));
+        let capture = ProxyCapture {
+            recorder: recorder.clone(),
+            enabled: Arc::clone(&enabled),
+        };
+        let routing = Routing::default();
+        routing.set_backend_addr(SocketAddr::from(([127, 0, 0, 1], 3000)), test_local_paths);
+
+        let _ = run_turn(
+            &routing,
+            &capture,
+            "https://api2.cursor.sh/aiserver.v1.BidiService/BidiAppend",
+            None,
+        )
+        .await;
+        recorder.flush();
+        assert_eq!(store.summaries("").unwrap().len(), 0);
+
+        enabled.store(true, Ordering::Relaxed);
+        let (local_uri, _) = run_turn(
+            &routing,
+            &capture,
+            "https://api2.cursor.sh/aiserver.v1.BidiService/BidiAppend",
+            None,
+        )
+        .await;
+        assert_eq!(local_uri.authority().unwrap().as_str(), "127.0.0.1:3000");
+
+        let (_, leaked) = run_turn(
+            &routing,
+            &capture,
+            "https://api2.cursor.sh/aiserver.v1.BidiService/BidiAppend",
+            Some("upstream"),
+        )
+        .await;
+        assert!(leaked.is_none());
+
+        let (direct_uri, _) = run_turn(
+            &routing,
+            &capture,
+            "https://api2.cursor.sh/agent.v1.AgentService/UploadConversationBlobs",
+            None,
+        )
+        .await;
+        assert_eq!(
+            direct_uri.to_string(),
+            "https://api2.cursor.sh/agent.v1.AgentService/UploadConversationBlobs"
+        );
+
+        recorder.flush();
+        let summaries = store.summaries("").unwrap();
+        assert_eq!(summaries.len(), 3, "{summaries:?}");
+        assert_eq!(
+            summaries[0].path,
+            "/agent.v1.AgentService/UploadConversationBlobs"
+        );
+        assert_eq!(summaries[0].route, cursor_capture::ExchangeRoute::Upstream);
+        assert_eq!(summaries[1].route, cursor_capture::ExchangeRoute::Upstream);
+        assert_eq!(summaries[2].route, cursor_capture::ExchangeRoute::Local);
+        assert_eq!(
+            summaries[2].url,
+            "https://api2.cursor.sh/aiserver.v1.BidiService/BidiAppend"
         );
     }
 }
