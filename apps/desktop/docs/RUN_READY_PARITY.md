@@ -97,7 +97,7 @@ El(...) 渲染 Read 结果与 <code_selection>/<attached_files> 内容
 | 只设 41/42 | 不生效：`featureFlags` 仍空，`promptConfig` 仍是 `undefined`，客户端继续用默认 `true/false`（即只差 sparse 一项） |
 | 同时设 41/42 与一个已识别的 feature flag | `promptConfig` 才生效，取值变成 `true / true` |
 
-所以 A2 的实际改动是「补 41/42 + 挑一个客户端认识的 flag」，而不是只写两个布尔。这与 §C 里「`feature_flags` 不整包抄」并不矛盾：只需要一个能通过 `sdw` 白名单的键（如 `compactShellDescription`，它同时解决 prompt 膨胀）。
+所以 A2 的实际改动是「补 41/42 + 挑一个客户端认识的 flag」，而不是只写两个布尔。这与 §C 里「`feature_flags` 不整包抄」并不矛盾：只需要一个能通过 `sdw` 白名单的键（如 `compactShellDescription`，它同时解决 prompt 膨胀）。逐键分级、读取点证据与 pinned fallback 常量集见 `docs/protocol/cursor-feature-flags.md`。
 
 Read 工具 schema 里的 `include_line_numbers` 参数来自 `props.enableReadFileLineNumbersArg`（`7764.js` `createReadTool`），**不受**字段 41/42 控制；对齐的是 Read 结果渲染与附件内容，不改工具参数形状。
 
@@ -168,7 +168,7 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 | `summarization.model` | `gemini-3.7-flash-low` | 本地没有独立总结模型；`is_fallback_to_main_model` 的三处派生已覆盖 |
 | `summarization.max_prompt_chars` | 2,800,000 显式 | 本地按窗口缩放，同一公式在 356k/256k 更收敛；官方是显式覆盖，不是必须照抄 |
 | `prompt_model_metadata.vendor` / `prompt_version` / `self_identity_name` / `persona` | `cursor` / `cursor-0226` / `Auto` / `auto` | 一改就切到 Cursor 的 DSV3/Composer prompt、PascalCase MCP 工具名与 Matterhorn 规则（`docs/protocol/cursor-prompt-model-metadata.md` §9/§10）。本地按模型家族折叠，见 `LOCAL_LOOP.md` §36/§37 |
-| `feature_flags`（~100 个） | 满配 | `dynamicToolProfile:"final"` 会把静态 MCP 工具换成 `<dynamic_tools>` + `CallDynamicTool`；`userMessageTimestamps` 会往每条 user 消息插时间戳。属产品形态决定，需逐项实验（`docs/diff.md` §6） |
+| `feature_flags`（~100 个） | 满配 | `dynamicToolProfile:"final"` 会把静态 MCP 工具换成 `<dynamic_tools>` + `CallDynamicTool`；`userMessageTimestamps` 会往每条 user 消息插时间戳。属产品形态决定，需逐项实验。**唯一进本次对齐的键是 `compactShellDescription`**（见 A2）；分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
 | `estimated_cache_ttl_ms` | 3,600,000 | 只在 `disableBackgroundTaskFollowUp === false` 时被读；还必须与 `plugins/adapters/` 实际发的 `cache_control` 一致（当前 Anthropic 只发 `ephemeral`），填 1h 会说谎 |
 | `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | `xai-compact` 是 Grok 专属压缩 prompt（带 carrier segment 落盘）；`include_transcript` 还会读磁盘 transcript。插件模型走默认 `generic` |
 | `metric_labels` (12) | 13 项 | 只并进客户端自己的 metrics（`121.js` `fe.ct(f,{...metricLabels, transport_mode})`），不进 prompt、不改行为 |

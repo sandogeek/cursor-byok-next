@@ -24,6 +24,7 @@ docs/protocol/
 ├── cursor-agent-loop-routing.md       local loop 与 backend loop 的取舍：谁跑循环、何时落到哪条、降级方向
 ├── cursor-backend-loop-interception.md 设计草案：backend loop 的非官方模型 fail fast 与调用明细
 ├── cursor-prompt-model-metadata.md    RunInferencePromptModelMetadata 的模型身份位（vendor / prompt_version / agent_mode_configs / Composer 家族位 / estimated_cache_ttl_ms）
+├── cursor-feature-flags.md            RunInferencePromptModelMetadata.feature_flags：0/1 总闸（空则无 promptConfig）、231 键分级、pinned fallback 常量集
 ├── cursor-subagent-model-config.md    RunInferenceSubagentModelConfig 与 parent_requested_model_name：Task 默认模型、参数继承、resume 校验、resolve_subagent_models 回路
 └── cursor-smart-mode-and-semantic-search.md  RunInferencePromptModelMetadata 的执行策略位（enable_semantic_search / smart_mode_classifier_* / cursor_router_setting）
 ```
