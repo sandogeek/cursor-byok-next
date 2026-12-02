@@ -101,25 +101,44 @@ fn gzip_json_content_is_pretty_printed() {
 
 #[test]
 fn bidi_append_hex_client_message_extracts_conversation_id() {
-    let client = encode_agent_run_request("conv-1");
+    let client = encode_run_inference_run_request("conv-1");
     let client_hex = hex::encode(&client);
     let request = encode_bidi_append(&client_hex, b"");
     let decoded = decode_unary_request("/aiserver.v1.BidiService/BidiAppend", &request);
     assert_eq!(decoded.kind, "run_request");
     assert_eq!(decoded.request_id, "req-9");
     assert_eq!(decoded.conversation_id, "conv-1");
-    assert!(decoded.json.contains("agent_client_message"));
+    assert!(decoded.json.contains("run_inference_client_message"));
 }
 
-fn encode_agent_run_request(conversation_id: &str) -> Vec<u8> {
-    let mut inner = Vec::new();
-    inner.push(0x2a);
-    inner.extend(encode_len(conversation_id.len()));
-    inner.extend(conversation_id.as_bytes());
+/// The frame Cursor actually appends over the local loop is a
+/// `RunInferenceClientMessage`, not an `AgentClientMessage`. This is the exact
+/// `data_binary` from a captured `finish_run` frame (`22 02 10 01`); decoding it
+/// as the wrong message type raises "invalid wire type: Varint".
+#[test]
+fn bidi_append_binary_finish_run_decodes_as_run_inference_client_message() {
+    let request = encode_bidi_append("", &[0x22, 0x02, 0x10, 0x01]);
+    let decoded = decode_unary_request("/aiserver.v1.BidiService/BidiAppend", &request);
+    assert!(
+        decoded.error.is_none(),
+        "unexpected error: {:?}",
+        decoded.error
+    );
+    assert_eq!(decoded.kind, "finish_run");
+    assert!(decoded.json.contains("finish_run"));
+    assert!(decoded.json.contains("turn_completed"));
+}
+
+fn encode_run_inference_run_request(conversation_id: &str) -> Vec<u8> {
+    // RunInferenceClientMessage.run_request { RunInferenceRunRequest.conversation_id }
+    let mut run_request = Vec::new();
+    run_request.push(0x0a);
+    run_request.extend(encode_len(conversation_id.len()));
+    run_request.extend(conversation_id.as_bytes());
     let mut message = Vec::new();
     message.push(0x0a);
-    message.extend(encode_len(inner.len()));
-    message.extend(inner);
+    message.extend(encode_len(run_request.len()));
+    message.extend(run_request);
     message
 }
 

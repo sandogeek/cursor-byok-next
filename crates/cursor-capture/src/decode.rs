@@ -16,7 +16,13 @@ const INFLATE_CHUNK_BYTES: usize = 4096;
 /// The protobuf messages the capture view unwraps by hand.
 const BIDI_REQUEST_ID_MESSAGE: &str = "aiserver.v1.BidiRequestId";
 const BIDI_APPEND_MESSAGE: &str = "aiserver.v1.BidiAppendRequest";
-const AGENT_CLIENT_MESSAGE: &str = "agent.v1.AgentClientMessage";
+/// The frame inside a `BidiAppend.data` / `data_binary`. The local loop's write
+/// direction is `RunInferenceClientMessage` (the same oneof `InferenceService/
+/// RunInference` streams), not `AgentClientMessage`: the Cursor agent-host pump
+/// appends `input.toBinary()` for whichever inference client it holds, so a
+/// `finish_run`, `invoke_model`, or `run_request` shows up here. `AgentClientMessage`
+/// only travels over the backend loop's `AgentService/RunSSE`.
+const RUN_INFERENCE_CLIENT_MESSAGE: &str = "aiserver.v1.RunInferenceClientMessage";
 /// Connect frame flag bits, from the Connect protocol spec.
 const CONNECT_FLAG_COMPRESSED: u8 = 0x01;
 const CONNECT_FLAG_END_STREAM: u8 = 0x02;
@@ -358,8 +364,8 @@ fn decode_bidi_append_request(payload: &[u8]) -> DecodedUnary {
             let combined = BidiAppendView {
                 bidi_append_request: serde_json::from_str(&outer)
                     .unwrap_or(serde_json::Value::Null),
-                agent_client_kind: &kind,
-                agent_client_message: serde_json::from_str(&marshal_proto_json(&client))
+                run_inference_client_kind: &kind,
+                run_inference_client_message: serde_json::from_str(&marshal_proto_json(&client))
                     .unwrap_or(serde_json::Value::Null),
             };
             match serde_json::to_string_pretty(&combined) {
@@ -385,8 +391,8 @@ fn decode_bidi_append_request(payload: &[u8]) -> DecodedUnary {
 #[derive(Serialize)]
 struct BidiAppendView<'a> {
     bidi_append_request: serde_json::Value,
-    agent_client_kind: &'a str,
-    agent_client_message: serde_json::Value,
+    run_inference_client_kind: &'a str,
+    run_inference_client_message: serde_json::Value,
 }
 
 fn decode_bidi_client_message(
@@ -395,10 +401,10 @@ fn decode_bidi_client_message(
     let data = string_field(request, "data");
     if !data.trim().is_empty() {
         let payload = hex::decode(data.trim()).map_err(|source| DecodeError::Hex {
-            context: "the BidiAppendRequest agent client payload",
+            context: "the BidiAppendRequest run inference client payload",
             source,
         })?;
-        let message = decode_required(AGENT_CLIENT_MESSAGE, &payload)?;
+        let message = decode_required(RUN_INFERENCE_CLIENT_MESSAGE, &payload)?;
         let kind = active_oneof_name(&message);
         return Ok(Some((message, kind)));
     }
@@ -406,7 +412,7 @@ fn decode_bidi_client_message(
     if binary.is_empty() {
         return Ok(None);
     }
-    let message = decode_required(AGENT_CLIENT_MESSAGE, &binary)?;
+    let message = decode_required(RUN_INFERENCE_CLIENT_MESSAGE, &binary)?;
     let kind = active_oneof_name(&message);
     Ok(Some((message, kind)))
 }
@@ -426,8 +432,16 @@ fn conversation_id_from_client_message(message: &DynamicMessage) -> String {
     if let Some(run_request) = message_field(message, "run_request") {
         return string_field(&run_request, "conversation_id");
     }
-    if let Some(prewarm_request) = message_field(message, "prewarm_request") {
-        return string_field(&prewarm_request, "conversation_id");
+    if let Some(log_request) = message_field(message, "run_request_log") {
+        // `run_request_log.agent_run_request` is a serialized agent run request.
+        if let Some(agent_run) = decode_named_message(
+            "agent.v1.AgentRunRequest",
+            &bytes_field(&log_request, "agent_run_request"),
+        )
+        .and_then(Result::ok)
+        {
+            return string_field(&agent_run, "conversation_id");
+        }
     }
     String::new()
 }

@@ -53,6 +53,8 @@
 | 3 | `int64 append_seqno` | 追加序号，从 0 起逐帧 +1，服务端需按序拼接 | 客户端→服务端 | 0,1,2,… | proto 4271；`daemon.cjs:9236 / 9238` |
 | 4 | `bytes data_binary` | 客户端帧的二进制编码；kill switch `bidi_append_binary_encoding_disabled` 打开时改用 field 1 | 客户端→服务端 | 未压缩 protobuf 字节 | proto 4272；`daemon.cjs:9232 / 9392` |
 
+`data` / `data_binary` 的内层载荷是 **`aiserver.v1.RunInferenceClientMessage`**（proto 41145），与 `InferenceService/RunInference` 的客户端帧是同一套 oneof。它是 pump 对 `input.toBinary()` 的原样转储（`daemon.cjs:12353`：`payloadBytes=result.value.toBinary()`），因此 `run_request` / `invoke_model` / `finish_run` / `client_heartbeat` 等都会出现；例如一帧 `data_binary = 22 02 10 01` 即 `finish_run { turn_completed: true }`。注意**不要**解成 `agent.v1.AgentClientMessage`：那个类型只走 backend loop 的 `AgentService/RunSSE`，对本地 append 帧（`BidiService/BidiAppend`）套用会因字段 4 的 wire type 不符而报 `invalid wire type: Varint`。
+
 `BidiAppendResponse` 当前为空消息（proto 4276），因此 ack 语义只能体现在 HTTP 状态码上。
 
 ### `InferenceService/Stream`

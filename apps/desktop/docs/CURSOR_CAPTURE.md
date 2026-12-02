@@ -88,7 +88,7 @@ crates/cursor-capture/
 | 单向载荷上限 2MiB，帧上限 2000 | `types.go` 默认值 | 同 |
 | RunSSE 请求帧是 `aiserver.v1.BidiRequestId`，响应帧是 `agent.v1.AgentServerMessage` | `decode.go` | 同，有单测 |
 | 抓包同时覆盖两条 loop：`RunSSE`（backend loop）与 `RunInferenceSSE` / `BidiAppend`（local loop） | `decode.go` 硬编码 RunSSE，其余走通用 descriptor | 同；哪条 loop 归哪个方法见 `docs/protocol/cursor-agent-loop-routing.md` |
-| BidiAppend 解 hex/binary `AgentClientMessage`，抽出 `conversation_id` | `decodeBidiClientMessage` | `decode_bidi_append_request` |
+| BidiAppend 解 hex/binary 内层 `RunInferenceClientMessage`，抽出 `conversation_id` | `decodeBidiClientMessage`（上游当时按 backend-loop 路径错解成 `AgentClientMessage`） | `decode_bidi_client_message` |
 | 同 `request_id` 的捕获补齐 `conversation_id` | `associateConversationLocked` | `associate_conversation_locked` |
 | JSON 字段名 camelCase：`startedAt` / `decodedLanguage` / `rawHex` | Go struct tag | serde `rename_all = "camelCase"` |
 | 清空捕获后编号从 0 再加 | `clearExchanges` | `clear_exchanges` |
@@ -121,7 +121,8 @@ cargo clippy -p cursor-capture --all-targets -- -D warnings
 | `run_sse_uses_hardcoded_stream_types` | RunSSE 的请求/响应 protobuf 类型 |
 | `connect_frames_decode_across_chunk_boundaries` | 5 字节 Connect 帧可跨 chunk 拼 |
 | `gzip_json_content_is_pretty_printed` | gzip JSON 正文可展示 |
-| `bidi_append_hex_client_message_extracts_conversation_id` | BidiAppend hex 内层 Agent 消息 |
+| `bidi_append_hex_client_message_extracts_conversation_id` | BidiAppend hex 内层 RunInference 消息 |
+| `bidi_append_binary_finish_run_decodes_as_run_inference_client_message` | 真实捕获的 `data_binary`（`finish_run{turn_completed}`）按 RunInferenceClientMessage 解码成功 |
 | `store_associates_conversation_by_request_id` | 同 request_id 补会话 |
 | `debug_api_serves_original_ui_and_status` | 原版 HTML、status JSON、echo 正文与完成状态 |
 | `stream_completes_and_persists_both_chunks` | 第二段发送前能读到第一段，重开 SQLite 后能读到完整捕获 |
