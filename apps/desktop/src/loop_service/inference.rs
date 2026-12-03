@@ -1690,10 +1690,12 @@ mod tests {
             assert!(!metadata.is_grok46_product_prompt, "{display_name}");
             assert!(!metadata.is_raw_training_slug, "{display_name}");
             assert!(!metadata.use_dsv3_harness, "{display_name}");
-            // Shape-changing flags must never ride along on a Composer-named
-            // model: they would swap the tool set / prompt prefix.
+            // Remaining shape-changing flags must never ride along on a
+            // Composer-named model: they would rewrite the prompt prefix or
+            // swap to a different harness. `dynamicToolProfile` is advertised
+            // on purpose (`final`); it is pinned in
+            // `prompt_model_metadata_advertises_the_run_ready_flags`.
             for key in [
-                "dynamicToolProfile",
                 "userMessageTimestamps",
                 "disableBackgroundTaskFollowUp",
                 "useMinimalHarness",
@@ -1713,11 +1715,11 @@ mod tests {
 
     /// The advertised `feature_flags` map is what turns `promptConfig` on for
     /// the client (an empty map makes it skip `promptConfig` and render the
-    /// verbose prompt). Pin the exact shape-neutral set: a required on/off gate
-    /// plus the local-only behavior flags. See
+    /// verbose prompt). Pin the exact set: the shape-neutral bools plus
+    /// `dynamicToolProfile: "final"`. See
     /// `docs/protocol/cursor-feature-flags.md` §3.
     #[test]
-    fn prompt_model_metadata_advertises_the_shape_neutral_flags() {
+    fn prompt_model_metadata_advertises_the_run_ready_flags() {
         let local = LocalModel {
             display_name: "Deepseek V4.1 Flash".into(),
             model_id: "deepseek-v4.1-flash".into(),
@@ -1733,19 +1735,32 @@ mod tests {
             flags,
             [
                 "compactShellDescription",
+                "dynamicToolProfile",
                 "enableReadToolNegativeOffset",
                 "localAgentMarkdownImages",
                 "promptContextUsageTree",
                 "summarizationGrowthGuard",
             ]
         );
-        for key in flags {
+        for key in [
+            "compactShellDescription",
+            "enableReadToolNegativeOffset",
+            "localAgentMarkdownImages",
+            "promptContextUsageTree",
+            "summarizationGrowthGuard",
+        ] {
             assert_eq!(
                 metadata.feature_flags[key].value,
                 Some(pb::run_inference_flag_value::Value::BoolValue(true)),
                 "{key} must be an explicit true"
             );
         }
+        assert_eq!(
+            metadata.feature_flags["dynamicToolProfile"].value,
+            Some(pb::run_inference_flag_value::Value::StringValue(
+                "final".into()
+            )),
+        );
 
         // `promptConfig` now exists, so the client reads these instead of its
         // `true / false` fallback. Pin them so a flag-less regression can't

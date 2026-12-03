@@ -149,7 +149,7 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 
 逐字段的「补 / 不补」清单与落地顺序见 `apps/desktop/docs/RUN_READY_PARITY.md`；本节只留两项全局约束。
 
-1. **`feature_flags` 是「产品形态」开关，不是越多越好**。`compactShellDescription` 只对 IDE/CLI 本地 agent 生效；`dynamicToolProfile: "final"` 会把 MCP 从静态工具改成动态命名空间（我们的 `mcp_server_catalog` 就得换成 `<dynamic_tools>` 形态，工具执行依赖客户端 `CallDynamicTool`），`userMessageTimestamps` 会往每条 user 消息插 `<timestamp>`。这些必须按我们自己的模型/产品定位逐项实验，不能整包抄 upstream 的 grok 配置。注意它同时是 `promptConfig` 的开关：`feature_flags` 为空时客户端不构造 `promptConfig`，`enable_line_numbers` / `use_sparse_read_line_numbers` / `loop_nudge` 写了也不生效。
+1. **`feature_flags` 是「产品形态」开关，不是越多越好**。`compactShellDescription` 只对 IDE/CLI 本地 agent 生效。`dynamicToolProfile: "final"` **已开**：客户端把 MCP 从静态工具改成 `<dynamic_tools>` + `CallDynamicTool`（执行在客户端，本 loop 只广告该位）。`userMessageTimestamps` 会往每条 user 消息插 `<timestamp>`，仍未开。其余不能整包抄 upstream 的 grok 配置。注意它同时是 `promptConfig` 的开关：`feature_flags` 为空时客户端不构造 `promptConfig`，`enable_line_numbers` / `use_sparse_read_line_numbers` / `loop_nudge` 写了也不生效。
 2. **这些字段都在 prompt 前缀里**，`docs/protocol/cursor-prompt-model-metadata.md` 已经写明派生规则只能依赖稳定的模型配置，不能按请求/回合变化，否则 prefix cache 失效；本地目前 `run_ready` 每 run 一次、天然稳定，补字段时保持这个性质。
 
 如果需要，我可以把这份对照（附解码脚本与帧级证据）整理进 `docs/protocol/` 的对应文件，再按 P0→P1 拆成可执行的改动。

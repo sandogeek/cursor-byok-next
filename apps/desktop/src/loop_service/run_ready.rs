@@ -13,6 +13,10 @@ use crate::plugins::PluginModelDescriptor;
 use crate::protocol::proto::inference::v1 as pb;
 use crate::saturating;
 
+/// Client `DYNAMIC_TOOL_PROFILES` value that offloads MCP / generated tools
+/// into `<dynamic_tools>` + `CallDynamicTool`. See
+/// `docs/protocol/cursor-feature-flags.md` §3.3.
+const DYNAMIC_TOOL_PROFILE: &str = "final";
 const SUMMARY_UNUSED_WINDOW_PERCENT: f64 = 0.1;
 /// Absolute unused-token floor that runs alongside the percentage thresholds,
 /// so small-window models start/persist summarization at the same "unused"
@@ -27,8 +31,7 @@ const SUMMARY_PROMPT_SCALE_WINDOW: u64 = 1_000_000;
 /// non-empty is therefore a precondition for `enable_line_numbers` /
 /// `loop_nudge` to take effect *and* the switch that trims the prompt.
 ///
-/// We only advertise flags whose client-side effect is local and shape-neutral
-/// (no tool-set or prompt-prefix swap). See
+/// Shape-neutral bools plus the chosen tool-layout profile. See
 /// `docs/protocol/cursor-feature-flags.md`:
 ///
 /// - `compactShellDescription`: reduced system prompt (this loop's prompt drops
@@ -40,10 +43,13 @@ const SUMMARY_PROMPT_SCALE_WINDOW: u64 = 1_000_000;
 ///   UI/telemetry; never enters the provider request.
 /// - `summarizationGrowthGuard`: background-summarization growth guard, paired
 ///   with the `summarization` thresholds in [`summarization_config`].
+/// - `dynamicToolProfile`: `"final"` — MCP / generated tools leave the static
+///   set and become `<dynamic_tools>` + `CallDynamicTool`. The client owns
+///   that layout and execution; this loop only advertises the profile.
 ///
-/// Shape-changing flags (`dynamicToolProfile`, `userMessageTimestamps`,
-/// `disableBackgroundTaskFollowUp`) stay off on purpose: they swap the tool set
-/// or rewrite the prompt prefix. `nalLoopDetection` is deferred to the
+/// Remaining shape-changing flags (`userMessageTimestamps`,
+/// `disableBackgroundTaskFollowUp`) stay off: they rewrite the prompt prefix
+/// or background follow-up copy. `nalLoopDetection` is deferred to the
 /// `loop_nudge` work (A3), not enabled here.
 pub(super) fn prompt_feature_flags() -> HashMap<String, pb::RunInferenceFlagValue> {
     fn on() -> pb::RunInferenceFlagValue {
@@ -52,16 +58,21 @@ pub(super) fn prompt_feature_flags() -> HashMap<String, pb::RunInferenceFlagValu
         }
     }
 
-    [
-        "compactShellDescription",
-        "enableReadToolNegativeOffset",
-        "localAgentMarkdownImages",
-        "promptContextUsageTree",
-        "summarizationGrowthGuard",
-    ]
-    .into_iter()
-    .map(|key| (key.to_owned(), on()))
-    .collect()
+    HashMap::from([
+        ("compactShellDescription".into(), on()),
+        ("enableReadToolNegativeOffset".into(), on()),
+        ("localAgentMarkdownImages".into(), on()),
+        ("promptContextUsageTree".into(), on()),
+        ("summarizationGrowthGuard".into(), on()),
+        (
+            "dynamicToolProfile".into(),
+            pb::RunInferenceFlagValue {
+                value: Some(pb::run_inference_flag_value::Value::StringValue(
+                    DYNAMIC_TOOL_PROFILE.into(),
+                )),
+            },
+        ),
+    ])
 }
 
 pub(super) fn summarization_config(
@@ -207,9 +218,10 @@ mod tests {
 
     /// The advertised `feature_flags` map is what turns `promptConfig` on for
     /// the client (an empty map makes it skip `promptConfig` and render the
-    /// verbose prompt). Pin the exact shape-neutral set.
+    /// verbose prompt). Pin the exact set: the shape-neutral bools plus the
+    /// chosen tool-layout profile.
     #[test]
-    fn prompt_feature_flags_are_the_shape_neutral_set() {
+    fn prompt_feature_flags_are_the_advertised_set() {
         let flags = prompt_feature_flags();
         let mut keys: Vec<&str> = flags.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -217,18 +229,31 @@ mod tests {
             keys,
             [
                 "compactShellDescription",
+                "dynamicToolProfile",
                 "enableReadToolNegativeOffset",
                 "localAgentMarkdownImages",
                 "promptContextUsageTree",
                 "summarizationGrowthGuard",
             ]
         );
-        for (key, flag) in &flags {
+        for key in [
+            "compactShellDescription",
+            "enableReadToolNegativeOffset",
+            "localAgentMarkdownImages",
+            "promptContextUsageTree",
+            "summarizationGrowthGuard",
+        ] {
             assert_eq!(
-                flag.value,
+                flags[key].value,
                 Some(pb::run_inference_flag_value::Value::BoolValue(true)),
                 "{key} must be an explicit true"
             );
         }
+        assert_eq!(
+            flags["dynamicToolProfile"].value,
+            Some(pb::run_inference_flag_value::Value::StringValue(
+                DYNAMIC_TOOL_PROFILE.into()
+            )),
+        );
     }
 }

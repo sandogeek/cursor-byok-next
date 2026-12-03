@@ -40,7 +40,7 @@ apps/desktop/src/provider.rs               ModelEvent（thinking / signature / u
 
 ## A. 建议对齐
 
-> 状态：`feature_flags` 与 A1/A2/A3（`run_ready` 侧）已落地，A4/A5（proto + 输出编码）仍待补。已下发：5 个形态中性 flag（`prompt_feature_flags()`）、`enable_line_numbers=true` / `use_sparse_read_line_numbers=true`、`loop_nudge 2/10/true`、`summarization.background` 的绝对阈值 + `require_trigger_threshold_for_mid_loop_persist` + `discard_on_error`。`dynamicToolProfile` / `userMessageTimestamps` / `disableBackgroundTaskFollowUp` 仍不进对齐。
+> 状态：`feature_flags` 与 A1/A2/A3（`run_ready` 侧）已落地，A4/A5（proto + 输出编码）仍待补。已下发：5 个形态中性 bool + `dynamicToolProfile: "final"`（`prompt_feature_flags()`）、`enable_line_numbers=true` / `use_sparse_read_line_numbers=true`、`loop_nudge 2/10/true`、`summarization.background` 的绝对阈值 + `require_trigger_threshold_for_mid_loop_persist` + `discard_on_error`。`userMessageTimestamps` / `disableBackgroundTaskFollowUp` 仍不进对齐。
 
 | # | 字段 | upstream | 本地 | 客户端行为 | 改动面 |
 |---|---|---|---|---|---|
@@ -170,7 +170,7 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 | `summarization.model` | `gemini-3.7-flash-low` | 本地没有独立总结模型；`is_fallback_to_main_model` 的三处派生已覆盖 |
 | `summarization.max_prompt_chars` | 2,800,000 显式 | 本地按窗口缩放，同一公式在 356k/256k 更收敛；官方是显式覆盖，不是必须照抄 |
 | `prompt_model_metadata.vendor` / `prompt_version` / `self_identity_name` / `persona` | `cursor` / `cursor-0226` / `Auto` / `auto` | 一改就切到 Cursor 的 DSV3/Composer prompt、PascalCase MCP 工具名与 Matterhorn 规则（`docs/protocol/cursor-prompt-model-metadata.md` §9/§10）。本地按模型家族折叠，见 `LOCAL_LOOP.md` §36/§37 |
-| `feature_flags`（178 个） | 满配 | 其中 `dynamicToolProfile:"final"` 会把静态 MCP 工具换成 `<dynamic_tools>` + `CallDynamicTool`；`userMessageTimestamps` 会往每条 user 消息插时间戳——属产品形态决定，需逐项实验。**这 178 个里只对齐 5 个形态中性键**（见 §A，`prompt_feature_flags()`）；其余分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
+| `feature_flags`（178 个） | 满配 | **已对齐 5 个形态中性 bool + `dynamicToolProfile:"final"`**（见 §A，`prompt_feature_flags()`）。`userMessageTimestamps` 仍会往每条 user 消息插时间戳，属产品形态、未开。其余分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
 | `estimated_cache_ttl_ms` | 3,600,000 | 只在 `disableBackgroundTaskFollowUp === false` 时被读；还必须与 `plugins/adapters/` 实际发的 `cache_control` 一致（当前 Anthropic 只发 `ephemeral`），填 1h 会说谎 |
 | `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | `xai-compact` 是 Grok 专属压缩 prompt（带 carrier segment 落盘）；`include_transcript` 还会读磁盘 transcript。插件模型走默认 `generic` |
 | `metric_labels` (12) | 13 项 | 只并进客户端自己的 metrics（`121.js` `fe.ct(f,{...metricLabels, transport_mode})`），不进 prompt、不改行为 |
@@ -192,7 +192,7 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 ```text
 ① summarization_config()          :866-880    仅 4 个布尔/阈值字段 + 1 个测试    ✓ 已落地
 ② feature flag（1 个）+ prompt_model_metadata() :832-863                          ✓ 已落地
-                                              非空 feature_flags（5 键）+ line numbers ×2 + loop_nudge
+                                              非空 feature_flags（6 键，含 `dynamicToolProfile:"final"`）+ line numbers ×2 + loop_nudge
 ③ proto field 7 + usage_responses :194-201 / :1234-1268                          待补
 ④ single_response() 的 thinking 语义 + response_info   （改输出编码，不碰握手）   待补
 ⑤ request_compression：解码器 → 放行 :677 → 广告 field 19                          待补
@@ -216,7 +216,7 @@ cargo test -p nsh-app-cursor-byok-next --lib usage
 # prompt_model_metadata.enable_line_numbers / extended_usage.context_input_tokens
 ```
 
-现有断言可用于锁定不回退：`summarization_uses_the_resolved_model_identity`（`inference.rs:1717`）、`prompt_model_metadata_never_claims_a_composer_family`（`:1736`）、`agent_mode_configs_match_the_official_handshake`（`handshake.rs:38`）。
+现有断言可用于锁定不回退：`summarization_uses_the_resolved_model_identity`、`prompt_model_metadata_never_claims_a_composer_family`、`prompt_model_metadata_advertises_the_run_ready_flags`、`agent_mode_configs_match_the_official_handshake`。
 
 ## 未确认
 

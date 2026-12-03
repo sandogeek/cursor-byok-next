@@ -89,6 +89,7 @@ RunInferenceRunReady.prompt_model_metadata.feature_flags
 | `promptContextUsageTree` | `true` | 构造 prompt context 用量树（展示/埋点），不进 provider 请求 | 只影响用量展示 |
 | `summarizationGrowthGuard` | `true` | `featureFlags?.summarizationGrowthGuard` → 背景压缩的防膨胀护栏 | **与 `summarization.background`（A1）同一件事**，建议同批开 |
 | `nalLoopDetection` | `true` | `responseAction:"retry_once"` 的重复检测 middleware（loop_nudge 邻居） | 纯纠错中间件，无能力依赖；属"要不要引入该行为"，可归 A3 一起定 |
+| `dynamicToolProfile` | `"final"` | `shouldOffloadTool`：MCP / 生成类工具下沉成 `<dynamic_tools>` + `GetDynamicTools` / `CallDynamicTool` | **已落地**；取值与下沉规则见 §3.3。客户端本地切工具面并执行，本 loop 只广告该 string |
 
 `enableReadToolNegativeOffset` 与 `prompt_version` 有交叉：`cursor-0226` 已默认带 `includeNegativeOffset:true`，
 但本仓库 `prompt_version` 多数是 `latest`，因此该 flag 对 `latest` 仍有独立意义。
@@ -97,7 +98,6 @@ RunInferenceRunReady.prompt_model_metadata.feature_flags
 
 | flag | upstream | 为什么不能无脑开 |
 |---|---|---|
-| `dynamicToolProfile: "final"` | `final` | 把静态 MCP 工具换成 `<dynamic_tools>` + `CallDynamicTool`，`mcp_server_catalog` 一等公民路线整套作废（`docs/diff.md` §2/§6） |
 | `userMessageTimestamps: true` | `true` | 往每条 user 消息插 `<timestamp>`，改变 prompt 前缀（`docs/diff.md` §2） |
 | `disableBackgroundTaskFollowUp: false` | `false` | 开启 job completion 通知 + `estimated_cache_ttl_ms` 的 `Await` 文案（`cursor-prompt-model-metadata.md` §11 门控），同时改后台 follow-up 行为；与 `estimated_cache_ttl_ms` 是一组 |
 | `useMinimalHarness` | `false` | 换最小工具集；upstream 本身 false，本就不用跟 |
@@ -125,7 +125,7 @@ isDynamicToolProfileEnabled(profile)
 
 - **缺省即 `all-static`**：wire 不带 `dynamicToolProfile` 时 `getEffectiveDynamicToolProfile` 回退 `all-static`，`featureFlagsFromWire` 会 warn `... the tool layout stays all-static`（§2）。
 - **`minimal` 与 `final` 都启用动态命名空间**：`isDynamicToolProfileEnabled` 只区分「是否等于 `all-static`」，两者都会把 MCP 从静态工具换成 `<dynamic_tools>`，差别只在哪些工具下沉。
-- 本仓库坚持 `mcp_server_catalog` 一等公民静态路线，因此必须留缺省（不写该键）；任何非 `all-static` 取值都会把工具面切成动态命名空间，作废静态路线（`docs/diff.md` §2/§6）。
+- 本仓库广告 `dynamicToolProfile: "final"`：客户端把 MCP / 生成类工具从静态集下沉成 `<dynamic_tools>` + `CallDynamicTool` / `GetDynamicTools`，执行仍在客户端。本 loop 只下发该 string 位，不实现动态工具 RPC。配套 MCP 族（`enableMCPFileSystem` / `mcpSymbolicToolCalls` / `dynamicToolsDirectToolRecovery` 等）仍按 §3.4 暂不开。
 
 ### 3.4 需先有能力 / 产品未定，暂不开
 
@@ -135,8 +135,8 @@ isDynamicToolProfileEnabled(profile)
   `defaultSubagentsRunInBackground` / `subagentSupportInterrupt` / `enableProactiveBugbotReviewSubagent`。
   upstream 大多 `true`，本质是"广告一堆子代理/工具"，要本地真能承接对应 turn 与工具面才有意义。
 - **MCP 形态族**：`enableMCPFileSystem` / `mcpSymbolicToolCalls` / `mcpToolSearchDescriptions` /
-  `dynamicToolsDirectToolRecovery` / `mcpConnectorTextFormatting` / `allowInteractiveMcpAuth` —— 绑定 dynamic tool
-  路线或 DSV3 MCP，与 `dynamicToolProfile` 同一决策。
+  `dynamicToolsDirectToolRecovery` / `mcpConnectorTextFormatting` / `allowInteractiveMcpAuth` ——
+  装饰动态命名空间或 DSV3 MCP 文件系统，**不**是 `dynamicToolProfile: "final"` 的前置。`final` 已开，这族仍暂不开。
 - **git / workspace / 提醒族**：`enableTrackedGitRepoState` / `workspaceFolderAdditions` / `enhancedBranchChangeReminder` /
   `frameSteeredUserTurns` / `overlapPreTurnStateSnapshot` / `rerenderUserInfoOnSummarization` /
   `rerenderUserInfoOnRequestContextRecovery` / `askQuestionSystemPromptGuidance` / `planModePromptCitation` ——
@@ -158,19 +158,20 @@ isDynamicToolProfileEnabled(profile)
 apps/desktop/src/loop_service/inference.rs
 ├── run_ready_defaults()      :766   run_ready 里不写 feature_flags（它随 prompt_model_metadata 下发）
 ├── prompt_model_metadata()   :832   feature_flags: prompt_feature_flags()  ← 已落地
-└── prompt_feature_flags()    fn     构造 5 个形态中性键（HashMap<String, RunInferenceFlagValue>）
+└── prompt_feature_flags()    fn     构造 5 个形态中性 bool + `dynamicToolProfile:"final"`
 ```
 
 `prompt_model_metadata()` 的返回值里挂上 `feature_flags: prompt_feature_flags()`，内容：
 
 ```text
 feature_flags: {
-  "compactShellDescription":       true,   // 必须；砍 verbose prompt + 开 promptConfig
-  "enableReadToolNegativeOffset":  true,   // Read 支持负 offset
-  "localAgentMarkdownImages":      true,   // 一条 prompt bullet，图片内联渲染
-  "promptContextUsageTree":        true,   // 用量树，只进 UI/埋点
-  "summarizationGrowthGuard":      true,   // 与 A1 背景压缩阈值同批
-  // "nalLoopDetection":           —    与 A3 loop_nudge 一起评估，未开
+  "compactShellDescription":       true,    // 必须；砍 verbose prompt + 开 promptConfig
+  "enableReadToolNegativeOffset":  true,    // Read 支持负 offset
+  "localAgentMarkdownImages":      true,    // 一条 prompt bullet，图片内联渲染
+  "promptContextUsageTree":        true,    // 用量树，只进 UI/埋点
+  "summarizationGrowthGuard":      true,    // 与 A1 背景压缩阈值同批
+  "dynamicToolProfile":            "final", // MCP / 生成类工具下沉成动态命名空间
+  // "nalLoopDetection":           —     与 A3 loop_nudge 一起评估，未开
 }
 ```
 
@@ -179,9 +180,10 @@ feature_flags: {
 - 这些键只依赖**产品常量**，不随请求/回合变化 —— 它们在 system prefix 里，翻转会破 prefix cache。
   当前 `run_ready` 每 run 一次、天然稳定，保持这个性质。
 - 测试 `prompt_model_metadata_never_claims_a_composer_family`（`inference.rs`）原先断言
-  `metadata.feature_flags.is_empty()`，现已改为「只断言那 5 个形态中性键，且 `dynamicToolProfile` /
-  `userMessageTimestamps` / `disableBackgroundTaskFollowUp` / `useMinimalHarness` / `enableComposer2CustomUserRules`
-  绝不出现」；新增 `prompt_model_metadata_advertises_the_shape_neutral_flags` 锁死这份精确集合与取值。
+  `metadata.feature_flags.is_empty()`，现已改为「Composer 家族位仍关，且 `userMessageTimestamps` /
+  `disableBackgroundTaskFollowUp` / `useMinimalHarness` / `enableComposer2CustomUserRules` 绝不出现」；
+  `prompt_model_metadata_advertises_the_run_ready_flags` 锁死 5 个形态中性 bool +
+  `dynamicToolProfile: "final"`。
 
 ## 5. 落地建议（并入 `RUN_READY_PARITY.md` 顺序）
 
@@ -193,12 +195,12 @@ feature_flags: {
 ③ localAgentMarkdownImages = true       # 已开
 ④ promptContextUsageTree = true         # 已开
 ⑤ summarizationGrowthGuard = true       # 已开（与 A1 背景压缩阈值同批）
+⑥ dynamicToolProfile = "final"          # 已开；MCP / 生成类工具走动态命名空间
    + enable_line_numbers = true / use_sparse_read_line_numbers = true   # A2，随 promptConfig 生效
    + loop_nudge = {2, 10, true}         # A3
 ```
 
-未开、留待后续：`nalLoopDetection` 与 A3 的 `loop_nudge` 一起评估；`dynamicToolProfile` 与
-`userMessageTimestamps` 明确留在「逐项实验」，不进本次对齐。
+未开、留待后续：`nalLoopDetection` 与 A3 的 `loop_nudge` 一起评估；`userMessageTimestamps` 明确留在「逐项实验」。MCP 形态族（§3.4）不随 `final` 整包抄。
 
 ## 6. `121.js` 的 pinned fallback 常量集 `J`（空 flags 时的兜底行为）
 
