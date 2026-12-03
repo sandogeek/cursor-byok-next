@@ -37,7 +37,7 @@
     },
     {
       "label": "Package: macOS .app (cursor-capture)",
-      "detail": "Same package with the `cursor-capture` feature compiled in; Cargo.toml is switched one run at a time and restored. Output in apps/desktop/.nsh/out-cursorcapture.",
+      "detail": "Same package with the `cursor-capture` feature compiled in via a PATH cargo wrapper; apps/desktop/Cargo.toml is not edited. Output in apps/desktop/.nsh/out-cursorcapture.",
       "type": "shell",
       "command": "node",
       "args": [".github/scripts/package-with-capture.mjs", "macos"],
