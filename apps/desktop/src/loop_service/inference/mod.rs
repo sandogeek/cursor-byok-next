@@ -7,7 +7,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt, future::Shared};
 use parking_lot::Mutex;
 use prost::Message;
 use tokio::{
@@ -67,10 +67,43 @@ const INVOCATION_CODE_INVALID_ARGUMENT: i32 = 3;
 #[derive(Clone)]
 pub(crate) struct InferenceService {
     state: Arc<Mutex<HashMap<String, InferenceRoute>>>,
+    pending: Arc<Mutex<HashMap<String, RouteDecision>>>,
     changed: Arc<Notify>,
     plugins: PluginHost,
     knowledge: KnowledgeService,
     calls: CallStore,
+}
+
+type RouteDecision = Shared<tokio::sync::oneshot::Receiver<Result<InferenceRoute, Arc<Error>>>>;
+
+/// Only the first start owns this entry. Dropping its future removes the entry
+/// and closes the channel, so existing followers fail rather than leaking upstream.
+struct Resolving<'a> {
+    service: &'a InferenceService,
+    id: &'a str,
+}
+
+impl Drop for Resolving<'_> {
+    fn drop(&mut self) {
+        self.service.pending.lock().remove(self.id);
+    }
+}
+
+async fn decision(waiting: RouteDecision) -> Result<InferenceRoute> {
+    waiting
+        .await
+        .map_err(|_| Error::Cancelled)?
+        .map_err(|error| route_error(&error))
+}
+
+// Preserve the HTTP classification of start validation and plugin lookup for
+// concurrent requests; the general application error is not Clone.
+fn route_error(error: &Error) -> Error {
+    match error {
+        Error::NotFound(message) => Error::NotFound(message.clone()),
+        Error::Protocol(message) => Error::Protocol(message.clone()),
+        other => Error::Runtime(other.to_string()),
+    }
 }
 
 impl std::fmt::Debug for InferenceService {
@@ -110,6 +143,15 @@ pub(crate) struct Run {
 struct AppendInbox {
     next: i64,
     pending: BTreeMap<i64, pb::RunInferenceClientMessage>,
+    // Only populated after input closes; bounded by the reorder window.
+    acked_at_close: Vec<i64>,
+}
+
+impl AppendInbox {
+    fn discard_payloads(&mut self) {
+        self.acked_at_close
+            .extend(std::mem::take(&mut self.pending).into_keys());
+    }
 }
 
 #[derive(Default)]
@@ -127,12 +169,9 @@ pub(crate) struct Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        let mut subscriptions = self.run.subscriptions.lock();
-        subscriptions.active -= 1;
-        if subscriptions.active != 0 {
+        let Some(generation) = self.run.detach_subscriber() else {
             return;
-        }
-        let generation = subscriptions.generation;
+        };
         let state = Arc::downgrade(&self.service.state);
         let run = Arc::downgrade(&self.run);
         // `Drop` hands the guard the id by move so no copy of the key is made.
@@ -165,6 +204,7 @@ impl InferenceService {
     pub fn new(plugins: PluginHost, knowledge: KnowledgeService, calls: CallStore) -> Self {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::default(),
             changed: Arc::new(Notify::new()),
             plugins,
             knowledge,
@@ -183,29 +223,79 @@ impl InferenceService {
     ///
     /// Times out if no `BidiAppend` records a route within [`RUN_HANDSHAKE_TIMEOUT`].
     pub async fn wait_route(&self, request_id: &str) -> Result<InferenceRoute> {
-        let deadline = tokio::time::sleep(RUN_HANDSHAKE_TIMEOUT);
-        tokio::pin!(deadline);
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
+        tokio::time::timeout(RUN_HANDSHAKE_TIMEOUT, async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if let Some(route) = self.followup_route(request_id).await? {
+                    return Ok(route);
+                }
+                changed.await;
+            }
+        })
+        .await
+        .map_err(|_| {
+            Error::Timeout(format!(
+                "RunInferenceSSE waited for BidiAppend route {request_id} for {}s",
+                RUN_HANDSHAKE_TIMEOUT.as_secs()
+            ))
+        })?
+    }
+
+    /// A shared Bidi frame with no start only belongs to us if its id has
+    /// already been claimed. Never wait for unrelated protocols' ids.
+    pub async fn followup_route(&self, request_id: &str) -> Result<Option<InferenceRoute>> {
+        let waiting = {
+            let pending = self.pending.lock();
+            match pending.get(request_id) {
+                Some(waiting) => waiting.clone(),
+                None => return Ok(self.route(request_id)),
+            }
+        };
+        decision(waiting).await.map(Some)
+    }
+
+    async fn begin_with(
+        &self,
+        request_id: &str,
+        resolve: impl Future<Output = Result<InferenceRoute>>,
+    ) -> Result<InferenceRoute> {
+        let claim = {
+            let mut pending = self.pending.lock();
             if let Some(route) = self.route(request_id) {
                 return Ok(route);
             }
-            tokio::select! {
-                biased;
-                () = changed => {}
-                () = deadline.as_mut() => {
-                    if let Some(route) = self.route(request_id) {
-                        return Ok(route);
-                    }
-                    return Err(Error::Timeout(format!(
-                        "RunInferenceSSE waited for BidiAppend route {request_id} for {}s",
-                        RUN_HANDSHAKE_TIMEOUT.as_secs()
-                    )));
+            match pending.entry(request_id.into()) {
+                std::collections::hash_map::Entry::Occupied(entry) => Err(entry.get().clone()),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let (publish, waiting) = tokio::sync::oneshot::channel();
+                    entry.insert(waiting.shared());
+                    Ok(publish)
                 }
             }
+        };
+        let publish = match claim {
+            Ok(publish) => publish,
+            Err(waiting) => return decision(waiting).await,
+        };
+        let _claim = Resolving {
+            service: self,
+            id: request_id,
+        };
+        self.changed.notify_waiters();
+        let result = resolve.await;
+        if let Ok(route) = &result {
+            self.state.lock().insert(request_id.into(), route.clone());
+            self.changed.notify_waiters();
         }
+        let _ = publish.send(
+            result
+                .as_ref()
+                .cloned()
+                .map_err(|error| Arc::new(route_error(error))),
+        );
+        result
     }
 
     /// Records the route for a run's first message, starting a local run when
@@ -217,6 +307,15 @@ impl InferenceService {
     /// conversation id is missing, or when the plugin host cannot resolve the
     /// model.
     pub async fn begin(
+        &self,
+        request_id: &str,
+        message: &pb::RunInferenceClientMessage,
+    ) -> Result<InferenceRoute> {
+        self.begin_with(request_id, self.resolve_start(request_id, message))
+            .await
+    }
+
+    async fn resolve_start(
         &self,
         request_id: &str,
         message: &pb::RunInferenceClientMessage,
@@ -264,17 +363,10 @@ impl InferenceService {
                 "routing Cursor RunInference to BYOK provider"
             );
             let (sender, receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
-            let output = Arc::new(OutputHub::new());
-            let run = Arc::new(Run {
-                input: sender,
-                output: Arc::clone(&output),
-                inbox: AsyncMutex::default(),
-                subscriptions: Mutex::default(),
-                cancellation: CancellationToken::new(),
-            });
+            let run = Run::new(sender);
             tokio::spawn(serve(
                 ServeContext {
-                    output,
+                    output: run.output_hub(),
                     plugins: self.plugins.clone(),
                     calls: self.calls.clone(),
                     run_id: request_id.into(),
@@ -290,7 +382,7 @@ impl InferenceService {
                     run: Arc::downgrade(&run),
                 },
                 receiver,
-                run.cancellation.clone(),
+                run.cancellation(),
             ));
             InferenceRoute::Local(Arc::clone(&run))
         } else {
@@ -301,10 +393,6 @@ impl InferenceService {
             );
             InferenceRoute::Upstream
         };
-        let mut state = self.state.lock();
-        let route = state.entry(request_id.to_owned()).or_insert(route).clone();
-        drop(state);
-        self.changed.notify_waiters();
         Ok(route)
     }
 
@@ -316,12 +404,8 @@ impl InferenceService {
         request_id: String,
         run: Arc<Run>,
     ) -> (mpsc::Receiver<Bytes>, Subscription) {
-        let mut subscriptions = run.subscriptions.lock();
-        subscriptions.active += 1;
-        subscriptions.generation += 1;
-        drop(subscriptions);
         (
-            run.output.subscribe(),
+            run.attach_subscriber(),
             Subscription {
                 service: self.clone(),
                 request_id,
@@ -365,14 +449,31 @@ fn byok_models(models: &[PluginModelDescriptor]) -> Vec<ByokModel<'_>> {
 }
 
 impl Run {
+    fn new(input: mpsc::Sender<pb::RunInferenceClientMessage>) -> Arc<Self> {
+        Arc::new(Self {
+            input,
+            output: Arc::new(OutputHub::new()),
+            inbox: AsyncMutex::default(),
+            subscriptions: Mutex::default(),
+            cancellation: CancellationToken::new(),
+        })
+    }
+
     /// Appends one client message, buffering out-of-order frames within
     /// [`MAX_APPEND_REORDER_WINDOW`] until the missing sequence numbers arrive.
     ///
     /// The inbox lock stays held across `reserve` so ready frames enter the
     /// channel in sequence order and backpressure propagates to callers, while
     /// reserving capacity before removing buffered items prevents a cancelled
-    /// HTTP request from dropping an already-acknowledged frame.
-    pub async fn append(&self, seqno: i64, message: pb::RunInferenceClientMessage) -> Result<()> {
+    /// HTTP request from dropping an already-acknowledged frame. Dropping this
+    /// future (a cancelled `BidiAppend`) then continues that drain on the `Run`
+    /// so already-acked frames still enter the channel once capacity exists.
+    pub async fn append(
+        self: &Arc<Self>,
+        seqno: i64,
+        message: pb::RunInferenceClientMessage,
+    ) -> Result<()> {
+        let _drain = DrainOnDrop(Arc::downgrade(self));
         let mut inbox = self.inbox.lock().await;
         if seqno < 0 {
             return Err(Error::Protocol(format!(
@@ -382,7 +483,10 @@ impl Run {
         // Resume any contiguous buffered frames whose prior drain was cancelled
         // while waiting for channel capacity.
         drain_ready(&self.input, &mut inbox).await;
-        if seqno < inbox.next || inbox.pending.contains_key(&seqno) {
+        if seqno < inbox.next
+            || inbox.pending.contains_key(&seqno)
+            || inbox.acked_at_close.contains(&seqno)
+        {
             return Ok(());
         }
         if seqno != inbox.next {
@@ -394,7 +498,7 @@ impl Run {
                 )));
             }
             if self.input.is_closed() {
-                inbox.pending.clear();
+                inbox.discard_payloads();
                 return Err(Error::Protocol("RunInference stream has ended".into()));
             }
             inbox.pending.insert(seqno, message);
@@ -404,19 +508,82 @@ impl Run {
             permit.send(message);
             inbox.next = inbox.next.saturating_add(1);
         } else {
-            // Advance even when the receiver is gone: the sequence stays
-            // consistent with what the client believes it appended.
-            inbox.next = inbox.next.saturating_add(1);
-            inbox.pending.clear();
+            inbox.discard_payloads();
             return Err(Error::Protocol("RunInference stream has ended".into()));
         }
         drain_ready(&self.input, &mut inbox).await;
         Ok(())
     }
 
-    fn never_subscribed(&self) -> bool {
+    async fn close_input(owner: &Weak<Self>, input: mpsc::Receiver<pb::RunInferenceClientMessage>) {
+        // A drainer can hold the inbox lock waiting for capacity. Wake it first.
+        drop(input);
+        if let Some(run) = owner.upgrade() {
+            run.inbox.lock().await.discard_payloads();
+        }
+    }
+
+    fn output_hub(&self) -> Arc<OutputHub> {
+        Arc::clone(&self.output)
+    }
+
+    fn cancellation(&self) -> CancellationToken {
+        self.cancellation.clone()
+    }
+
+    fn attach_subscriber(&self) -> mpsc::Receiver<Bytes> {
+        let mut subscriptions = self.subscriptions.lock();
+        subscriptions.active += 1;
+        subscriptions.generation += 1;
+        drop(subscriptions);
+        self.output.subscribe()
+    }
+
+    fn detach_subscriber(&self) -> Option<u64> {
+        let mut subscriptions = self.subscriptions.lock();
+        subscriptions.active -= 1;
+        (subscriptions.active == 0).then_some(subscriptions.generation)
+    }
+
+    fn idle_at(&self, generation: u64) -> bool {
         let subscriptions = self.subscriptions.lock();
-        subscriptions.active == 0 && subscriptions.generation == 0
+        subscriptions.active == 0 && subscriptions.generation == generation
+    }
+
+    fn shut_down(&self) {
+        self.cancellation.cancel();
+        self.output.close();
+    }
+
+    fn never_subscribed(&self) -> bool {
+        self.idle_at(0)
+    }
+
+    fn continue_drain_if_pending(self: &Arc<Self>) {
+        if let Ok(inbox) = self.inbox.try_lock()
+            && !inbox.pending.contains_key(&inbox.next)
+        {
+            return;
+        }
+        let run = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut inbox = run.inbox.lock().await;
+            drain_ready(&run.input, &mut inbox).await;
+        });
+    }
+}
+
+/// Continues draining already-acked frames if this `append` is cancelled while
+/// waiting for channel capacity. Locals drop in reverse order, so the inbox
+/// lock is released before this runs.
+struct DrainOnDrop(Weak<Run>);
+
+impl Drop for DrainOnDrop {
+    fn drop(&mut self) {
+        let Some(run) = self.0.upgrade() else {
+            return;
+        };
+        run.continue_drain_if_pending();
     }
 }
 
@@ -427,8 +594,7 @@ async fn drain_ready(input: &mpsc::Sender<pb::RunInferenceClientMessage>, inbox:
             // `FinishRun`) and a trailing frame (such as `ClientHeartbeat`)
             // had already been acked when buffered, so drop remaining buffered
             // frames without failing the caller.
-            inbox.next = inbox.next.saturating_add(1);
-            inbox.pending.clear();
+            inbox.discard_payloads();
             break;
         };
         let expected = inbox.next;
@@ -447,15 +613,10 @@ fn expire_local(
     run: &Arc<Run>,
     generation: u64,
 ) {
-    let expired = {
-        let subscriptions = run.subscriptions.lock();
-        subscriptions.active == 0 && subscriptions.generation == generation
-    };
-    if !expired {
+    if !run.idle_at(generation) {
         return;
     }
-    run.cancellation.cancel();
-    run.output.close();
+    run.shut_down();
     let mut routes = state.lock();
     if matches!(routes.get(request_id), Some(InferenceRoute::Local(current)) if Arc::ptr_eq(current, run))
     {
@@ -557,11 +718,7 @@ async fn serve(
             break;
         }
     }
-    let exit = loop_state.exit.unwrap_or(RunExit::Disconnected);
-    if exit.cancels_invocations() {
-        loop_state.cancel_all();
-    }
-    loop_state.finish(exit).await;
+    loop_state.finish(input, &run).await;
     output.close();
     if never_subscribed(&run) {
         expire_upgraded(&state, &run_id, &run);
@@ -790,9 +947,17 @@ impl LoopState {
         }
     }
 
-    /// Waits for every invocation, then closes the stream unless the client
-    /// already went away.
-    async fn finish(mut self, exit: RunExit) {
+    /// Closes the write side before waiting for unfinished invocations.
+    async fn finish(
+        mut self,
+        input: mpsc::Receiver<pb::RunInferenceClientMessage>,
+        run: &Weak<Run>,
+    ) {
+        let exit = self.exit.unwrap_or(RunExit::Disconnected);
+        if exit.cancels_invocations() {
+            self.cancel_all();
+        }
+        Run::close_input(run, input).await;
         while let Some(joined) = self.tasks.join_next().await {
             if let Err(error) = joined
                 && !error.is_cancelled()

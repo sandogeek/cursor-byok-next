@@ -187,13 +187,7 @@ async fn the_last_subscription_cancels_a_disconnected_run_after_its_grace_period
         CallStore::at(root.path().join("calls.db")),
     );
     let (sender, _receiver) = mpsc::channel(1);
-    let run = Arc::new(Run {
-        input: sender,
-        output: Arc::new(OutputHub::new()),
-        inbox: AsyncMutex::default(),
-        subscriptions: Mutex::default(),
-        cancellation: CancellationToken::new(),
-    });
+    let run = Run::new(sender);
     service
         .state
         .lock()
@@ -217,6 +211,77 @@ async fn the_last_subscription_cancels_a_disconnected_run_after_its_grace_period
     assert!(run.cancellation.is_cancelled());
     assert!(run.output.is_closed());
     assert!(service.route("run").is_none());
+}
+
+#[tokio::test]
+async fn pending_route_is_shared_by_retries_and_followups_but_not_unrelated_ids() {
+    let root = tempfile::tempdir().unwrap();
+    let service = InferenceService::new(
+        PluginHost::for_test(root.path()).unwrap(),
+        KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+        CallStore::at(root.path().join("calls.db")),
+    );
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let mut owner = std::pin::pin!(service.begin_with("a", async { blocked.await.unwrap() }));
+    assert!(futures_util::poll!(&mut owner).is_pending());
+    let mut retry = std::pin::pin!(service.begin_with("a", async { panic!("double start") }));
+    let mut frame = std::pin::pin!(service.followup_route("a"));
+    assert!(futures_util::poll!(&mut retry).is_pending());
+    assert!(futures_util::poll!(&mut frame).is_pending());
+    assert!(service.followup_route("unrelated").await.unwrap().is_none());
+    let (input, _receiver) = mpsc::channel(1);
+    let run = Run::new(input);
+    release
+        .send(Ok(InferenceRoute::Local(Arc::clone(&run))))
+        .unwrap();
+    for route in [
+        owner.await.unwrap(),
+        retry.await.unwrap(),
+        frame.await.unwrap().unwrap(),
+    ] {
+        assert!(matches!(route, InferenceRoute::Local(local) if Arc::ptr_eq(&local, &run)));
+    }
+}
+
+#[tokio::test]
+async fn failed_or_cancelled_route_wakes_followers_and_allows_fresh_start() {
+    let root = tempfile::tempdir().unwrap();
+    let service = InferenceService::new(
+        PluginHost::for_test(root.path()).unwrap(),
+        KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+        CallStore::at(root.path().join("calls.db")),
+    );
+    for cancel in [false, true] {
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let mut owner = Box::pin(service.begin_with("a", async { blocked.await.unwrap() }));
+        assert!(futures_util::poll!(&mut owner).is_pending());
+        let mut follower = std::pin::pin!(service.followup_route("a"));
+        assert!(futures_util::poll!(&mut follower).is_pending());
+        if cancel {
+            drop(owner);
+        } else {
+            release
+                .send(Err(Error::Runtime("lookup failed".into())))
+                .unwrap();
+            assert_eq!(owner.await.unwrap_err().to_string(), "lookup failed");
+        }
+        // A retry can finish before the follower is next polled: the follower
+        // must still receive its original generation's error.
+        let retry = service
+            .begin_with("a", async { Ok(InferenceRoute::Upstream) })
+            .await
+            .unwrap();
+        assert!(matches!(retry, InferenceRoute::Upstream));
+        assert_eq!(
+            follower.await.unwrap_err().to_string(),
+            if cancel {
+                "run was cancelled"
+            } else {
+                "lookup failed"
+            }
+        );
+        service.finish("a");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1450,13 +1515,7 @@ fn received_cancel_ids(mut receiver: mpsc::Receiver<pb::RunInferenceClientMessag
 #[tokio::test]
 async fn append_reorders_out_of_order_frames_and_ignores_duplicates() {
     let (sender, receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
-    let run = Run {
-        input: sender,
-        output: Arc::new(OutputHub::new()),
-        inbox: AsyncMutex::default(),
-        subscriptions: Mutex::default(),
-        cancellation: CancellationToken::new(),
-    };
+    let run = Run::new(sender);
 
     // Simulate `BidiBaseTransport`'s concurrent AppendWindow(32): seqno 4 arrives
     // ahead of 3, and 2 arrives before 1, plus duplicate retries.
@@ -1478,13 +1537,7 @@ async fn append_reorders_out_of_order_frames_and_ignores_duplicates() {
 #[tokio::test]
 async fn append_rejects_negative_or_unbounded_sequence_jumps() {
     let (sender, _receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
-    let run = Run {
-        input: sender,
-        output: Arc::new(OutputHub::new()),
-        inbox: AsyncMutex::default(),
-        subscriptions: Mutex::default(),
-        cancellation: CancellationToken::new(),
-    };
+    let run = Run::new(sender);
 
     let neg = run
         .append(-1, cancel_message("neg"))
@@ -1507,17 +1560,14 @@ async fn append_succeeds_when_trailing_buffered_frame_cannot_deliver_after_close
     // Capacity 1 forces `drain_ready` on seqno 1 to block on `reserve()` until
     // the receiver consumes seqno 0 and drops the channel.
     let (sender, mut receiver) = mpsc::channel(1);
-    let run = Run {
-        input: sender,
-        output: Arc::new(OutputHub::new()),
-        inbox: AsyncMutex::default(),
-        subscriptions: Mutex::default(),
-        cancellation: CancellationToken::new(),
-    };
+    let run = Run::new(sender);
 
     // Buffer seqno 1 ahead of seqno 0, then close the receiver as if `serve()`
     // processed seqno 0 (e.g. FinishRun) and exited before seqno 1 drained.
     run.append(1, cancel_message("trailing")).await.unwrap();
+    run.append(3, cancel_message("also-trailing"))
+        .await
+        .unwrap();
     let deliver_seq0 = async { run.append(0, cancel_message("finish")).await };
     let close_after_seq0 = async {
         let first = receiver.recv().await.expect("seqno 0 arrives");
@@ -1536,6 +1586,11 @@ async fn append_succeeds_when_trailing_buffered_frame_cannot_deliver_after_close
         "seqno 0 succeeded even though trailing seqno 1 found the channel closed: {res:?}"
     );
 
+    for seqno in [0, 1, 3] {
+        run.append(seqno, cancel_message("retry-acked"))
+            .await
+            .unwrap();
+    }
     let after_close = run
         .append(2, cancel_message("after-close"))
         .await
@@ -1544,18 +1599,49 @@ async fn append_succeeds_when_trailing_buffered_frame_cannot_deliver_after_close
         matches!(after_close, Error::Protocol(_)),
         "unexpected error: {after_close}"
     );
+    let retry_undelivered = run
+        .append(2, cancel_message("after-close-retry"))
+        .await
+        .expect_err("retry of an undelivered seqno after stream end must still fail");
+    assert!(
+        matches!(retry_undelivered, Error::Protocol(_)),
+        "unexpected error: {retry_undelivered}"
+    );
 }
 
 #[tokio::test]
-async fn append_preserves_buffered_frame_when_gap_filler_is_cancelled_waiting_for_capacity() {
-    let (sender, mut receiver) = mpsc::channel(1);
-    let run = Run {
-        input: sender,
-        output: Arc::new(OutputHub::new()),
-        inbox: AsyncMutex::default(),
-        subscriptions: Mutex::default(),
-        cancellation: CancellationToken::new(),
+async fn finish_rejects_new_input_while_waiting_for_an_invocation() {
+    let (sender, input) = mpsc::channel(1);
+    let run = Run::new(sender);
+    run.append(3, cancel_message("already-acked"))
+        .await
+        .unwrap();
+    let (release, blocked) = tokio::sync::oneshot::channel::<()>();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { blocked.await.unwrap() });
+    let state = LoopState {
+        output: run.output_hub(),
+        cancellation: run.cancellation(),
+        invocations: Arc::default(),
+        tasks,
+        exit: Some(RunExit::Finished),
+        provider_call_index: 0,
+        run_context_window: None,
     };
+    let weak = Arc::downgrade(&run);
+    let mut finish = std::pin::pin!(state.finish(input, &weak));
+    assert!(futures_util::poll!(&mut finish).is_pending());
+    assert!(run.input.is_closed());
+    assert!(run.append(0, cancel_message("late")).await.is_err());
+    run.append(3, cancel_message("retry")).await.unwrap();
+    release.send(()).unwrap();
+    finish.await;
+}
+
+#[tokio::test]
+async fn append_drains_acked_frames_after_gap_filler_is_cancelled() {
+    let (sender, mut receiver) = mpsc::channel(1);
+    let run = Run::new(sender);
 
     run.append(0, cancel_message("m0")).await.unwrap();
     let first = receiver.recv().await.expect("seqno 0 arrives");
@@ -1571,8 +1657,8 @@ async fn append_preserves_buffered_frame_when_gap_filler_is_cancelled_waiting_fo
     run.append(2, cancel_message("m2")).await.unwrap();
 
     // Frame 1 fills the 1-slot channel and then blocks in `drain_ready` waiting
-    // to reserve capacity for frame 2; cancelling frame 1's request here must
-    // neither drop frame 2 nor prevent retrying frame 1 from draining it.
+    // to reserve capacity for frame 2. Cancelling that request must not drop
+    // frame 2: the Run continues draining once the consumer makes space.
     {
         let mut append1 = std::pin::pin!(run.append(1, cancel_message("m1")));
         tokio::select! {
@@ -1590,14 +1676,11 @@ async fn append_preserves_buffered_frame_when_gap_filler_is_cancelled_waiting_fo
         ),
         "expected m1"
     );
-    assert!(
-        receiver.try_recv().is_err(),
-        "frame 2 could not have entered the full channel yet"
-    );
 
-    // Retrying frame 1 resumes draining frame 2 exactly once.
-    run.append(1, cancel_message("m1")).await.unwrap();
-    let third = receiver.recv().await.expect("seqno 2 arrives");
+    let third = receiver
+        .recv()
+        .await
+        .expect("seqno 2 arrives without another append");
     assert!(
         matches!(
             third.message,

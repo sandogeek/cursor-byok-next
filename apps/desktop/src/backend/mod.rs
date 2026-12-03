@@ -391,9 +391,8 @@ async fn bidi_append(
     } else {
         std::mem::take(&mut request.data_binary)
     };
-    let current_route = inference_service.route(&request_id);
     let candidate = decode_append(&payload).ok();
-    let starts_inference = candidate.as_ref().is_some_and(|message| {
+    let start = candidate.as_ref().filter(|message| {
         matches!(
             message.message.as_ref(),
             Some(inference::run_inference_client_message::Message::RunRequest(run))
@@ -401,13 +400,13 @@ async fn bidi_append(
                     && run.requested_model.as_ref().is_some_and(|model| !model.model_id.is_empty())
         )
     });
-    if current_route.is_some() || starts_inference {
+    let route = match start {
+        Some(start) => Some(inference_service.begin(&request_id, start).await?),
+        None => inference_service.followup_route(&request_id).await?,
+    };
+    if let Some(route) = route {
         let message = candidate
             .ok_or_else(|| crate::Error::Protocol("invalid RunInference client message".into()))?;
-        let route = match current_route {
-            Some(route) => route,
-            None => inference_service.begin(&request_id, &message).await?,
-        };
         match route {
             InferenceRoute::Local(run) => {
                 run.append(request.append_seqno, message).await?;
