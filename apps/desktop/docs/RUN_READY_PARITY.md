@@ -20,42 +20,44 @@
 ```text
 protocols/cursor/run_inference.proto
 ├── InferenceExtendedUsageInfo            :194-201   ← context_input_tokens (field 7) 待补
-└── RunInferencePromptModelMetadata       :682-743   ← enable_line_numbers / use_sparse_read_line_numbers / loop_nudge 已声明，可写
+└── RunInferencePromptModelMetadata       :682-743   ← enable_line_numbers / use_sparse_read_line_numbers / loop_nudge 已写
 
 apps/desktop/src/loop_service/
 ├── inference.rs
-│   ├── run_ready_defaults()              :766-781   RunReady 能力位
-│   ├── prompt_model_metadata()           :832-863   prompt/工具形态与渲染选项
-│   ├── summarization_config()            :866-880   压缩策略
-│   ├── single_response()                 :1104-1180 ModelEvent → InferenceStreamResponse
-│   └── usage_responses()                 :1234-1268 Usage → usage + extended_usage 两帧
-├── handshake.rs                           :12-27    agent_mode_configs（已对齐）
-└── model_vendor.rs                        :1-313    vendor / prompt_version 折叠（不动）
+│   ├── run_ready_defaults()              能力位
+│   ├── prompt_model_metadata()           prompt/工具形态与渲染选项（feature_flags 见 run_ready.rs）
+│   ├── single_response()                 ModelEvent → InferenceStreamResponse
+│   └── usage_responses()                 Usage → usage + extended_usage 两帧
+├── run_ready.rs                          prompt_feature_flags() / summarization_config() / subagent_model_config()（自 inference.rs 抽出，守 long-file）
+├── handshake.rs                          agent_mode_configs（已对齐）
+└── model_vendor.rs                       vendor / prompt_version 折叠（不动）
 
-apps/desktop/src/model/inference.rs        :123-137  Usage 结构，已含 context_input_tokens
-apps/desktop/src/provider.rs               :36-48    ModelEvent（thinking / signature / usage）
+apps/desktop/src/model/inference.rs        Usage 结构，已含 context_input_tokens
+apps/desktop/src/provider.rs               ModelEvent（thinking / signature / usage）
 ```
 
 注意 `feature_flags` 是上面 `prompt_model_metadata()` 那几位能否生效的**前置开关**（见 A2），它的键集决定 `promptConfig` 是否存在。
 
 ## A. 建议对齐
 
+> 状态：`feature_flags` 与 A1/A2/A3（`run_ready` 侧）已落地，A4/A5（proto + 输出编码）仍待补。已下发：5 个形态中性 flag（`prompt_feature_flags()`）、`enable_line_numbers=true` / `use_sparse_read_line_numbers=true`、`loop_nudge 2/10/true`、`summarization.background` 的绝对阈值 + `require_trigger_threshold_for_mid_loop_persist` + `discard_on_error`。`dynamicToolProfile` / `userMessageTimestamps` / `disableBackgroundTaskFollowUp` 仍不进对齐。
+
 | # | 字段 | upstream | 本地 | 客户端行为 | 改动面 |
 |---|---|---|---|---|---|
-| A1 | `summarization.background` 的 4 个字段 | 全 6 字段 | 只有 2 个 percent | 压缩起跑/并入阈值 | `summarization_config()` |
-| A2 | `enable_line_numbers` (41) / `use_sparse_read_line_numbers` (42) | true / true | 缺；客户端退默认 `true / false`，实际只差 sparse | Read 与附件内容的行号渲染 | `prompt_model_metadata()` + 一个 feature flag |
-| A3 | `loop_nudge` (37) | `2 / 10 / true` | 缺 | 重复消息提醒 middleware | `prompt_model_metadata()` |
+| A1 | `summarization.background` 的 4 个字段 | 全 6 字段 | 已补：绝对阈值 10_000 + 2 个 percent + 2 个布尔 | 压缩起跑/并入阈值 | `summarization_config()` + `summarizationGrowthGuard` flag |
+| A2 | `enable_line_numbers` (41) / `use_sparse_read_line_numbers` (42) | true / true | 已补 `true / true` | Read 与附件内容的行号渲染 | `prompt_model_metadata()` + 非空 feature_flags |
+| A3 | `loop_nudge` (37) | `2 / 10 / true` | 已补 `2 / 10 / true` | 重复消息提醒 middleware | `prompt_model_metadata()` |
 | A4 | `extended_usage.context_input_tokens` (7) | 客户端消费 | proto 未声明、未发 | 压缩阈值的「已用」分母 | proto + `usage_responses()` |
 | A5 | `response_info` + thinking 的 `is_already_summarized` / `signature` / `model_name` | 有 | 无 | 规范化消息与 reasoning 回放 | `single_response()` |
 
 ### A1 `summarization.background`
 
 ```text
-现在（inference.rs:866-880）
+落地前（inference.rs，summarization_config()）
   unused_percent_tokens_threshold_to_start   = 0.1
   unused_percent_tokens_threshold_to_persist = 0.1
 
-补成
+现已补成
   unused_tokens_threshold_to_start           = 10_000
   unused_percent_tokens_threshold_to_start   = 0.1
   unused_tokens_threshold_to_persist         = 10_000
@@ -64,9 +66,9 @@ apps/desktop/src/provider.rs               :36-48    ModelEvent（thinking / sig
   discard_on_error = true
 ```
 
-- 缺 `unused_tokens_*` 只在小窗口显形：32k 窗口下 upstream 68.75% 已用就起跑，本地要等到 90%。
-- `require_trigger_threshold_for_mid_loop_persist=false`（现状）让回合中途「后台一跑完就换上下文」，不再回看 start 阈值。
-- `discard_on_error=false`（现状）让总结失败落 placeholder，`WaitForCompletion` 模式下抛错；upstream 是静默保留压缩前上下文。
+- 缺 `unused_tokens_*` 只在小窗口显形：32k 窗口下 upstream 68.75% 已用就起跑，本地要等到 90%。（已补 10_000 后本地同 upstream）
+- 此前 `require_trigger_threshold_for_mid_loop_persist=false` 让回合中途「后台一跑完就换上下文」，不再回看 start 阈值；已改为 `true`。
+- 此前 `discard_on_error=false` 让总结失败落 placeholder，`WaitForCompletion` 模式下抛错；已改为 `true`，与 upstream 一致静默保留压缩前上下文。
 - 不产生行为风险：这些都是客户端自己的判定参数，本地仍按普通 completion 服务 `purpose=CONTEXT_SUMMARIZATION`。
 - `summarization.model` 与 `max_prompt_chars` **不动**：没有独立小模型；`is_fallback_to_main_model=true` 的三处派生（`maxPromptChars` / `serverSwitchesSummarizer` / `maxOutputTokens`）已经自洽，缩放公式与客户端 `he()` 常量一致。
 
@@ -76,8 +78,8 @@ apps/desktop/src/provider.rs               :36-48    ModelEvent（thinking / sig
 
 ```text
 121.js  v(e,t,c,n) → promptConfig {
-    enableLineNumbers:      e.enableLineNumbers,           // field 41，本地 false
-    useSparseReadLineNumbers: e.useSparseReadLineNumbers,   // field 42，本地 false
+    enableLineNumbers:      e.enableLineNumbers,           // field 41，落地前 false，现已发 true
+    useSparseReadLineNumbers: e.useSparseReadLineNumbers,   // field 42，落地前 false，现已发 true
   }
   ↓
 formattingOptions = a$1(modelInfo, { enableLineNumbers: promptConfig?.enableLineNumbers ?? true,
@@ -88,7 +90,7 @@ El(...) 渲染 Read 结果与 <code_selection>/<attached_files> 内容
   └─ useSparseReadLineNumbers=true ⇒ sparseLineNumbers=10（每 10 行一个行号）
 ```
 
-`feature_flags` 是 gating 开关，不是可有可无的补充：`121.js` 的 `f()` 只有在 `Object.keys(featureFlags).length > 0` 时才构造 `promptConfig`，否则整体 `undefined`，并记一条 warn `run_ready carried no evaluated feature flags`。因此本地现在走的是「`promptConfig` 缺席 ⇒ 客户端默认 `enableLineNumbers=true / useSparseReadLineNumbers=false`」，与 `docs/local_sample.json:31-75` 里确实没有 `feature_flags` 一致。
+`feature_flags` 是 gating 开关，不是可有可无的补充：`121.js` 的 `f()` 只有在 `Object.keys(featureFlags).length > 0` 时才构造 `promptConfig`，否则整体 `undefined`，并记一条 warn `run_ready carried no evaluated feature flags`。此前本地没有 `feature_flags`（`docs/local_sample.json:31-75`），走的是「`promptConfig` 缺席 ⇒ 客户端默认 `enableLineNumbers=true / useSparseReadLineNumbers=false`」；现已随 `compactShellDescription` 一起下发非空 `feature_flags`，`promptConfig` 生效，故必须同时把 41/42 显式写成 `true/true`（否则 line numbers 会被剥掉）。
 
 两个候选走法：
 
@@ -108,7 +110,7 @@ Read 工具 schema 里的 `include_line_numbers` 参数来自 `props.enableReadF
          middleware: 同一条 assistant 文本重复 ≥ minRepetitions 次、单条 ≥ minMessageLength 字符时注入提醒
 ```
 
-缺省 = 这层 middleware 不装。长回合里模型原地重读同一文件时，本地没有任何外部纠正，upstream 有。取值照抄 `2 / 10 / true`（`docs/up_sample.json:584-588`）。
+缺省 = 这层 middleware 不装。长回合里模型原地重读同一文件时，本地没有任何外部纠正，upstream 有。取值照抄 `2 / 10 / true`（`docs/up_sample.json:584-588`）。**现已随非空 `promptConfig` 一起下发。**
 
 `progress_reminder_threshold` / `post_tool_reminders` / `long_reasoning_reminder` 同属这层 middleware 家族，但 upstream 没下发对应值，**不进本次对齐**（判定标准第 2 条）。
 
@@ -168,7 +170,7 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 | `summarization.model` | `gemini-3.7-flash-low` | 本地没有独立总结模型；`is_fallback_to_main_model` 的三处派生已覆盖 |
 | `summarization.max_prompt_chars` | 2,800,000 显式 | 本地按窗口缩放，同一公式在 356k/256k 更收敛；官方是显式覆盖，不是必须照抄 |
 | `prompt_model_metadata.vendor` / `prompt_version` / `self_identity_name` / `persona` | `cursor` / `cursor-0226` / `Auto` / `auto` | 一改就切到 Cursor 的 DSV3/Composer prompt、PascalCase MCP 工具名与 Matterhorn 规则（`docs/protocol/cursor-prompt-model-metadata.md` §9/§10）。本地按模型家族折叠，见 `LOCAL_LOOP.md` §36/§37 |
-| `feature_flags`（~100 个） | 满配 | `dynamicToolProfile:"final"` 会把静态 MCP 工具换成 `<dynamic_tools>` + `CallDynamicTool`；`userMessageTimestamps` 会往每条 user 消息插时间戳。属产品形态决定，需逐项实验。**唯一进本次对齐的键是 `compactShellDescription`**（见 A2）；分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
+| `feature_flags`（178 个） | 满配 | 其中 `dynamicToolProfile:"final"` 会把静态 MCP 工具换成 `<dynamic_tools>` + `CallDynamicTool`；`userMessageTimestamps` 会往每条 user 消息插时间戳——属产品形态决定，需逐项实验。**这 178 个里只对齐 5 个形态中性键**（见 §A，`prompt_feature_flags()`）；其余分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
 | `estimated_cache_ttl_ms` | 3,600,000 | 只在 `disableBackgroundTaskFollowUp === false` 时被读；还必须与 `plugins/adapters/` 实际发的 `cache_control` 一致（当前 Anthropic 只发 `ephemeral`），填 1h 会说谎 |
 | `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | `xai-compact` 是 Grok 专属压缩 prompt（带 carrier segment 落盘）；`include_transcript` 还会读磁盘 transcript。插件模型走默认 `generic` |
 | `metric_labels` (12) | 13 项 | 只并进客户端自己的 metrics（`121.js` `fe.ct(f,{...metricLabels, transport_mode})`），不进 prompt、不改行为 |
@@ -188,12 +190,12 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 ## 落地顺序
 
 ```text
-① summarization_config()          :866-880    仅 4 个布尔/阈值字段 + 1 个测试
-② feature flag（1 个）+ prompt_model_metadata() :832-863
-                                              先让 promptConfig 存在，再写 line numbers ×2 + loop_nudge
-③ proto field 7 + usage_responses :194-201 / :1234-1268
-④ single_response() 的 thinking 语义 + response_info   （改输出编码，不碰握手）
-⑤ request_compression：解码器 → 放行 :677 → 广告 field 19
+① summarization_config()          :866-880    仅 4 个布尔/阈值字段 + 1 个测试    ✓ 已落地
+② feature flag（1 个）+ prompt_model_metadata() :832-863                          ✓ 已落地
+                                              非空 feature_flags（5 键）+ line numbers ×2 + loop_nudge
+③ proto field 7 + usage_responses :194-201 / :1234-1268                          待补
+④ single_response() 的 thinking 语义 + response_info   （改输出编码，不碰握手）   待补
+⑤ request_compression：解码器 → 放行 :677 → 广告 field 19                          待补
 ```
 
 ①② 互不依赖，都只动 `run_ready`；③ 需要先改 proto（`build.rs` 从 `protocols/cursor/run_inference.proto` 编译，`aiserver_v1.proto` 不整包编译，所以改的是 run_inference 那份）。④ 影响历史回放，改动面最大，放在最后。⑤ 依赖外部压缩库与新的请求解析分支。

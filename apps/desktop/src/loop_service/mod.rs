@@ -7,6 +7,7 @@ mod model_vendor;
 mod output;
 mod overflow;
 mod project;
+mod run_ready;
 mod subagent_models;
 
 pub(crate) use inference::{InferenceRoute, InferenceService, decode_append};

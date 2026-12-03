@@ -1,0 +1,234 @@
+//! The `RunReady` wire builders: prompt-model metadata, the advertised
+//! `feature_flags` map, and the background-summarization thresholds.
+//!
+//! These are pure functions over the model identity and the context window.
+//! They sit next to `handshake` (the mode tables) because they are all
+//! "server → client handshake" shape; the stream/invocation machinery lives in
+//! `inference`. Field semantics: `docs/protocol/cursor-prompt-model-metadata.md`,
+//! `docs/protocol/cursor-feature-flags.md`, and `docs/protocol/aiserver-v1.md`.
+
+use std::collections::HashMap;
+
+use crate::plugins::PluginModelDescriptor;
+use crate::protocol::proto::inference::v1 as pb;
+use crate::saturating;
+
+const SUMMARY_UNUSED_WINDOW_PERCENT: f64 = 0.1;
+/// Absolute unused-token floor that runs alongside the percentage thresholds,
+/// so small-window models start/persist summarization at the same "unused"
+/// budget instead of waiting for 90%. Matches upstream (`docs/up_sample.json`).
+const SUMMARY_UNUSED_TOKENS: u64 = 10_000;
+const DEFAULT_SUMMARY_PROMPT_CHARS: u64 = 2_800_000;
+const SUMMARY_PROMPT_SCALE_WINDOW: u64 = 1_000_000;
+
+/// The `feature_flags` map is the client's 0/1 gate for prompt/tool shape:
+/// when it is empty the client skips `promptConfig` entirely and renders the
+/// full verbose system prompt with the all-static tool layout. Advertising it
+/// non-empty is therefore a precondition for `enable_line_numbers` /
+/// `loop_nudge` to take effect *and* the switch that trims the prompt.
+///
+/// We only advertise flags whose client-side effect is local and shape-neutral
+/// (no tool-set or prompt-prefix swap). See
+/// `docs/protocol/cursor-feature-flags.md`:
+///
+/// - `compactShellDescription`: reduced system prompt (this loop's prompt drops
+///   from ~9.8KB to ~1.8KB) and, being non-empty, the reason `promptConfig`
+///   exists at all.
+/// - `enableReadToolNegativeOffset`: the Read tool accepts a negative offset.
+/// - `localAgentMarkdownImages`: one extra prompt bullet, images render inline.
+/// - `promptContextUsageTree`: builds the prompt-context usage tree for the
+///   UI/telemetry; never enters the provider request.
+/// - `summarizationGrowthGuard`: background-summarization growth guard, paired
+///   with the `summarization` thresholds in [`summarization_config`].
+///
+/// Shape-changing flags (`dynamicToolProfile`, `userMessageTimestamps`,
+/// `disableBackgroundTaskFollowUp`) stay off on purpose: they swap the tool set
+/// or rewrite the prompt prefix. `nalLoopDetection` is deferred to the
+/// `loop_nudge` work (A3), not enabled here.
+pub(super) fn prompt_feature_flags() -> HashMap<String, pb::RunInferenceFlagValue> {
+    fn on() -> pb::RunInferenceFlagValue {
+        pb::RunInferenceFlagValue {
+            value: Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        }
+    }
+
+    [
+        "compactShellDescription",
+        "enableReadToolNegativeOffset",
+        "localAgentMarkdownImages",
+        "promptContextUsageTree",
+        "summarizationGrowthGuard",
+    ]
+    .into_iter()
+    .map(|key| (key.to_owned(), on()))
+    .collect()
+}
+
+pub(super) fn summarization_config(
+    resolved_model: Option<&pb::InferenceRequestedModel>,
+    context_window_tokens: Option<u64>,
+) -> pb::RunInferenceSummarizationConfig {
+    pb::RunInferenceSummarizationConfig {
+        model: resolved_model.cloned(),
+        is_fallback_to_main_model: true,
+        max_prompt_chars: summary_prompt_chars(context_window_tokens),
+        background: Some(pb::RunInferenceBackgroundSummarizationConfig {
+            unused_tokens_threshold_to_start: saturating::option_i32_from_u64(
+                SUMMARY_UNUSED_TOKENS,
+            ),
+            unused_percent_tokens_threshold_to_start: Some(SUMMARY_UNUSED_WINDOW_PERCENT),
+            unused_tokens_threshold_to_persist: saturating::option_i32_from_u64(
+                SUMMARY_UNUSED_TOKENS,
+            ),
+            unused_percent_tokens_threshold_to_persist: Some(SUMMARY_UNUSED_WINDOW_PERCENT),
+            // Re-check the start threshold before swapping context mid-loop,
+            // and keep the pre-summarization context if summarization errors
+            // (upstream is silent; `false` would surface a placeholder error).
+            require_trigger_threshold_for_mid_loop_persist: true,
+            discard_on_error: true,
+        }),
+    }
+}
+
+fn summary_prompt_chars(context_window_tokens: Option<u64>) -> i32 {
+    let window =
+        context_window_tokens.filter(|window| *window > 0 && *window < SUMMARY_PROMPT_SCALE_WINDOW);
+    let chars = window.map_or(DEFAULT_SUMMARY_PROMPT_CHARS, |window| {
+        DEFAULT_SUMMARY_PROMPT_CHARS.saturating_mul(window) / SUMMARY_PROMPT_SCALE_WINDOW
+    });
+    saturating::i32_from_u64(chars)
+}
+
+const SUBAGENT_FORCE_POLICY_NONE: &str = "none";
+
+/// The `RunReady` subagent model config: the models a Task can resolve to,
+/// plus the client's per-subagent overrides folded to wire strings. See
+/// `docs/protocol/cursor-subagent-model-config.md`.
+pub(super) fn subagent_model_config(
+    parent_model: &str,
+    models: &[PluginModelDescriptor],
+    request: &pb::RunInferenceRunRequest,
+) -> pb::RunInferenceSubagentModelConfig {
+    use pb::run_inference_subagent_model_override::Selection;
+    let mut seen = std::collections::HashSet::new();
+    let slugs = models
+        .iter()
+        .map(|m| m.id.as_str())
+        .chain(
+            request
+                .selected_subagent_models
+                .iter()
+                .map(|m| m.model_id.as_str()),
+        )
+        .filter(|slug| !slug.is_empty() && *slug != "default" && seen.insert(*slug));
+    let overrides = request
+        .subagent_model_overrides
+        .iter()
+        .filter_map(|entry| {
+            let (kind, model_id) = match entry.selection.as_ref()? {
+                Selection::Model(m) if m.model_id == "default" => ("inherit", None),
+                Selection::Model(m) if !m.model_id.is_empty() => {
+                    ("model", Some(m.model_id.clone()))
+                }
+                Selection::Inherit(true) => ("inherit", None),
+                Selection::Disabled(true) => ("disabled", None),
+                _ => return None,
+            };
+            Some(pb::RunInferenceResolvedSubagentModelOverride {
+                subagent_type: entry.subagent_type.clone(),
+                kind: kind.into(),
+                model_id,
+            })
+        })
+        .collect();
+    pb::RunInferenceSubagentModelConfig {
+        force_policy: SUBAGENT_FORCE_POLICY_NONE.into(),
+        force_model_id: None,
+        parent_max_mode: false,
+        models: slugs
+            .map(|slug| pb::RunInferenceSubagentModelPolicy {
+                slug: slug.into(),
+                advertised: true,
+                valid: true,
+                blocked: false,
+                requires_max_mode: false,
+                representative_cost_dollars: 0.0,
+                legacy_aliases: Vec::new(),
+                turned_off_by_user: false,
+            })
+            .collect(),
+        overrides,
+        task_tool_omitted: false,
+        parent_requested_model_name: parent_model.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVED_MODEL_ID: &str = "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model";
+
+    #[test]
+    fn summarization_uses_the_resolved_model_identity() {
+        let resolved = pb::InferenceRequestedModel {
+            model_id: SERVED_MODEL_ID.into(),
+            ..Default::default()
+        };
+        let config = summarization_config(Some(&resolved), Some(356_000));
+        assert_eq!(
+            config.model.map(|model| model.model_id),
+            Some(SERVED_MODEL_ID.into())
+        );
+    }
+
+    /// The background thresholds must carry the absolute unused-token floor and
+    /// the persist/error flags, not just the two percentages: without them a
+    /// small-window model waits until 90% used before compressing, and a failed
+    /// summary replaces the live context with a placeholder. Values match
+    /// upstream (`docs/up_sample.json`, A1).
+    #[test]
+    fn summarization_background_matches_the_upstream_thresholds() {
+        let config = summarization_config(None, Some(356_000));
+        let background = config.background.expect("background thresholds are set");
+        assert_eq!(background.unused_tokens_threshold_to_start, Some(10_000));
+        assert_eq!(
+            background.unused_percent_tokens_threshold_to_start,
+            Some(SUMMARY_UNUSED_WINDOW_PERCENT)
+        );
+        assert_eq!(background.unused_tokens_threshold_to_persist, Some(10_000));
+        assert_eq!(
+            background.unused_percent_tokens_threshold_to_persist,
+            Some(SUMMARY_UNUSED_WINDOW_PERCENT)
+        );
+        assert!(background.require_trigger_threshold_for_mid_loop_persist);
+        assert!(background.discard_on_error);
+    }
+
+    /// The advertised `feature_flags` map is what turns `promptConfig` on for
+    /// the client (an empty map makes it skip `promptConfig` and render the
+    /// verbose prompt). Pin the exact shape-neutral set.
+    #[test]
+    fn prompt_feature_flags_are_the_shape_neutral_set() {
+        let flags = prompt_feature_flags();
+        let mut keys: Vec<&str> = flags.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "compactShellDescription",
+                "enableReadToolNegativeOffset",
+                "localAgentMarkdownImages",
+                "promptContextUsageTree",
+                "summarizationGrowthGuard",
+            ]
+        );
+        for (key, flag) in &flags {
+            assert_eq!(
+                flag.value,
+                Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+                "{key} must be an explicit true"
+            );
+        }
+    }
+}

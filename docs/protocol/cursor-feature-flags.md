@@ -131,19 +131,21 @@ RunInferenceRunReady.prompt_model_metadata.feature_flags
 
 ```text
 apps/desktop/src/loop_service/inference.rs
-├── run_ready_defaults()      :766   run_ready 里目前不写 feature_flags
-└── prompt_model_metadata()   :832   feature_flags 走 ..Default::default() → 空
+├── run_ready_defaults()      :766   run_ready 里不写 feature_flags（它随 prompt_model_metadata 下发）
+├── prompt_model_metadata()   :832   feature_flags: prompt_feature_flags()  ← 已落地
+└── prompt_feature_flags()    fn     构造 5 个形态中性键（HashMap<String, RunInferenceFlagValue>）
 ```
 
-对齐时只需在 `prompt_model_metadata()` 的返回值里构造 `feature_flags` map：
+`prompt_model_metadata()` 的返回值里挂上 `feature_flags: prompt_feature_flags()`，内容：
 
 ```text
 feature_flags: {
-  "compactShellDescription":       bool true,   // 必须；顺带砍 verbose prompt + 开 promptConfig
-  "enableReadToolNegativeOffset":  bool true,   // 可选
-  "localAgentMarkdownImages":      bool true,   // 可选
-  "summarizationGrowthGuard":      bool true,   // 与 A1 同批
-  // "nalLoopDetection":           bool true,   // 与 A3 loop_nudge 一起评估
+  "compactShellDescription":       true,   // 必须；砍 verbose prompt + 开 promptConfig
+  "enableReadToolNegativeOffset":  true,   // Read 支持负 offset
+  "localAgentMarkdownImages":      true,   // 一条 prompt bullet，图片内联渲染
+  "promptContextUsageTree":        true,   // 用量树，只进 UI/埋点
+  "summarizationGrowthGuard":      true,   // 与 A1 背景压缩阈值同批
+  // "nalLoopDetection":           —    与 A3 loop_nudge 一起评估，未开
 }
 ```
 
@@ -151,22 +153,27 @@ feature_flags: {
 
 - 这些键只依赖**产品常量**，不随请求/回合变化 —— 它们在 system prefix 里，翻转会破 prefix cache。
   当前 `run_ready` 每 run 一次、天然稳定，保持这个性质。
-- 测试 `prompt_model_metadata_never_claims_a_composer_family`（`inference.rs:1736`）断言
-  `metadata.feature_flags.is_empty()`；补 `compactShellDescription` 后需同步改这条断言为「只含白名单内的形态键」，
-  并新增「空 flags ⇒ promptConfig 缺失」的回归说明（客户端行为，用注释/文档锁定，不是本地单测能覆盖的）。
+- 测试 `prompt_model_metadata_never_claims_a_composer_family`（`inference.rs`）原先断言
+  `metadata.feature_flags.is_empty()`，现已改为「只断言那 5 个形态中性键，且 `dynamicToolProfile` /
+  `userMessageTimestamps` / `disableBackgroundTaskFollowUp` / `useMinimalHarness` / `enableComposer2CustomUserRules`
+  绝不出现」；新增 `prompt_model_metadata_advertises_the_shape_neutral_flags` 锁死这份精确集合与取值。
 
 ## 5. 落地建议（并入 `RUN_READY_PARITY.md` 顺序）
 
+已落地（`prompt_model_metadata()` + `prompt_feature_flags()`）：
+
 ```text
-A2 前置 → feature_flags 写入 prompt_model_metadata()
-          ① compactShellDescription = true        # 必须
-          ② enableReadToolNegativeOffset = true   # 可选
-          ③ localAgentMarkdownImages = true       # 可选
-A1 落地 → 加 summarizationGrowthGuard = true       # 与背景压缩阈值同批
-A3 落地 → 与 nalLoopDetection 一起评估（同属纠错 middleware）
+① compactShellDescription = true        # 必须；已开
+② enableReadToolNegativeOffset = true   # 已开
+③ localAgentMarkdownImages = true       # 已开
+④ promptContextUsageTree = true         # 已开
+⑤ summarizationGrowthGuard = true       # 已开（与 A1 背景压缩阈值同批）
+   + enable_line_numbers = true / use_sparse_read_line_numbers = true   # A2，随 promptConfig 生效
+   + loop_nudge = {2, 10, true}         # A3
 ```
 
-`dynamicToolProfile` 与 `userMessageTimestamps` 明确留在「逐项实验」，不进本次对齐。
+未开、留待后续：`nalLoopDetection` 与 A3 的 `loop_nudge` 一起评估；`dynamicToolProfile` 与
+`userMessageTimestamps` 明确留在「逐项实验」，不进本次对齐。
 
 ## 6. `121.js` 的 pinned fallback 常量集 `J`（空 flags 时的兜底行为）
 

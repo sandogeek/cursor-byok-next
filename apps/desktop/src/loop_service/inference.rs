@@ -24,7 +24,7 @@ use crate::{
         knowledge::KnowledgeService,
         model_vendor::{self, LocalModel},
         output::OutputHub,
-        overflow, project,
+        overflow, project, run_ready,
         subagent_models::{self, ByokModel},
     },
     model::{ModelInvocation, ModelLatency, Usage},
@@ -37,10 +37,6 @@ use crate::{
     saturating,
 };
 
-const SUBAGENT_FORCE_POLICY_NONE: &str = "none";
-const SUMMARY_UNUSED_WINDOW_PERCENT: f64 = 0.1;
-const DEFAULT_SUMMARY_PROMPT_CHARS: u64 = 2_800_000;
-const SUMMARY_PROMPT_SCALE_WINDOW: u64 = 1_000_000;
 const DISCONNECTED_RUN_GRACE: std::time::Duration = std::time::Duration::from_secs(300);
 /// How long `RunInferenceSSE` waits for `BidiAppend` to record a route, and
 /// how long a local Run may exist with no SSE subscriber. Matches Cursor's
@@ -649,7 +645,7 @@ impl LoopState {
         }
         let defaults = setup.run_ready_defaults(request);
         pb::run_inference_server_message::Message::RunReady(pb::RunInferenceRunReady {
-            summarization: Some(summarization_config(
+            summarization: Some(run_ready::summarization_config(
                 defaults.resolved_model.as_ref(),
                 self.run_context_window,
             )),
@@ -820,8 +816,9 @@ impl RunSetup<'_> {
     /// provider cache window this loop cannot guarantee (the window comes from
     /// the gateway, not the plugin's `LocalModel`). Unset falls back to the
     /// generic `60–270s` guidance. The client reads it only when
-    /// `disableBackgroundTaskFollowUp` is explicitly `false`; with no
-    /// `feature_flags` it keeps the legacy description. See §11.
+    /// `disableBackgroundTaskFollowUp` is explicitly `false`; that flag is not
+    /// among the ones advertised (see `prompt_feature_flags`), so it keeps the
+    /// legacy description. See §11.
     ///
     /// `persona` and `self_identity_name` are constants. With
     /// `use_dsv3_harness` off the client takes its unified config, which reads
@@ -849,11 +846,31 @@ impl RunSetup<'_> {
             agent_token_limit: context_window_tokens.and_then(saturating::option_i32_from_u64),
             agent_mode_configs: agent_mode_configs(),
             use_new_plan_mode_prompts: Some(false),
+            // These two only take effect once `promptConfig` exists, which the
+            // non-empty `feature_flags` above guarantees. If left at the proto
+            // default (`false`) the client would drop the `   12|` line-number
+            // prefix from Read results, a regression from the old
+            // `promptConfig === undefined` default of `true`. Sparse numbering
+            // matches upstream (one number every 10 lines). See A2 and §3.1.
+            enable_line_numbers: true,
+            use_sparse_read_line_numbers: true,
+            // Repeated-message nudge: same values upstream sends (2 / 10 / true).
+            // See A3.
+            loop_nudge: Some(pb::RunInferenceLoopNudgeConfig {
+                min_repetitions: 2,
+                min_message_length: 10,
+                inject_reminder: true,
+            }),
             ask_question_config: Some(pb::RunInferenceAskQuestionConfig {
                 tool_name: "AskQuestion".into(),
                 ..Default::default()
             }),
-            subagent_model_config: Some(subagent_model_config(self.model_id, self.models, request)),
+            subagent_model_config: Some(run_ready::subagent_model_config(
+                self.model_id,
+                self.models,
+                request,
+            )),
+            feature_flags: run_ready::prompt_feature_flags(),
             // `is_composer_matterhorn` and the rest of the Composer family bits
             // are left to `Default` (false) on purpose; see the doc comment on
             // this method and `docs/protocol/cursor-prompt-model-metadata.md` §9.
@@ -863,31 +880,9 @@ impl RunSetup<'_> {
     }
 }
 
-fn summarization_config(
-    resolved_model: Option<&pb::InferenceRequestedModel>,
-    context_window_tokens: Option<u64>,
-) -> pb::RunInferenceSummarizationConfig {
-    pb::RunInferenceSummarizationConfig {
-        model: resolved_model.cloned(),
-        is_fallback_to_main_model: true,
-        max_prompt_chars: summary_prompt_chars(context_window_tokens),
-        background: Some(pb::RunInferenceBackgroundSummarizationConfig {
-            unused_percent_tokens_threshold_to_start: Some(SUMMARY_UNUSED_WINDOW_PERCENT),
-            unused_percent_tokens_threshold_to_persist: Some(SUMMARY_UNUSED_WINDOW_PERCENT),
-            ..Default::default()
-        }),
-    }
-}
-
-fn summary_prompt_chars(context_window_tokens: Option<u64>) -> i32 {
-    let window =
-        context_window_tokens.filter(|window| *window > 0 && *window < SUMMARY_PROMPT_SCALE_WINDOW);
-    let chars = window.map_or(DEFAULT_SUMMARY_PROMPT_CHARS, |window| {
-        DEFAULT_SUMMARY_PROMPT_CHARS.saturating_mul(window) / SUMMARY_PROMPT_SCALE_WINDOW
-    });
-    saturating::i32_from_u64(chars)
-}
-
+/// The `RunReady` prompt-model metadata and summarization builders live in
+/// `run_ready`; this module keeps the stream ownership, invocation loop and
+/// handshake wiring.
 fn overflow_response(message: &str) -> Option<pb::InferenceStreamResponse> {
     overflow::is_context_overflow(message).then(|| {
         stream_response(pb::inference_stream_response::Response::Error(
@@ -900,65 +895,6 @@ fn overflow_response(message: &str) -> Option<pb::InferenceStreamResponse> {
             },
         ))
     })
-}
-
-fn subagent_model_config(
-    parent_model: &str,
-    models: &[PluginModelDescriptor],
-    request: &pb::RunInferenceRunRequest,
-) -> pb::RunInferenceSubagentModelConfig {
-    use pb::run_inference_subagent_model_override::Selection;
-    let mut seen = std::collections::HashSet::new();
-    let slugs = models
-        .iter()
-        .map(|m| m.id.as_str())
-        .chain(
-            request
-                .selected_subagent_models
-                .iter()
-                .map(|m| m.model_id.as_str()),
-        )
-        .filter(|slug| !slug.is_empty() && *slug != "default" && seen.insert(*slug));
-    let overrides = request
-        .subagent_model_overrides
-        .iter()
-        .filter_map(|entry| {
-            let (kind, model_id) = match entry.selection.as_ref()? {
-                Selection::Model(m) if m.model_id == "default" => ("inherit", None),
-                Selection::Model(m) if !m.model_id.is_empty() => {
-                    ("model", Some(m.model_id.clone()))
-                }
-                Selection::Inherit(true) => ("inherit", None),
-                Selection::Disabled(true) => ("disabled", None),
-                _ => return None,
-            };
-            Some(pb::RunInferenceResolvedSubagentModelOverride {
-                subagent_type: entry.subagent_type.clone(),
-                kind: kind.into(),
-                model_id,
-            })
-        })
-        .collect();
-    pb::RunInferenceSubagentModelConfig {
-        force_policy: SUBAGENT_FORCE_POLICY_NONE.into(),
-        force_model_id: None,
-        parent_max_mode: false,
-        models: slugs
-            .map(|slug| pb::RunInferenceSubagentModelPolicy {
-                slug: slug.into(),
-                advertised: true,
-                valid: true,
-                blocked: false,
-                requires_max_mode: false,
-                representative_cost_dollars: 0.0,
-                legacy_aliases: Vec::new(),
-                turned_off_by_user: false,
-            })
-            .collect(),
-        overrides,
-        task_tool_omitted: false,
-        parent_requested_model_name: parent_model.into(),
-    }
 }
 
 fn resolve_subagent_models(
@@ -1714,21 +1650,6 @@ mod tests {
         assert!(ready.routed_model_display_name.is_none());
     }
 
-    /// Summarization inherits the same identity, so the client does not see a
-    /// display name in one model field and a plugin id in the other.
-    #[test]
-    fn summarization_uses_the_resolved_model_identity() {
-        let resolved = pb::InferenceRequestedModel {
-            model_id: SERVED_MODEL_ID.into(),
-            ..Default::default()
-        };
-        let config = summarization_config(Some(&resolved), Some(356_000));
-        assert_eq!(
-            config.model.map(|model| model.model_id),
-            Some(SERVED_MODEL_ID.into())
-        );
-    }
-
     /// A plugin model can be named anything, including a Composer slug, so the
     /// family bits stay off no matter what the display name looks like. If
     /// any of them ever turns true the client switches to Cursor's DSV3
@@ -1769,15 +1690,74 @@ mod tests {
             assert!(!metadata.is_grok46_product_prompt, "{display_name}");
             assert!(!metadata.is_raw_training_slug, "{display_name}");
             assert!(!metadata.use_dsv3_harness, "{display_name}");
-            assert!(
-                metadata.feature_flags.is_empty(),
-                "{display_name}: flags decide tool and prompt shape too"
-            );
+            // Shape-changing flags must never ride along on a Composer-named
+            // model: they would swap the tool set / prompt prefix.
+            for key in [
+                "dynamicToolProfile",
+                "userMessageTimestamps",
+                "disableBackgroundTaskFollowUp",
+                "useMinimalHarness",
+                "enableComposer2CustomUserRules",
+            ] {
+                assert!(
+                    !metadata.feature_flags.contains_key(key),
+                    "{display_name}: {key} decides tool and prompt shape too"
+                );
+            }
             // The handshake still names the served model, so this stays a
             // metadata-bit decision rather than a downgraded run.
             let ready = setup.run_ready_defaults(&request);
             assert!(ready.resolved_model.is_some(), "{display_name}");
         }
+    }
+
+    /// The advertised `feature_flags` map is what turns `promptConfig` on for
+    /// the client (an empty map makes it skip `promptConfig` and render the
+    /// verbose prompt). Pin the exact shape-neutral set: a required on/off gate
+    /// plus the local-only behavior flags. See
+    /// `docs/protocol/cursor-feature-flags.md` §3.
+    #[test]
+    fn prompt_model_metadata_advertises_the_shape_neutral_flags() {
+        let local = LocalModel {
+            display_name: "Deepseek V4.1 Flash".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+            provider_type: "magpie".into(),
+        };
+        let setup = run_setup(Some(&local), &[]);
+        let request = pb::RunInferenceRunRequest::default();
+        let metadata = setup.prompt_model_metadata(&request, Some(200_000));
+
+        let mut flags: Vec<&str> = metadata.feature_flags.keys().map(String::as_str).collect();
+        flags.sort_unstable();
+        assert_eq!(
+            flags,
+            [
+                "compactShellDescription",
+                "enableReadToolNegativeOffset",
+                "localAgentMarkdownImages",
+                "promptContextUsageTree",
+                "summarizationGrowthGuard",
+            ]
+        );
+        for key in flags {
+            assert_eq!(
+                metadata.feature_flags[key].value,
+                Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+                "{key} must be an explicit true"
+            );
+        }
+
+        // `promptConfig` now exists, so the client reads these instead of its
+        // `true / false` fallback. Pin them so a flag-less regression can't
+        // silently strip Read line numbers.
+        assert!(metadata.enable_line_numbers);
+        assert!(metadata.use_sparse_read_line_numbers);
+        let loop_nudge = metadata
+            .loop_nudge
+            .expect("loop_nudge is set with the flag");
+        assert_eq!(loop_nudge.min_repetitions, 2);
+        assert_eq!(loop_nudge.min_message_length, 10);
+        assert!(loop_nudge.inject_reminder);
     }
 
     /// End to end over the local stream: the plugin id the run was started
