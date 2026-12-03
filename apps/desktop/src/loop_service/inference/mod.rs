@@ -1,7 +1,7 @@
 //! Owns one client-loop inference stream per Cursor request ID.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     sync::{Arc, Weak},
 };
@@ -53,6 +53,12 @@ const SERVER_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from
 /// Client frames a run may buffer before `BidiAppend` starts waiting on the
 /// consumer, so a slow turn applies backpressure instead of growing without end.
 const RUN_INPUT_QUEUE_FRAMES: usize = 64;
+/// Cursor's `BidiBaseTransport` allows up to `BIDI_APPEND_WINDOW` (32)
+/// unacknowledged `BidiAppend` RPCs in flight at once, so frames after
+/// `RunReady` (such as a small `ClientHeartbeat` or `FinishRun` overtaking a
+/// large `InvokeModel`, or a retried request) can arrive out of order. Keep
+/// double that window while still rejecting unbounded sequence jumps.
+const MAX_APPEND_REORDER_WINDOW: i64 = 64;
 /// The `RunInferenceInvocationError` codes Cursor reads: 13 is an internal
 /// failure, 3 is a rejected argument, matching gRPC's own numbering.
 const INVOCATION_CODE_INTERNAL: i32 = 13;
@@ -91,13 +97,19 @@ impl std::fmt::Debug for InferenceRoute {
     }
 }
 
-/// One client-loop inference run: its input channel, output hub, sequence counter, subscriptions and cancellation.
+/// One client-loop inference run: its input channel, output hub, sequence inbox, subscriptions and cancellation.
 pub(crate) struct Run {
     input: mpsc::Sender<pb::RunInferenceClientMessage>,
     output: Arc<OutputHub>,
-    next_seqno: AsyncMutex<i64>,
+    inbox: AsyncMutex<AppendInbox>,
     subscriptions: Mutex<Subscriptions>,
     cancellation: CancellationToken,
+}
+
+#[derive(Default)]
+struct AppendInbox {
+    next: i64,
+    pending: BTreeMap<i64, pb::RunInferenceClientMessage>,
 }
 
 #[derive(Default)]
@@ -256,7 +268,7 @@ impl InferenceService {
             let run = Arc::new(Run {
                 input: sender,
                 output: Arc::clone(&output),
-                next_seqno: AsyncMutex::new(0),
+                inbox: AsyncMutex::default(),
                 subscriptions: Mutex::default(),
                 cancellation: CancellationToken::new(),
             });
@@ -353,27 +365,60 @@ fn byok_models(models: &[PluginModelDescriptor]) -> Vec<ByokModel<'_>> {
 }
 
 impl Run {
-    /// Appends one client message in sequence order.
+    /// Appends one client message, buffering out-of-order frames within
+    /// [`MAX_APPEND_REORDER_WINDOW`] until the missing sequence numbers arrive.
     ///
-    /// The sequence number is checked and advanced around the send, so two
-    /// appends cannot observe the same `next` value. The lock is released once
-    /// the send completes: nothing after it touches the counter.
+    /// The inbox lock stays held across sends to `self.input` so ready frames
+    /// always enter the channel in sequence order and backpressure propagates
+    /// to callers.
     pub async fn append(&self, seqno: i64, message: pb::RunInferenceClientMessage) -> Result<()> {
-        let mut next = self.next_seqno.lock().await;
-        if seqno < *next {
+        let mut inbox = self.inbox.lock().await;
+        if seqno < 0 {
+            return Err(Error::Protocol(format!(
+                "RunInference append sequence {seqno} is negative"
+            )));
+        }
+        if seqno < inbox.next || inbox.pending.contains_key(&seqno) {
             return Ok(());
         }
-        if seqno != *next {
-            return Err(Error::Protocol(format!(
-                "RunInference append sequence {seqno} differs from expected {}",
-                *next
-            )));
+        if seqno != inbox.next {
+            let ahead = seqno.saturating_sub(inbox.next);
+            if ahead >= MAX_APPEND_REORDER_WINDOW {
+                return Err(Error::Protocol(format!(
+                    "RunInference append sequence {seqno} differs from expected {} (exceeds reorder window {MAX_APPEND_REORDER_WINDOW})",
+                    inbox.next
+                )));
+            }
+            if self.input.is_closed() {
+                inbox.pending.clear();
+                return Err(Error::Protocol("RunInference stream has ended".into()));
+            }
+            inbox.pending.insert(seqno, message);
+            return Ok(());
         }
         let sent = self.input.send(message).await;
         // Advance even when the receiver is gone: the sequence stays consistent
         // with what the client believes it appended.
-        *next += 1;
-        sent.map_err(|_| Error::Protocol("RunInference stream has ended".into()))
+        inbox.next = inbox.next.saturating_add(1);
+        if sent.is_err() {
+            inbox.pending.clear();
+            return Err(Error::Protocol("RunInference stream has ended".into()));
+        }
+        while let Some(queued) = {
+            let expected = inbox.next;
+            inbox.pending.remove(&expected)
+        } {
+            let sent = self.input.send(queued).await;
+            inbox.next = inbox.next.saturating_add(1);
+            if sent.is_err() {
+                // `seqno` itself was delivered (e.g. `FinishRun`) and a
+                // trailing frame (such as `ClientHeartbeat`) had already been
+                // acked when buffered, so do not retroactively fail this RPC.
+                inbox.pending.clear();
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn never_subscribed(&self) -> bool {

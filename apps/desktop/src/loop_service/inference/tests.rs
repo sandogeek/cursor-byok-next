@@ -190,7 +190,7 @@ async fn the_last_subscription_cancels_a_disconnected_run_after_its_grace_period
     let run = Arc::new(Run {
         input: sender,
         output: Arc::new(OutputHub::new()),
-        next_seqno: AsyncMutex::new(0),
+        inbox: AsyncMutex::default(),
         subscriptions: Mutex::default(),
         cancellation: CancellationToken::new(),
     });
@@ -1423,4 +1423,123 @@ fn u64_overflow_integers_in_tool_arguments_round_trip_verbatim() {
     .unwrap();
     assert_eq!(body["input"][0]["type"], "function_call");
     assert_eq!(body["input"][0]["arguments"], raw_args);
+}
+
+fn cancel_message(id: &str) -> pb::RunInferenceClientMessage {
+    pb::RunInferenceClientMessage {
+        message: Some(pb::run_inference_client_message::Message::CancelInvocation(
+            pb::RunInferenceCancelInvocation {
+                invocation_id: id.into(),
+            },
+        )),
+    }
+}
+
+fn received_cancel_ids(mut receiver: mpsc::Receiver<pb::RunInferenceClientMessage>) -> Vec<String> {
+    let mut ids = Vec::new();
+    while let Ok(message) = receiver.try_recv() {
+        if let Some(pb::run_inference_client_message::Message::CancelInvocation(cancel)) =
+            message.message
+        {
+            ids.push(cancel.invocation_id);
+        }
+    }
+    ids
+}
+
+#[tokio::test]
+async fn append_reorders_out_of_order_frames_and_ignores_duplicates() {
+    let (sender, receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
+    let run = Run {
+        input: sender,
+        output: Arc::new(OutputHub::new()),
+        inbox: AsyncMutex::default(),
+        subscriptions: Mutex::default(),
+        cancellation: CancellationToken::new(),
+    };
+
+    // Simulate `BidiBaseTransport`'s concurrent AppendWindow(32): seqno 4 arrives
+    // ahead of 3, and 2 arrives before 1, plus duplicate retries.
+    run.append(0, cancel_message("m0")).await.unwrap();
+    run.append(4, cancel_message("m4")).await.unwrap();
+    run.append(4, cancel_message("m4-dup")).await.unwrap();
+    run.append(2, cancel_message("m2")).await.unwrap();
+    run.append(1, cancel_message("m1")).await.unwrap();
+    run.append(1, cancel_message("m1-dup")).await.unwrap();
+    run.append(3, cancel_message("m3")).await.unwrap();
+
+    assert_eq!(
+        received_cancel_ids(receiver),
+        vec!["m0", "m1", "m2", "m3", "m4"],
+        "out-of-order frames must be delivered strictly by seqno"
+    );
+}
+
+#[tokio::test]
+async fn append_rejects_negative_or_unbounded_sequence_jumps() {
+    let (sender, _receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
+    let run = Run {
+        input: sender,
+        output: Arc::new(OutputHub::new()),
+        inbox: AsyncMutex::default(),
+        subscriptions: Mutex::default(),
+        cancellation: CancellationToken::new(),
+    };
+
+    let neg = run
+        .append(-1, cancel_message("neg"))
+        .await
+        .expect_err("negative seqno must fail");
+    assert!(matches!(neg, Error::Protocol(_)), "unexpected error: {neg}");
+
+    let too_far = run
+        .append(MAX_APPEND_REORDER_WINDOW, cancel_message("far"))
+        .await
+        .expect_err("jump past reorder window must fail");
+    assert!(
+        matches!(too_far, Error::Protocol(_)),
+        "unexpected error: {too_far}"
+    );
+}
+
+#[tokio::test]
+async fn append_succeeds_when_trailing_buffered_frame_cannot_deliver_after_close() {
+    let (sender, mut receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
+    let run = Run {
+        input: sender,
+        output: Arc::new(OutputHub::new()),
+        inbox: AsyncMutex::default(),
+        subscriptions: Mutex::default(),
+        cancellation: CancellationToken::new(),
+    };
+
+    // Buffer seqno 1 ahead of seqno 0, then close the receiver as if `serve()`
+    // processed seqno 0 (e.g. FinishRun) and exited before seqno 1 drained.
+    run.append(1, cancel_message("trailing")).await.unwrap();
+    let deliver_seq0 = async { run.append(0, cancel_message("finish")).await };
+    let close_after_seq0 = async {
+        let first = receiver.recv().await.expect("seqno 0 arrives");
+        assert!(
+            matches!(
+                first.message,
+                Some(pb::run_inference_client_message::Message::CancelInvocation(c)) if c.invocation_id == "finish"
+            ),
+            "expected seqno 0 first"
+        );
+        drop(receiver);
+    };
+    let (res, ()) = tokio::join!(deliver_seq0, close_after_seq0);
+    assert!(
+        res.is_ok(),
+        "seqno 0 succeeded even though trailing seqno 1 found the channel closed: {res:?}"
+    );
+
+    let after_close = run
+        .append(2, cancel_message("after-close"))
+        .await
+        .expect_err("new append after stream end must fail");
+    assert!(
+        matches!(after_close, Error::Protocol(_)),
+        "unexpected error: {after_close}"
+    );
 }

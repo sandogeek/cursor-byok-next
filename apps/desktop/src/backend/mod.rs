@@ -662,6 +662,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn out_of_order_bidi_append_completes_local_inference_run() {
+        let root = tempfile::tempdir().unwrap();
+        let plugins = PluginHost::for_test(root.path()).unwrap();
+        let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
+        let router = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        append(
+            &router,
+            "ooo-run",
+            0,
+            pb::RunInferenceClientMessage {
+                message: Some(pb::run_inference_client_message::Message::RunRequest(
+                    pb::RunInferenceRunRequest {
+                        conversation_id: "conversation-ooo".into(),
+                        requested_model: Some(pb::InferenceRequestedModel {
+                            model_id: plugin_id(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+            },
+        )
+        .await;
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/aiserver.v1.InferenceService/RunInferenceSSE")
+                    .header(header::CONTENT_TYPE, "application/proto")
+                    .body(Body::from(
+                        protocol::encode_message(&agent::BidiRequestId {
+                            request_id: "ooo-run".into(),
+                        })
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut stream = response.into_body().into_data_stream();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+            .await
+            .expect("run ready must arrive")
+            .expect("stream started")
+            .unwrap();
+        let ready: pb::RunInferenceServerMessage = protocol::decode_unary(&first).unwrap();
+        assert!(
+            matches!(
+                ready.message,
+                Some(pb::run_inference_server_message::Message::RunReady(_))
+            ),
+            "expected RunReady first"
+        );
+
+        // Send seqno 2 (`FinishRun`) before seqno 1 (`ClientHeartbeat`), as happens
+        // under Cursor's concurrent `AppendWindow(32)`.
+        append(
+            &router,
+            "ooo-run",
+            2,
+            pb::RunInferenceClientMessage {
+                message: Some(pb::run_inference_client_message::Message::FinishRun(
+                    pb::RunInferenceFinishRun {
+                        aborted: false,
+                        ..Default::default()
+                    },
+                )),
+            },
+        )
+        .await;
+        // Stream must still stay open while waiting for seqno 1.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), stream.next())
+                .await
+                .is_err(),
+            "FinishRun at seqno 2 must wait for missing seqno 1"
+        );
+
+        append(
+            &router,
+            "ooo-run",
+            1,
+            pb::RunInferenceClientMessage {
+                message: Some(pb::run_inference_client_message::Message::ClientHeartbeat(
+                    pb::RunInferenceClientHeartbeat::default(),
+                )),
+            },
+        )
+        .await;
+        let end_frame = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+            .await
+            .expect("end-of-stream must arrive once seqno 1 fills the gap")
+            .expect("end-of-stream frame")
+            .unwrap();
+        assert!(
+            protocol::chunk_ends_stream(&end_frame),
+            "expected Connect end-of-stream frame"
+        );
+    }
+
+    #[tokio::test]
     async fn shutdown_releases_the_port_and_drop_stops_serving() {
         let root = tempfile::tempdir().unwrap();
         let plugins = PluginHost::for_test(root.path()).unwrap();
