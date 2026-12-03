@@ -1,11 +1,50 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { wrapCargoArgs } from "./package-with-capture.mjs";
 
 const hostCwd = "/tmp/app/.nsh/rust";
 const appCwd = "/tmp/app";
 const hostManifest = "/tmp/app/.nsh/rust/macos-app/Cargo.toml";
 const appManifest = "/tmp/app/apps/desktop/Cargo.toml";
+
+test("the downstream Cargo shim cannot rediscover the capture shim on PATH", {
+  skip: process.platform === "win32",
+}, () => {
+  const dir = mkdtempSync(join(tmpdir(), "capture-shim-test-"));
+  try {
+    const shimDir = join(dir, "capture");
+    const realCargo = join(dir, "cargo");
+    writeFileSync(realCargo, '#!/bin/sh\nprintf "%s\\n" "$PATH" "$CARGO" "$@"\n', {
+      mode: 0o755,
+    });
+    const script = fileURLToPath(new URL("./package-with-capture.mjs", import.meta.url));
+    const path = `${dir}${delimiter}${process.env.PATH}`;
+    const output = execFileSync(process.execPath, [script, "--cargo-shim", "--", "metadata"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${shimDir}${delimiter}${path}`,
+        PACKAGE_WITH_CAPTURE_CARGO: realCargo,
+        PACKAGE_WITH_CAPTURE_SHIM_DIR: shimDir,
+      },
+    });
+    assert.deepEqual(output.trimEnd().split("\n"), [
+      path,
+      realCargo,
+      "metadata",
+      "--features",
+      "nsh-app-cursor-byok-next/cursor-capture",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("generated host cargo build gets the renamed path-dep feature", () => {
   assert.deepEqual(

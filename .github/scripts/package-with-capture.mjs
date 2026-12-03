@@ -172,9 +172,15 @@ function runCargoShim(args) {
   if (!realCargo) {
     throw new Error("PACKAGE_WITH_CAPTURE_CARGO is missing; the cargo wrapper cannot recurse");
   }
+  // Cargo may itself be a PATH-based shim (e.g. mbx). Let it look up its
+  // delegate without finding this feature-injecting wrapper again.
+  const path = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((dir) => dir !== process.env.PACKAGE_WITH_CAPTURE_SHIM_DIR)
+    .join(delimiter);
   const result = spawnSync(realCargo, wrapCargoArgs(args, process.cwd()), {
     stdio: "inherit",
-    env: { ...process.env, CARGO: realCargo },
+    env: { ...process.env, PATH: path, CARGO: realCargo },
   });
   if (result.error) {
     throw result.error;
@@ -209,6 +215,7 @@ export function packageWithCapture(root = ROOT, target = "macos") {
     PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}`,
     CARGO: shim,
     PACKAGE_WITH_CAPTURE_CARGO: realCargo,
+    PACKAGE_WITH_CAPTURE_SHIM_DIR: shimDir,
     PACKAGE_WITH_CAPTURE_NODE: process.execPath,
     PACKAGE_WITH_CAPTURE_MODULE: fileURLToPath(import.meta.url),
   };
