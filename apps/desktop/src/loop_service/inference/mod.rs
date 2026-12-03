@@ -780,6 +780,8 @@ impl RunSetup<'_> {
         pb::RunInferenceRunReady {
             resolved_model: Some(self.resolved_requested_model(request)),
             supports_self_summary: true,
+            self_summary_flavor: Some(model_vendor::self_summary_flavor(self.model).into()),
+            self_summary_include_transcript: true,
             routed_model_display_name,
             accepts_client_heartbeat: true,
             accepts_aborted_finish: true,

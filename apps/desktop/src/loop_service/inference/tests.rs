@@ -356,6 +356,45 @@ fn run_ready_always_names_the_served_model() {
     assert!(ready.routed_model_display_name.is_none());
 }
 
+/// Cursor's `KNOWN_SELF_SUMMARY_FLAVORS` only accepts four values and falls
+/// back to `generic` for anything else; pair the model-derived flavor with
+/// `self_summary_include_transcript = true` so every flavor carries
+/// transcript or segment continuity after compaction.
+#[test]
+fn run_ready_advertises_allowlisted_self_summary_flavor_and_transcript() {
+    let cases = [
+        (
+            "claude-sonnet-4.5",
+            "Claude Sonnet 4.5",
+            "anthropic-explicit",
+        ),
+        ("gpt-5.4", "GPT-5.4", "openai-compact"),
+        ("grok-4.6-fast", "Grok 4.6", "xai-compact"),
+        ("deepseek-v4.1-flash", "Deepseek V4.1 Flash", "generic"),
+        ("gemini-3-pro", "Gemini 3 Pro", "generic"),
+    ];
+    let request = pb::RunInferenceRunRequest::default();
+    for (model_id, display_name, expected) in cases {
+        let local = LocalModel {
+            display_name: display_name.into(),
+            model_id: model_id.into(),
+            provider_type: "magpie".into(),
+        };
+        let ready = run_setup(Some(&local), &[]).run_ready_defaults(&request);
+        assert!(ready.supports_self_summary, "{model_id}");
+        assert!(ready.self_summary_include_transcript, "{model_id}");
+        assert_eq!(
+            ready.self_summary_flavor.as_deref(),
+            Some(expected),
+            "{model_id}"
+        );
+    }
+    let fallback = run_setup(None, &[]).run_ready_defaults(&request);
+    assert!(fallback.supports_self_summary);
+    assert!(fallback.self_summary_include_transcript);
+    assert_eq!(fallback.self_summary_flavor.as_deref(), Some("generic"));
+}
+
 /// `request_compression` / `accepts_delta_invocations` / `prompt_cache_refill`
 /// stay unadvertised on purpose: this loop's write direction is
 /// `BidiAppend` on `127.0.0.1`, so compressed, delta or resumption bodies
@@ -556,6 +595,8 @@ async fn a_run_ready_frame_names_the_plugin_id_the_run_serves() {
         ready.resolved_model.map(|model| model.model_id),
         Some(SERVED_MODEL_ID.into())
     );
+    assert_eq!(ready.self_summary_flavor.as_deref(), Some("generic"));
+    assert!(ready.self_summary_include_transcript);
     drop(subscription);
 }
 

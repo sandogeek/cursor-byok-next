@@ -677,10 +677,10 @@ run_ready                          daemon.cjs（local loop）/ 121.js（wire →
 
 | flavor | summarizer | 压缩 prompt / 摘要消息 |
 |---|---|---|
-| `generic` | `xa` | `You are an intelligent assistant, tasked with summarizing … <summarization_request>`；替代消息为 `<summary_content>…</summary_content>` + 「Total summaries generated so far … 继续工作」；`includeTranscript` 透传给 `k8("self-summary", …)` |
-| `xai-compact` | `ZV extends xa` | `You are a conversation compactor …` 九段模板，输出 `<summary>…</summary>`；替代消息包成 `<conversation_summary>This session is being continued …`；额外把本次摘要写成 `compaction/segment_NNN.md` + `compaction/INDEX.md`（单段上限 5 MiB），并在消息尾部插入 segment 目录指针 |
-| `openai-compact` | `HV` | OpenAI 的 compaction prompt 变体；`k8(...)` **不传** `includeTranscript` |
-| `anthropic-explicit` | `ja` | Anthropic 的显式压缩 prompt 变体；同样不传 `includeTranscript` |
+| `generic` | `xa`（`SelfSummarizer`） | `You are an intelligent assistant, tasked with summarizing … <summarization_request>`；替代消息为 `<summary_content>…</summary_content>` + 「Total summaries generated so far … 继续工作」；`includeTranscript` 透传给 `k8("self-summary", …)` |
+| `xai-compact` | `ZV extends xa`（`XaiCompactionHandler`） | `You are a conversation compactor …` 九段模板，输出 `<summary>…</summary>`；替代消息包成 `<conversation_summary>This session is being continued …`；客户端本地把本次摘要写成 `compaction/segment_NNN.md` + `compaction/INDEX.md`（`persistCompactionSegmentAfter`），并在消息尾部插入 segment 目录指针；`agentTranscriptsFolder` 缺失时回落到 `enableTranscriptEnrichment` |
+| `openai-compact` | `HV`（`OpenAICompactionHandler`） | OpenAI 的 compaction prompt 变体；保留至多 10,000 token 用户消息；`settledSnapshotCacheSafe = true`（后台压缩只取已稳定前缀，保 prefix cache）；`renderDurableBlocks("openai-compaction", …)` 默认带 transcript 指针 |
+| `anthropic-explicit` | `ja`（`AnthropicCompactionHandler`） | Anthropic 的 `<analysis>` + `<summary>` 压缩 prompt 变体（剥离 `<analysis>` 只留 `<summary>`）；`settledSnapshotCacheSafe = true`；`renderDurableBlocks("anthropic-compaction", …)` 默认带 transcript 指针 |
 
 flavor 还决定 `partitionMessages` 里 leading / trailing 段的排列：`7764.js` 的 `le` 表对 `self-summary` / `openai-compaction` / `anthropic-compaction` / `xai-compaction` 各有一套顺序（`xai-compaction` 的 `transcript` 段排最后）。
 
@@ -726,12 +726,14 @@ flavor 还决定 `partitionMessages` 里 leading / trailing 段的排列：`7764
 
 两套目录其实是同一根下的兄弟：`compactionSegmentsDir = <agentTranscriptsFolder>/<convoId>/compaction`（subagent 为 `<agentTranscriptsFolder>/<parentConvoId>/subagents/<subagentId>/compaction`，`7764.js` 的 `Jd = "compaction"`），而 transcript 是 `<agentTranscriptsFolder>/<convoId>/<convoId>.jsonl`。差别只在「本次被压缩的那段 + 索引」与「全量 + 不含 tool result」。
 
-### local loop 取舍：两位都保持不填
+### local loop 实现：按模型家族派生 `self_summary_flavor` + `self_summary_include_transcript = true`
 
-- 本地 `run_ready_defaults`（`inference/mod.rs:772-787`）只发 `supports_self_summary = true`，21/22 走 `Default`（空串 / `false`）。客户端 `flavor ?? "generic"`、`enableTranscriptEnrichment === true ? … : false`，于是**压缩照常走 self-summary，用通用 prompt，替代消息里没有 transcript 指针**。
-- 不填 21 是主要决定：`xai-compact` 是 Grok 专属压缩格式（九段模板 + carrier segment 落盘语义），插件模型不该被按 Grok 的压缩契约归类；要复刻上游就得同时实现 segment 写盘，属于新存储面。
-- 只填 22 而不填 21 不会复刻上游行为：`generic` 确实读 `enableTranscriptEnrichment`，结果是「通用压缩 + transcript 指针」的混合形态，与上游 `xai-compact` 的布局不同。两位要动就得一起动，登记在 `apps/desktop/docs/RUN_READY_PARITY.md` §C。
-- 客户端在两位缺席时完全静默，不回退不报错；压缩功能本身不受影响（field 2 已发）。
+- 四套 compaction handler（含 `xai-compact` 的 `persistCompactionSegmentAfter` / `writeCompactionSegment` 本地 segment 写盘）全部在客户端（`daemon.cjs` / `7764.js`）内执行，服务端只负责把标准 completion 流跑通并下发白名单 flavor。
+- 本地 `run_ready_defaults`（`apps/desktop/src/loop_service/inference/mod.rs`）由 `model_vendor::self_summary_flavor` 按稳定模型配置派生 field 21，并同时下发 `self_summary_include_transcript = true`（field 22）：
+  - `anthropic` 族 → `"anthropic-explicit"`（`<analysis>`/`<summary>` 提取 + `settledSnapshotCacheSafe`）
+  - `xai` 族 → `"xai-compact"`（九段模板 + 客户端本地 `compaction/segment_NNN.md` 落盘，与 `docs/up_sample.json` 一致）
+  - 显式 OpenAI / GPT / o1 / o3 / o4 / Codex → `"openai-compact"`（handoff 压缩 + 10k token 用户消息保留 + `settledSnapshotCacheSafe`）
+  - `google` / `zai` 与走 `vendor="openai"` 工具集兜底的模型（DeepSeek / Qwen / Kimi 等）与未知模型 → `"generic"`（配合 field 22 带上 transcript 指针）。
 
 ### 未确认
 

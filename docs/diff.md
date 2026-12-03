@@ -10,8 +10,7 @@ run_ready 能力位少（下列是待补的真差距）
   └─ 无 metric_labels → 埋点缺失
 
 有意不对齐（不是待补项，见 §5）：
-  request_compression / delta_invocations+base_seeds / config_fingerprint / thinking_notes /
-  self_summary_flavor + include_transcript
+  request_compression / delta_invocations+base_seeds / config_fingerprint / thinking_notes
 ```
 
 **数据来源说明**：仓库根 `local.json`、`up_bidi.json` 都是 0 字节（导出没写出来）。真实抓包在 `~/.cursor-byok-next/cursor-proxy-debugger.db`，我取了同一轮「hello」的两条 `RunInferenceSSE`：
@@ -41,7 +40,7 @@ run_ready 能力位少（下列是待补的真差距）
 | `metric_labels` | 13 项（`mcid=grok-4.5`, `agentMode`, `modelFamily`…） | 缺 |
 | `config_fingerprint` | 32B | 缺（有意不对齐，见 §5：只服务 speculative 预写的配置比对，而预写分支要求缓存指纹非空；本地不读 `run_request` 的 19/20、心跳也不回 `accepts_speculative_invocations`，整条链关闭） |
 | `thinking_notes` | `gemini-3.5-flash-lite` | 缺（有意不对齐，见 §5：语音通话口播摘要专用 invocation，本地无消费端） |
-| `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | 缺 / 缺（**有意不对齐**，见 §5：`xai-compact` 是 Grok 专属压缩模板 + carrier segment 落盘；只补 22 会得到「generic 模板 + transcript 指针」的混合形态，与上游布局不同） |
+| `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | **已对齐**（`model_vendor::self_summary_flavor` 按家族派生 `"anthropic-explicit"` / `"openai-compact"` / `"xai-compact"` / `"generic"`，`self_summary_include_transcript = true`） |
 | `enable_line_numbers` / `use_sparse_read_line_numbers` | true / true | 缺（false） |
 | `loop_nudge` | `min_repetitions=2, min_message_length=10, inject_reminder=true` | 缺 |
 | `smart_mode_classifier_*`、`cursor_router_setting` | 有（`mode=true / shadow=false / invoked_files=true`；`"unset"`） | 缺（见 `docs/protocol/cursor-smart-mode-and-semantic-search.md`） |
@@ -139,7 +138,7 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 | P2 | `prompt_model_metadata.estimated_cache_ttl_ms` 未设 → `Await` 工具不按 provider 缓存窗口分档；且本地 `feature_flags` 为空（`disableBackgroundTaskFollowUp` 非 `false`），客户端走 legacy `Await` 描述，不读 TTL。不影响 prompt 分支，缺省安全 | 见 `docs/protocol/cursor-prompt-model-metadata.md` §11 | `inference/mod.rs` `prompt_model_metadata()` |
 | P2 | `run_ready.prompt_cache_refill`（`idle_threshold_ms`）未广告 → 空闲后不重放上一轮暖缓存 | `RunReady` field 25 | `inference/mod.rs:772` |
 | P2 | `first_output_timing`、`metric_labels` 缺 | 见 §1 | `inference/mod.rs:772` |
-| — | `self_summary_flavor`（21）/ `self_summary_include_transcript`（22）**有意不对齐**（不是待补项）：field 2 `supports_self_summary` 已发 true，压缩照常走 self-summary；这两位只选模板与是否插 transcript 指针 | `xai-compact` 是 Grok 专属格式（九段模板 + `compaction/segment_NNN.md` + `INDEX.md` 落盘），插件模型按默认 `generic` 走；只填 22 会得到「generic 模板 + transcript 指针」的混合形态，与上游布局不同，要动需两位一起动并引入新的落盘语义 | `docs/protocol/aiserver-v1.md`「`self_summary_flavor`（field 21）/ `self_summary_include_transcript`（field 22）」；`apps/desktop/docs/RUN_READY_PARITY.md` §C |
+| ~~—~~ | `self_summary_flavor`（21）/ `self_summary_include_transcript`（22） | 客户端四套 handler 与 `xai-compact` 本地 segment 写盘都在 `daemon.cjs` 内执行；**已对齐**：`model_vendor::self_summary_flavor` 按家族发白名单 flavor（Anthropic → `anthropic-explicit`、xAI → `xai-compact`、显式 OpenAI/GPT/o1/o3/o4/Codex → `openai-compact`、其余 → `generic`），并设 `self_summary_include_transcript = true` | `apps/desktop/src/loop_service/model_vendor.rs`、`apps/desktop/src/loop_service/inference/mod.rs`、`docs/protocol/aiserver-v1.md` |
 | — | `config_fingerprint`（field 17）**有意不对齐**（不是待补项）：只服务 speculative 预写的配置比对（`RunReadySpeculation` 缓存上一轮 `run_ready`，用指纹作 `cached_config_fingerprint` 提前写 `invoke_model`，真实 `run_ready` 回来再做逐字节比对）。本地不读 `run_request.speculative_invocations` / `cached_config_fingerprint`，心跳也不回 `accepts_speculative_invocations`（`emit_heartbeat` 发空 `RunInferenceHeartbeat`），整条链路关闭；空指纹即关闭，客户端静默走全量。**收益**只覆盖「写 `run_request` → 收 `run_ready`」这段（本机实测 ≈97 ms / ≈283 ms，含客户端自身 prompt 组装；provider TTFT ≈630 ms 不受影响），且 `non_file_rules` / `summarization` / 路由名任一变化都会触发 attempt 0 的 immediate retry（见 `docs/protocol/aiserver-v1.md`「`config_fingerprint`（field 17）」） | `docs/protocol/aiserver-v1.md`「`config_fingerprint`（field 17）」；`apps/desktop/docs/RUN_READY_PARITY.md` §C |
 | — | `thinking_notes`（field 20）**有意不对齐**（不是待补项）：只服务语音通话的口播摘要，客户端把 sealed reasoning 攒到 ≥40 字符、每 5s 至多一次、`maxTokens=60`、3s 超时，用 `purpose=THINKING_NOTE` 发独立 invocation，结果截到 200 字符念给用户 | 本地无语音消费端且 `start_invocation` 不读 `purpose`；广告后每 5s 一次真实 provider 调用（插件模型按主模型计价）、产出无人消费，任一次失败即整轮静默 | `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady`」；`apps/desktop/docs/RUN_READY_PARITY.md` §C |
 | P2 | `accepts_agent_events` / `accepts_tool_call_events` 未开 → 无 `trackPromptTokens` 等事件（`accepts_delta_invocations` 已按 §C 定为有意不对齐，不再是差距） | upstream BidiAppend 有 2 条 `agent_event` + `client_heartbeat`；本地只有 `invoke_model` + `finish_run` | `inference/mod.rs:772` |

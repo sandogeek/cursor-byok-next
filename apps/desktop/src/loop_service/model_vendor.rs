@@ -55,6 +55,18 @@ const FAMILIES: [Family; 4] = [
     },
 ];
 
+fn provider_declares(provider_type: &str, candidates: &[&str]) -> bool {
+    let words: Vec<&str> = provider_type
+        .split(['-', '_', '.', '/'])
+        .filter(|word| !word.is_empty())
+        .collect();
+    // `z.ai` and `zai` name the same vendor; only a separator differs.
+    let squashed = words.concat();
+    candidates
+        .iter()
+        .any(|word| words.contains(word) || squashed == *word)
+}
+
 /// The `vendor` label the client's allowlist accepts for this model.
 ///
 /// The model family decides it, not the provider declaration: a plugin's
@@ -76,21 +88,12 @@ pub(super) fn prompt_vendor(model: Option<&LocalModel>) -> &'static str {
         return "openai";
     };
     let provider_type = model.provider_type.to_ascii_lowercase();
-    let provider_words = provider_type
-        .split(['-', '_', '.', '/'])
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>();
-    // `z.ai` and `zai` name the same vendor; only a separator differs.
-    let provider_squashed = provider_words.concat();
     let model_id = model.model_id.to_ascii_lowercase();
     let display_name = model.display_name.to_ascii_lowercase();
     FAMILIES
         .iter()
         .find(|family| {
-            let declared = family
-                .providers
-                .iter()
-                .any(|word| provider_words.contains(word) || provider_squashed == *word);
+            let declared = provider_declares(&provider_type, family.providers);
             let named = family
                 .names
                 .iter()
@@ -98,6 +101,46 @@ pub(super) fn prompt_vendor(model: Option<&LocalModel>) -> &'static str {
             declared || named
         })
         .map_or("openai", |family| family.vendor)
+}
+
+fn has_openai_name(text: &str) -> bool {
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .any(|token| {
+            token == "openai"
+                || token == "codex"
+                || token == "chatgpt"
+                || token.starts_with("gpt")
+                || matches!(token, "o1" | "o3" | "o4")
+        })
+}
+
+/// The `self_summary_flavor` label the client's allowlist accepts for this
+/// model (`KNOWN_SELF_SUMMARY_FLAVORS`: `generic`, `anthropic-explicit`,
+/// `openai-compact`, `xai-compact`).
+///
+/// All four compaction handlers run entirely inside Cursor's client (including
+/// `xai-compact`'s local `compaction/segment_NNN.md` persistence). Models that
+/// only fell back to `vendor = "openai"` for tool-set selection (`DeepSeek`,
+/// `Qwen`, `Kimi`, `Matterhorn`, unknown) stay on `generic` alongside Google
+/// and Z.ai rather than taking `OpenAI`'s handoff framing.
+pub(super) fn self_summary_flavor(model: Option<&LocalModel>) -> &'static str {
+    let Some(model) = model else {
+        return "generic";
+    };
+    match prompt_vendor(Some(model)) {
+        "anthropic" => "anthropic-explicit",
+        "xai" => "xai-compact",
+        "openai"
+            if provider_declares(&model.provider_type.to_ascii_lowercase(), &["openai"])
+                || has_openai_name(&model.model_id)
+                || has_openai_name(&model.display_name) =>
+        {
+            "openai-compact"
+        }
+        _ => "generic",
+    }
 }
 
 /// The `prompt_version` label the client accepts, chosen from the model family.
@@ -269,6 +312,63 @@ mod tests {
     fn a_run_with_no_configured_model_uses_openai() {
         assert_eq!(prompt_vendor(None), "openai");
         assert_eq!(prompt_version(None), "latest");
+        assert_eq!(self_summary_flavor(None), "generic");
+    }
+
+    #[test]
+    fn self_summary_flavors_follow_the_client_compaction_handlers() {
+        let cases = [
+            // Anthropic / Claude -> anthropic-explicit (even when served via an openai-labeled gateway)
+            (
+                "anthropic",
+                "claude-opus-4-6",
+                "Claude Opus 4.6",
+                "anthropic-explicit",
+            ),
+            (
+                "magpie",
+                "claude-sonnet-4.5",
+                "Sonnet 4.5",
+                "anthropic-explicit",
+            ),
+            (
+                "openai",
+                "claude-haiku-4.5",
+                "Claude Haiku 4.5",
+                "anthropic-explicit",
+            ),
+            // xAI / Grok -> xai-compact
+            ("xai", "grok-4.5", "Grok 4.5", "xai-compact"),
+            ("magpie", "grok-4.6-fast", "Grok 4.6", "xai-compact"),
+            // Explicit OpenAI / GPT / o-series / Codex -> openai-compact
+            ("openai", "some-model", "Some Model", "openai-compact"),
+            ("magpie", "gpt-5.4", "GPT-5.4", "openai-compact"),
+            ("magpie", "gpt-4o", "GPT 4o", "openai-compact"),
+            ("magpie", "gpt-5-codex", "GPT-5 Codex", "openai-compact"),
+            ("magpie", "o3-pro", "o3 Pro", "openai-compact"),
+            ("magpie", "o4-mini-high", "o4 Mini", "openai-compact"),
+            ("magpie", "o1", "OpenAI o1", "openai-compact"),
+            // Non-OpenAI models that fall back to vendor=openai, plus Google / Z.ai -> generic
+            ("magpie", "deepseek-v4.1-flash", "DeepSeek V4.1", "generic"),
+            ("plugin", "kimi-k3.1-pro", "Kimi K3.1 Pro", "generic"),
+            ("plugin", "qwen-4-max", "Qwen 4 Max", "generic"),
+            ("magpie", "gemini-3-pro", "Gemini 3 Pro", "generic"),
+            ("magpie", "glm-5.3", "GLM-5.3", "generic"),
+            ("magpie", "matterhorn", "Matterhorn", "generic"),
+            // Wire protocol words and partial brand names do not trigger vendor flavors
+            ("messages", "some-model", "Some Model", "generic"),
+            ("responses", "some-model", "Some Model", "generic"),
+            ("notopenai", "some-model", "Some Model", "generic"),
+            ("", "", "", "generic"),
+        ];
+        for (provider_type, model_id, display_name, expected) in cases {
+            let local = model(provider_type, model_id, display_name);
+            assert_eq!(
+                self_summary_flavor(Some(&local)),
+                expected,
+                "{provider_type} / {model_id} / {display_name}"
+            );
+        }
     }
 
     /// Only the two prompt families the client maps itself are derived:
