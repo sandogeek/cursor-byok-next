@@ -130,7 +130,7 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 |---|---|---|---|
 | P0 | `run_ready.prompt_model_metadata` 只有 8 个字段，`feature_flags` 全空 → 客户端全量 verbose prompt | 系统 prompt 9,834 vs 1,817 chars；工具 65.6KB vs 14.2KB；prompt tokens 31,196 vs 20,082 | `inference/mod.rs:839` |
 | ~~P0~~ | `response_info` 从未发送 | upstream frame 35；客户端兜底 `{id:"",messages:[]}` | **已对齐**（`loop_service/response_info.rs`，`invocation_end` 前发出；空回合不发） |
-| ~~P0~~ | thinking 语义缺 `is_already_summarized` / `signature` / `model_name` | upstream frame 2–6 vs local 2–9 | **已对齐**（`wire_response()` 逐帧带块级 `summarized`，canonical 消息补 `signature` / `model_name`） |
+| ~~P0~~ | thinking 语义缺 `is_already_summarized` / `signature` / `model_name` | upstream frame 2–6 vs local 2–9 | **已对齐**（`ResponseEncoder` 逐帧带块级 `summarized`，canonical 消息补 `signature` / `model_name`） |
 | P0 | `non_file_rules` 为空（本地 rules 目录为空，客户端 user rules 也未进 prompt） | upstream `<user_rules>` 6 块；本地 0 块 | `knowledge.rs:264` 只读本地 `rules/` |
 | — | `request_compression`（field 19）**有意不对齐**（不是待补项）：upstream `[ZSTD, GZIP]` / `max_decoded_bytes=16MiB` / `treatment_percent=100`，一次 `invoke_model` 81,682 → 34,052 bytes | 压缩省的是公网上行字节；本地写方向是 `BidiAppend` → `127.0.0.1`，压缩只多一次 encode + 一次 decode 与一条请求解析分支。广告后 treatment 臂上每次调用都会命中 `inference/mod.rs:683` 的显式拒绝 | `apps/desktop/docs/RUN_READY_PARITY.md` §C |
 | P1 | `summarization` 阈值不全（缺 `unused_tokens_threshold_*`、`require_trigger_threshold_for_mid_loop_persist`、`discard_on_error`），模型复用主模型 | upstream 6 字段 + 独立 flash 模型；本地 2 字段 | `loop_service/run_ready.rs:78`；字段语义见 `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady.summarization`」 |

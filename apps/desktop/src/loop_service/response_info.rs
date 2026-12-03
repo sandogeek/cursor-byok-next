@@ -1,5 +1,10 @@
-//! Accumulates one invocation's streamed output into the canonical message
-//! Cursor reads back on the next turn.
+//! Encodes one invocation's streamed `ModelEvent`s onto Cursor's wire stream
+//! and accumulates them into the canonical `InferenceResponseInfo` frame.
+//!
+//! Keeping wire framing and canonical accumulation inside one state machine
+//! ensures both views agree on per-block `is_already_summarized` flags,
+//! interleaved part order, and in-flight tool calls without a split call order
+//! between two modules.
 //!
 //! Cursor prefers `InferenceResponseInfo.messages` over its own stream-buffer
 //! reconstruction, and the two differ in ways that decide replay: the buffer
@@ -7,196 +12,199 @@
 //! and it loses the assistant message id. Emitting the canonical message keeps
 //! the streamed parts verbatim, so a signed reasoning block is replayed as the
 //! block the provider gave us instead of as raw chain of thought.
-//!
-//! This type is also the single owner of the per-block "summarized" flag and of
-//! the tool calls still being streamed, because both the wire encoder and the
-//! canonical message need them and two copies would drift.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::{
-    protocol::{json_struct, proto::inference::v1 as pb},
+    model::{ProviderReplayState, Usage},
+    protocol::{proto::inference::v1 as pb, try_json_struct_from_str},
     provider::ModelEvent,
+    saturating,
 };
+
+use super::run_ready::SUPPORTS_SELF_SUMMARY;
 
 /// Assistant turn role, as `pb::InferenceResponseMessage` carries it. The
 /// generated enum is `#[repr(i32)]`, and the field takes the wire integer.
 const ROLE_ASSISTANT: i32 = 2;
 
-/// One tool call being streamed: the id and name arrive with the start event and
-/// the arguments accumulate across the following deltas until the end event.
+/// One tool call being streamed: `slot` reserves its position in `tool_slots`
+/// and `part_order` when `ToolCallStart` arrives, while `arguments`
+/// accumulates until `ToolCallEnd`.
 struct PendingToolCall {
+    slot: usize,
     call_id: String,
     name: String,
     arguments: String,
 }
 
-/// Builds the `response_info` frame for one invocation, in stream order.
-pub(crate) struct ResponseInfo {
+/// Lifecycle of the current reasoning block across streamed events.
+///
+/// Anthropic emits `ThinkingEnd` *before* `ThinkingSignature` for the same
+/// block, so `Closed` keeps both the block's `summarized` flag and the index
+/// of its materialized part (if non-empty) until either a trailing signature
+/// arrives or another content event closes the window.
+enum ThinkingState {
+    Idle,
+    Open {
+        summarized: bool,
+        text: String,
+    },
+    Closed {
+        summarized: bool,
+        part_index: Option<usize>,
+    },
+}
+
+/// Encodes one invocation's `ModelEvent` stream onto wire frames and collects
+/// the canonical `InferenceResponseInfo` emitted before `invocation_end`.
+pub(crate) struct ResponseEncoder {
     message_id: String,
     model: String,
-    text: String,
+    open_text: String,
+    text_parts: Vec<String>,
     reasoning: Vec<pb::InferenceReasoningPart>,
-    tool_calls: Vec<pb::InferenceToolCall>,
-    pending: HashMap<usize, PendingToolCall>,
-    /// Whether the open thinking block's text is the provider's display summary.
-    /// Cursor reads it per block, so it is recorded with the block instead of
-    /// being a constant.
-    reasoning_summarized: bool,
-    /// The call reached its terminal event, so the message is a whole turn.
+    thinking: ThinkingState,
+    pending_tools: BTreeMap<usize, PendingToolCall>,
+    tool_slots: Vec<(usize, Option<pb::InferenceToolCall>)>,
+    part_order: Vec<i32>,
+    replay_state: Option<ProviderReplayState>,
+    /// The invocation reached `ModelEvent::Done`, so the turn is complete.
     finished: bool,
 }
 
-impl ResponseInfo {
-    /// Starts the accumulator for one invocation of `model`.
+impl ResponseEncoder {
+    /// Starts the encoder for one invocation of `model`.
     pub(crate) fn new(model: String, message_id: String) -> Self {
         Self {
             message_id,
             model,
-            text: String::new(),
+            open_text: String::new(),
+            text_parts: Vec::new(),
             reasoning: Vec::new(),
-            tool_calls: Vec::new(),
-            pending: HashMap::new(),
-            reasoning_summarized: false,
+            thinking: ThinkingState::Idle,
+            pending_tools: BTreeMap::new(),
+            tool_slots: Vec::new(),
+            part_order: Vec::new(),
+            replay_state: None,
             finished: false,
         }
     }
 
-    /// Whether the last reasoning part is a text block still waiting for its
-    /// signature. Only such a part may take more text or the signature; a
-    /// redacted part is opaque and a signed part is closed.
-    fn has_open_text_block(&self) -> bool {
-        self.reasoning
-            .last()
-            .is_some_and(|part| !part.is_redacted && part.signature.is_none())
-    }
-
-    fn push_reasoning_part(&mut self, part: pb::InferenceReasoningPart) {
-        self.reasoning.push(part);
-    }
-
-    /// Whether the current thinking block is a display summary.
-    pub(crate) fn reasoning_summarized(&self) -> bool {
-        self.reasoning_summarized
-    }
-
-    /// Whether the invocation reached its terminal event.
-    pub(crate) fn is_finished(&self) -> bool {
-        self.finished
-    }
-
-    /// Opens the tool call at `index`, returning the identity the encoder
-    /// relays as the streaming start.
-    pub(crate) fn begin_tool_call(
+    /// Processes one normalized provider event, emitting any wire frames to
+    /// `send` and folding the same event into the canonical message.
+    pub(crate) fn push(
         &mut self,
-        index: usize,
-        call_id: String,
-        name: String,
-    ) -> (String, String) {
-        self.pending.insert(
-            index,
-            PendingToolCall {
-                call_id: call_id.clone(),
-                name: name.clone(),
-                arguments: String::new(),
-            },
-        );
-        (call_id, name)
-    }
+        event: &ModelEvent,
+        context_window_tokens: Option<u64>,
+        send: &mut impl FnMut(pb::InferenceStreamResponse),
+    ) {
+        use pb::inference_stream_response::Response;
 
-    /// Appends one argument delta to the tool call at `index`, returning what
-    /// the encoder relays. `None` when no call is open at that index.
-    pub(crate) fn tool_arguments(&mut self, index: usize, delta: &str) -> Option<(String, String)> {
-        let pending = self.pending.get_mut(&index)?;
-        pending.arguments.push_str(delta);
-        Some((pending.call_id.clone(), delta.to_owned()))
-    }
-
-    /// Closes the tool call at `index`, returning its full state for the
-    /// encoder's completion frame. `None` when no call is open at that index.
-    pub(crate) fn end_tool_call(&mut self, index: usize) -> Option<(String, String, String)> {
-        let pending = self.pending.remove(&index)?;
-        self.tool_calls.push(tool_call(
-            pending.call_id.clone(),
-            pending.name.clone(),
-            &pending.arguments,
-        ));
-        Some((pending.call_id, pending.name, pending.arguments))
-    }
-
-    /// Folds one streamed event in, in stream order. Tool-call events go
-    /// through the `*_tool_call` methods instead, because the encoder needs
-    /// their return values.
-    pub(crate) fn observe(&mut self, event: &ModelEvent) {
         match event {
-            ModelEvent::TextDelta(text) => self.text.push_str(text),
-            ModelEvent::ThinkingStart { summarized } => {
-                self.reasoning_summarized = *summarized;
-                self.reasoning.push(pb::InferenceReasoningPart::default());
+            ModelEvent::Start { model_call_id } => {
+                send(stream_response(Response::InvocationId(
+                    pb::InferenceInvocationIdInfo {
+                        invocation_id: model_call_id.clone(),
+                    },
+                )));
             }
-            ModelEvent::ThinkingDelta(text) => {
-                if !self.has_open_text_block() {
-                    self.push_reasoning_part(pb::InferenceReasoningPart::default());
-                }
-                if let Some(part) = self.reasoning.last_mut() {
-                    part.text.push_str(text);
-                }
+            ModelEvent::TextStart | ModelEvent::TextDelta(_) | ModelEvent::TextEnd => {
+                self.push_text(event, send);
             }
-            ModelEvent::ThinkingSignature(signature) => {
-                // The signature belongs to the open text block and closes it. A
-                // redacted part, or a block that already has one, cannot take
-                // it: the provider streamed the signature as its own block.
-                if self.has_open_text_block() {
-                    if let Some(part) = self.reasoning.last_mut() {
-                        part.signature = Some(signature.clone());
-                    }
-                } else {
-                    self.push_reasoning_part(pb::InferenceReasoningPart {
-                        signature: Some(signature.clone()),
-                        ..Default::default()
-                    });
-                }
-            }
-            ModelEvent::RedactedThinking(data) => {
-                self.push_reasoning_part(pb::InferenceReasoningPart {
-                    is_redacted: true,
-                    redacted_data: Some(data.clone()),
-                    ..Default::default()
-                });
-            }
-            ModelEvent::Done(_) => self.finished = true,
-            ModelEvent::Start { .. }
-            | ModelEvent::TextStart
-            | ModelEvent::TextEnd
+            ModelEvent::ThinkingStart { .. }
+            | ModelEvent::ThinkingDelta(_)
             | ModelEvent::ThinkingEnd
-            | ModelEvent::ToolCallStart { .. }
+            | ModelEvent::ThinkingSignature(_)
+            | ModelEvent::RedactedThinking(_) => self.push_thinking(event, send),
+            ModelEvent::ToolCallStart { .. }
             | ModelEvent::ToolCallArgumentsDelta { .. }
-            | ModelEvent::ToolCallEnd { .. }
-            | ModelEvent::ProviderReplayState(_)
-            | ModelEvent::Usage(_) => {}
+            | ModelEvent::ToolCallEnd { .. } => self.push_tool_call(event, send),
+            ModelEvent::Usage(usage) => {
+                for response in usage_responses(*usage, context_window_tokens) {
+                    send(response);
+                }
+            }
+            ModelEvent::ProviderReplayState(state) => {
+                // Anthropic replay state is already reconstructed from
+                // `reasoning_parts` (`signature` / `redacted_data`). Other
+                // protocols (such as OpenAI Responses `encrypted_content` items
+                // and Chat `reasoning_content`) have no `InferenceReasoningPart`
+                // fields, so we preserve them via `anthropic_native_content`,
+                // which Cursor's client passes back verbatim across turns.
+                if state.provider_kind != "anthropic" {
+                    self.replay_state = Some(state.clone());
+                }
+            }
+            ModelEvent::Done(_) => {
+                self.flush_open_text();
+                self.close_thinking();
+                self.flush_pending_tools();
+                self.finished = true;
+            }
         }
     }
 
-    /// The frame to emit once the invocation is over, or `None` when the turn
-    /// produced nothing to canonicalize.
+    /// The canonical `response_info` frame once the invocation reached `Done`,
+    /// or `None` when the turn is incomplete or produced nothing to
+    /// canonicalize.
     ///
-    /// `None` on an empty turn is deliberate: an empty assistant message would
-    /// replace the client's own error and cancellation handling.
-    pub(crate) fn finish(self) -> Option<pb::InferenceResponseInfo> {
-        if self.text.is_empty() && self.reasoning.is_empty() && self.tool_calls.is_empty() {
+    /// `None` on an incomplete or empty turn is deliberate: an empty or partial
+    /// assistant message would replace the client's own error and cancellation
+    /// handling.
+    pub(crate) fn finish(mut self) -> Option<pb::InferenceResponseInfo> {
+        if !self.finished {
+            return None;
+        }
+        self.flush_open_text();
+        self.close_thinking();
+        self.flush_pending_tools();
+        if self.text_parts.is_empty()
+            && self.reasoning.is_empty()
+            && self.tool_slots.is_empty()
+            && self.replay_state.is_none()
+        {
             return None;
         }
         let model = self.model;
+        let content = (!self.text_parts.is_empty()).then(|| self.text_parts.concat());
+        let bucketed = is_bucketed_part_order(&self.part_order);
+        let (assistant_part_order, assistant_text_parts) = if bucketed {
+            (Vec::new(), Vec::new())
+        } else {
+            let text_parts = if self.text_parts.len() > 1 {
+                self.text_parts
+            } else {
+                Vec::new()
+            };
+            (self.part_order, text_parts)
+        };
         let reasoning = self
             .reasoning
             .into_iter()
             .map(|part| pb::InferenceReasoningPart {
                 // Cursor keys replay on the part's model name: a summarized part
                 // without one is dropped rather than replayed.
-                model_name: part.model_name.or_else(|| Some(model.clone())),
+                model_name: Some(model.clone()),
                 ..part
             })
             .collect();
+        let mut completed: Vec<(usize, pb::InferenceToolCall)> = self
+            .tool_slots
+            .into_iter()
+            .filter_map(|(index, call)| call.map(|call| (index, call)))
+            .collect();
+        // When an explicit `assistant_part_order` is emitted, `tool_calls` must
+        // stay in the exact slot order reserved into `part_order`; sorting by
+        // `index` here would swap interleaved tool calls relative to text.
+        if bucketed {
+            completed.sort_by_key(|(index, _)| *index);
+        }
+        let tool_calls = completed.into_iter().map(|(_, call)| call).collect();
+        let anthropic_native_content = self
+            .replay_state
+            .as_ref()
+            .and_then(|state| serde_json::to_string(state).ok());
         Some(pb::InferenceResponseInfo {
             id: self.message_id.clone(),
             model,
@@ -204,8 +212,8 @@ impl ResponseInfo {
             messages: vec![pb::InferenceResponseMessage {
                 id: self.message_id,
                 role: ROLE_ASSISTANT,
-                content: (!self.text.is_empty()).then_some(self.text),
-                tool_calls: self.tool_calls,
+                content,
+                tool_calls,
                 tool_result: None,
                 reasoning_parts: reasoning,
                 // Left absent on purpose: this loop never receives the
@@ -214,27 +222,438 @@ impl ResponseInfo {
                 model_provider_message_id: None,
                 openai_phase: None,
                 openai_phase_null: None,
-                assistant_part_order: Vec::new(),
-                assistant_text_parts: Vec::new(),
-                anthropic_native_content: None,
+                assistant_part_order,
+                assistant_text_parts,
+                anthropic_native_content,
                 lineage_tag: None,
             }],
             error_message: None,
             inference_extra_data: None,
-            supports_self_summary: Some(true),
+            supports_self_summary: Some(SUPPORTS_SELF_SUMMARY),
             early_compaction_context_token_threshold: None,
             self_summary_flavor: None,
         })
     }
+
+    fn push_text(
+        &mut self,
+        event: &ModelEvent,
+        send: &mut impl FnMut(pb::InferenceStreamResponse),
+    ) {
+        use pb::inference_stream_response::Response;
+
+        self.close_thinking();
+        match event {
+            ModelEvent::TextStart => self.flush_open_text(),
+            ModelEvent::TextDelta(text) => {
+                self.open_text.push_str(text);
+                send(stream_response(Response::TextPart(
+                    pb::InferenceTextStreamPart {
+                        text: text.clone(),
+                        is_final: false,
+                    },
+                )));
+            }
+            ModelEvent::TextEnd => {
+                self.flush_open_text();
+                send(stream_response(Response::TextPart(
+                    pb::InferenceTextStreamPart {
+                        text: String::new(),
+                        is_final: true,
+                    },
+                )));
+            }
+            _ => unreachable!("push_text only receives text events"),
+        }
+    }
+
+    fn push_thinking(
+        &mut self,
+        event: &ModelEvent,
+        send: &mut impl FnMut(pb::InferenceStreamResponse),
+    ) {
+        use pb::inference_stream_response::Response;
+
+        match event {
+            // `ThinkingStart` is a boundary marker, not output: upstream sends
+            // no frame for it, and an empty thinking frame would become an
+            // empty reasoning part on the client. Nothing is pushed into
+            // `reasoning` until non-empty text or a signature arrives.
+            ModelEvent::ThinkingStart { summarized } => {
+                self.flush_open_text();
+                self.close_thinking();
+                self.thinking = ThinkingState::Open {
+                    summarized: *summarized,
+                    text: String::new(),
+                };
+            }
+            ModelEvent::ThinkingDelta(delta) => {
+                self.flush_open_text();
+                let summarized = self.push_thinking_delta(delta);
+                send(stream_response(Response::ThinkingPart(
+                    pb::InferenceThinkingStreamPart {
+                        text: delta.clone(),
+                        is_already_summarized: Some(summarized),
+                        ..Default::default()
+                    },
+                )));
+            }
+            ModelEvent::ThinkingEnd => {
+                let summarized = self.end_thinking();
+                send(stream_response(Response::ThinkingPart(
+                    pb::InferenceThinkingStreamPart {
+                        text: String::new(),
+                        is_final: true,
+                        is_already_summarized: Some(summarized),
+                        ..Default::default()
+                    },
+                )));
+            }
+            ModelEvent::ThinkingSignature(signature) => {
+                let summarized = self.push_thinking_signature(signature);
+                send(stream_response(Response::ThinkingPart(
+                    pb::InferenceThinkingStreamPart {
+                        text: String::new(),
+                        signature: Some(signature.clone()),
+                        is_final: true,
+                        is_already_summarized: Some(summarized),
+                        ..Default::default()
+                    },
+                )));
+            }
+            ModelEvent::RedactedThinking(data) => {
+                self.flush_open_text();
+                self.close_thinking();
+                self.push_reasoning_part(pb::InferenceReasoningPart {
+                    is_redacted: true,
+                    redacted_data: Some(data.clone()),
+                    ..Default::default()
+                });
+                send(stream_response(Response::ThinkingPart(
+                    pb::InferenceThinkingStreamPart {
+                        text: String::new(),
+                        redacted_data: Some(data.clone()),
+                        is_final: true,
+                        ..Default::default()
+                    },
+                )));
+            }
+            _ => unreachable!("push_thinking only receives thinking events"),
+        }
+    }
+
+    fn push_tool_call(
+        &mut self,
+        event: &ModelEvent,
+        send: &mut impl FnMut(pb::InferenceStreamResponse),
+    ) {
+        use pb::inference_stream_response::Response;
+
+        self.flush_open_text();
+        self.close_thinking();
+        match event {
+            ModelEvent::ToolCallStart {
+                index,
+                call_id,
+                name,
+            } => {
+                if let Some(previous) = self.pending_tools.remove(index) {
+                    self.complete_tool_slot(previous);
+                }
+                let slot = self.reserve_tool_slot(*index);
+                self.pending_tools.insert(
+                    *index,
+                    PendingToolCall {
+                        slot,
+                        call_id: call_id.clone(),
+                        name: name.clone(),
+                        arguments: String::new(),
+                    },
+                );
+                send(stream_response(Response::ToolCallPart(tool_call_start(
+                    *index,
+                    call_id.clone(),
+                    name.clone(),
+                ))));
+            }
+            ModelEvent::ToolCallArgumentsDelta { index, delta } => {
+                let Some(pending) = self.pending_tools.get_mut(index) else {
+                    return;
+                };
+                pending.arguments.push_str(delta);
+                send(stream_response(Response::ToolCallPart(
+                    tool_call_arguments(*index, pending.call_id.clone(), delta.clone()),
+                )));
+            }
+            ModelEvent::ToolCallEnd { index } => {
+                let Some(pending) = self.pending_tools.remove(index) else {
+                    return;
+                };
+                send(stream_response(Response::ToolCallPart(tool_call_end(
+                    *index,
+                    pending.call_id.clone(),
+                    pending.name.clone(),
+                    pending.arguments.clone(),
+                ))));
+                self.complete_tool_slot(pending);
+            }
+            _ => unreachable!("push_tool_call only receives tool-call events"),
+        }
+    }
+
+    fn push_thinking_delta(&mut self, delta: &str) -> bool {
+        match &mut self.thinking {
+            ThinkingState::Open { summarized, text } => {
+                text.push_str(delta);
+                *summarized
+            }
+            ThinkingState::Idle | ThinkingState::Closed { .. } => {
+                // An implicit block without `ThinkingStart` must never inherit
+                // `summarized = true` from an earlier block.
+                self.thinking = ThinkingState::Open {
+                    summarized: false,
+                    text: delta.to_owned(),
+                };
+                false
+            }
+        }
+    }
+
+    fn end_thinking(&mut self) -> bool {
+        match std::mem::replace(&mut self.thinking, ThinkingState::Idle) {
+            ThinkingState::Open { summarized, text } => {
+                let part_index = if text.is_empty() {
+                    None
+                } else {
+                    Some(self.push_reasoning_part(pb::InferenceReasoningPart {
+                        text,
+                        ..Default::default()
+                    }))
+                };
+                self.thinking = ThinkingState::Closed {
+                    summarized,
+                    part_index,
+                };
+                summarized
+            }
+            ThinkingState::Idle | ThinkingState::Closed { .. } => false,
+        }
+    }
+
+    fn push_thinking_signature(&mut self, signature: &str) -> bool {
+        match std::mem::replace(&mut self.thinking, ThinkingState::Idle) {
+            ThinkingState::Closed {
+                summarized,
+                part_index,
+            } => {
+                if let Some(index) = part_index {
+                    self.reasoning[index].signature = Some(signature.to_owned());
+                } else {
+                    self.flush_open_text();
+                    self.push_reasoning_part(pb::InferenceReasoningPart {
+                        signature: Some(signature.to_owned()),
+                        ..Default::default()
+                    });
+                }
+                summarized
+            }
+            ThinkingState::Open { summarized, text } => {
+                self.flush_open_text();
+                self.push_reasoning_part(pb::InferenceReasoningPart {
+                    text,
+                    signature: Some(signature.to_owned()),
+                    ..Default::default()
+                });
+                summarized
+            }
+            ThinkingState::Idle => {
+                self.flush_open_text();
+                self.push_reasoning_part(pb::InferenceReasoningPart {
+                    signature: Some(signature.to_owned()),
+                    ..Default::default()
+                });
+                false
+            }
+        }
+    }
+
+    fn close_thinking(&mut self) {
+        if let ThinkingState::Open { text, .. } =
+            std::mem::replace(&mut self.thinking, ThinkingState::Idle)
+            && !text.is_empty()
+        {
+            self.push_reasoning_part(pb::InferenceReasoningPart {
+                text,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn flush_open_text(&mut self) {
+        if !self.open_text.is_empty() {
+            self.text_parts.push(std::mem::take(&mut self.open_text));
+            self.part_order
+                .push(pb::InferenceAssistantPartKind::Text.into());
+        }
+    }
+
+    fn push_reasoning_part(&mut self, part: pb::InferenceReasoningPart) -> usize {
+        let index = self.reasoning.len();
+        self.reasoning.push(part);
+        self.part_order
+            .push(pb::InferenceAssistantPartKind::Reasoning.into());
+        index
+    }
+
+    fn reserve_tool_slot(&mut self, index: usize) -> usize {
+        let slot = self.tool_slots.len();
+        self.tool_slots.push((index, None));
+        self.part_order
+            .push(pb::InferenceAssistantPartKind::ToolCall.into());
+        slot
+    }
+
+    fn complete_tool_slot(&mut self, pending: PendingToolCall) {
+        self.tool_slots[pending.slot].1 =
+            Some(tool_call(pending.call_id, pending.name, &pending.arguments));
+    }
+
+    fn flush_pending_tools(&mut self) {
+        for (_, pending) in std::mem::take(&mut self.pending_tools) {
+            self.complete_tool_slot(pending);
+        }
+    }
 }
 
-/// A finished tool call in the canonical message's form. JSON object arguments
-/// become a `Struct`; anything else is kept as raw text, which is what Cursor
-/// writes for arguments that are not an object.
+/// Matches Cursor's `isBucketedAssistantPartOrder`: when parts appear strictly
+/// in `REASONING* -> TEXT? -> TOOL_CALL*` order, Cursor reconstructs the same
+/// sequence without `assistant_part_order` or `assistant_text_parts`.
+fn is_bucketed_part_order(order: &[i32]) -> bool {
+    let reasoning = i32::from(pb::InferenceAssistantPartKind::Reasoning);
+    let text = i32::from(pb::InferenceAssistantPartKind::Text);
+    let tool_call = i32::from(pb::InferenceAssistantPartKind::ToolCall);
+    let mut previous_rank = 0_u8;
+    let mut text_count = 0_usize;
+    for &kind in order {
+        let rank = if kind == reasoning {
+            0
+        } else if kind == text {
+            text_count += 1;
+            if text_count > 1 {
+                return false;
+            }
+            1
+        } else if kind == tool_call {
+            2
+        } else {
+            return false;
+        };
+        if rank < previous_rank {
+            return false;
+        }
+        previous_rank = rank;
+    }
+    true
+}
+
+pub(super) fn stream_response(
+    response: pb::inference_stream_response::Response,
+) -> pb::InferenceStreamResponse {
+    pb::InferenceStreamResponse {
+        response: Some(response),
+        ..Default::default()
+    }
+}
+
+fn tool_call_start(index: usize, call_id: String, name: String) -> pb::InferenceToolCallStreamPart {
+    pb::InferenceToolCallStreamPart {
+        tool_call_id: call_id,
+        tool_name: name,
+        args: String::new(),
+        is_complete: false,
+        tool_index: saturating::option_i32_from_usize(index),
+        ..Default::default()
+    }
+}
+
+fn tool_call_arguments(
+    index: usize,
+    call_id: String,
+    delta: String,
+) -> pb::InferenceToolCallStreamPart {
+    pb::InferenceToolCallStreamPart {
+        tool_call_id: call_id,
+        tool_name: String::new(),
+        args: delta,
+        is_complete: false,
+        tool_index: saturating::option_i32_from_usize(index),
+        ..Default::default()
+    }
+}
+
+fn tool_call_end(
+    index: usize,
+    call_id: String,
+    name: String,
+    arguments: String,
+) -> pb::InferenceToolCallStreamPart {
+    pb::InferenceToolCallStreamPart {
+        tool_call_id: call_id,
+        tool_name: name,
+        args: arguments,
+        is_complete: true,
+        tool_index: saturating::option_i32_from_usize(index),
+        ..Default::default()
+    }
+}
+
+fn usage_responses(
+    usage: Usage,
+    context_window_tokens: Option<u64>,
+) -> [pb::InferenceStreamResponse; 2] {
+    use pb::inference_stream_response::Response;
+    let prompt_tokens = usage.context_input_tokens.or(usage.input_tokens);
+    let completion_tokens = usage.output_tokens;
+    let total_tokens = usage
+        .total_tokens
+        .or_else(|| match (prompt_tokens, completion_tokens) {
+            (Some(prompt), Some(completion)) => Some(prompt.saturating_add(completion)),
+            (Some(prompt), None) => Some(prompt),
+            (None, Some(completion)) => Some(completion),
+            (None, None) => None,
+        });
+    [
+        stream_response(Response::Usage(pb::InferenceUsageInfo {
+            prompt_tokens: saturating::i32_from_u64(prompt_tokens.unwrap_or_default()),
+            completion_tokens: saturating::i32_from_u64(completion_tokens.unwrap_or_default()),
+            total_tokens: total_tokens.map(saturating::i32_from_u64),
+        })),
+        stream_response(Response::ExtendedUsage(pb::InferenceExtendedUsageInfo {
+            input_tokens: saturating::i32_from_u64(usage.input_tokens.unwrap_or_default()),
+            output_tokens: saturating::i32_from_u64(usage.output_tokens.unwrap_or_default()),
+            cache_read_tokens: saturating::i32_from_u64(
+                usage.cache_read_tokens.unwrap_or_default(),
+            ),
+            cache_write_tokens: saturating::i32_from_u64(
+                usage.cache_write_tokens.unwrap_or_default(),
+            ),
+            max_tokens: saturating::i32_from_u64(context_window_tokens.unwrap_or_default()),
+            reasoning_tokens: usage.reasoning_tokens.map(saturating::i32_from_u64),
+        })),
+    ]
+}
+
+/// A finished tool call in the canonical message's form. Empty arguments or JSON
+/// object arguments with lossless `f64` numbers become a `Struct`; objects
+/// containing integers past `f64` precision or non-object payloads stay verbatim
+/// in `raw_tool_call_args`.
 fn tool_call(call_id: String, name: String, arguments: &str) -> pb::InferenceToolCall {
-    let (args, raw) = match serde_json::from_str::<serde_json::Value>(arguments) {
-        Ok(object @ serde_json::Value::Object(_)) => (Some(json_struct(&object)), None),
-        _ => (None, Some(arguments.to_owned())),
+    let (args, raw) = if arguments.trim().is_empty() {
+        (Some(prost_types::Struct::default()), None)
+    } else if let Some(structured) = try_json_struct_from_str(arguments) {
+        (Some(structured), None)
+    } else {
+        (None, Some(arguments.to_owned()))
     };
     pb::InferenceToolCall {
         tool_call_id: call_id,

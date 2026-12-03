@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider::ModelEvent;
 
 /// Family bits follow the folded vendor rather than the model's name: a
 /// Claude model on an OpenAI-branded gateway is still Anthropic's tool
@@ -738,7 +739,7 @@ async fn idle_run_emits_server_heartbeats_without_polluting_replay_history() {
 /// reads as raw chain of thought even after its start said otherwise.
 #[test]
 fn thinking_frames_carry_the_blocks_summarized_flag() {
-    let mut response = ResponseInfo::new("model".into(), "msg".into());
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
     let mut frames = Vec::new();
     let mut send = |frame: pb::InferenceStreamResponse| frames.push(frame);
     for event in [
@@ -747,7 +748,7 @@ fn thinking_frames_carry_the_blocks_summarized_flag() {
         ModelEvent::ThinkingEnd,
         ModelEvent::ThinkingSignature("sig".into()),
     ] {
-        model_responses(&event, &mut response, None, &mut send);
+        encoder.push(&event, None, &mut send);
     }
     let thinking: Vec<_> = frames
         .iter()
@@ -774,21 +775,15 @@ fn thinking_frames_carry_the_blocks_summarized_flag() {
 /// summarized: the client would then replay the signature instead of the text.
 #[test]
 fn raw_reasoning_is_not_marked_as_summarized() {
-    let mut response = ResponseInfo::new("model".into(), "msg".into());
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
     let mut frames = Vec::new();
     let mut send = |frame: pb::InferenceStreamResponse| frames.push(frame);
-    model_responses(
+    encoder.push(
         &ModelEvent::ThinkingStart { summarized: false },
-        &mut response,
         None,
         &mut send,
     );
-    model_responses(
-        &ModelEvent::ThinkingDelta("raw".into()),
-        &mut response,
-        None,
-        &mut send,
-    );
+    encoder.push(&ModelEvent::ThinkingDelta("raw".into()), None, &mut send);
     let summaries: Vec<_> = frames
         .iter()
         .filter_map(|frame| match frame.response.as_ref() {
@@ -805,12 +800,43 @@ fn raw_reasoning_is_not_marked_as_summarized() {
     );
 }
 
+/// A summarized block must not leak its flag into a later block or implicit
+/// delta that arrives after `ThinkingEnd`.
+#[test]
+fn summarized_flag_does_not_leak_across_thinking_blocks() {
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
+    let mut frames = Vec::new();
+    let mut send = |frame: pb::InferenceStreamResponse| frames.push(frame);
+    for event in [
+        ModelEvent::ThinkingStart { summarized: true },
+        ModelEvent::ThinkingDelta("first".into()),
+        ModelEvent::ThinkingEnd,
+        ModelEvent::ThinkingDelta("implicit-raw".into()),
+        ModelEvent::ThinkingEnd,
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+    let summaries: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame.response.as_ref() {
+            Some(pb::inference_stream_response::Response::ThinkingPart(part)) => {
+                Some(part.is_already_summarized)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        summaries,
+        vec![Some(true), Some(true), Some(false), Some(false)]
+    );
+}
+
 /// The canonical message is what the client keeps instead of its own stream
 /// buffer: it must carry the reasoning part's signature and model name, which
 /// is exactly what the buffer path needs to keep a summarized part at all.
 #[test]
 fn the_canonical_message_keeps_the_signed_reasoning_part() {
-    let mut response = ResponseInfo::new("plugin:p/w/claude".into(), "msg_1".into());
+    let mut encoder = ResponseEncoder::new("plugin:p/w/claude".into(), "msg_1".into());
     let mut send = |_: pb::InferenceStreamResponse| {};
     for event in [
         ModelEvent::ThinkingStart { summarized: true },
@@ -822,11 +848,11 @@ fn the_canonical_message_keeps_the_signed_reasoning_part() {
         ModelEvent::TextEnd,
         ModelEvent::Done(crate::provider::FinishReason::Stop),
     ] {
-        model_responses(&event, &mut response, None, &mut send);
+        encoder.push(&event, None, &mut send);
     }
-    assert!(response.is_finished());
-    let info = response.finish().expect("a turn with output is canonical");
+    let info = encoder.finish().expect("a turn with output is canonical");
     assert_eq!(info.model, "plugin:p/w/claude");
+    assert_eq!(info.supports_self_summary, Some(true));
     assert_eq!(info.messages.len(), 1);
     let assistant = &info.messages[0];
     assert_eq!(assistant.content.as_deref(), Some("Hi"));
@@ -839,35 +865,74 @@ fn the_canonical_message_keeps_the_signed_reasoning_part() {
     assert_eq!(part.model_name.as_deref(), Some("plugin:p/w/claude"));
 }
 
-/// An invocation that produced nothing sends no canonical message: an empty
-/// assistant turn would replace the client's own error or cancellation path.
+/// An invocation that produced nothing (including an empty thinking block with
+/// no deltas or signature) sends no canonical message, and an incomplete turn
+/// without `Done` sends none either.
 #[test]
-fn an_empty_invocation_sends_no_canonical_message() {
-    let mut response = ResponseInfo::new("model".into(), "msg".into());
+fn an_empty_or_incomplete_invocation_sends_no_canonical_message() {
+    let mut empty = ResponseEncoder::new("model".into(), "msg".into());
     let mut send = |_: pb::InferenceStreamResponse| {};
-    model_responses(
-        &ModelEvent::Usage(Usage {
+    for event in [
+        ModelEvent::ThinkingStart { summarized: true },
+        ModelEvent::ThinkingEnd,
+        ModelEvent::Usage(crate::model::Usage {
             input_tokens: Some(7),
             ..Default::default()
         }),
-        &mut response,
-        None,
-        &mut send,
-    );
-    assert!(response.finish().is_none());
+        ModelEvent::Done(crate::provider::FinishReason::Stop),
+    ] {
+        empty.push(&event, None, &mut send);
+    }
+    assert!(empty.finish().is_none());
+
+    let mut incomplete = ResponseEncoder::new("model".into(), "msg".into());
+    incomplete.push(&ModelEvent::TextDelta("partial".into()), None, &mut send);
+    assert!(incomplete.finish().is_none());
+}
+
+/// An empty thinking block before normal output must not leave an empty
+/// reasoning part in `response_info`.
+#[test]
+fn empty_thinking_blocks_do_not_pollute_reasoning_parts() {
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
+    let mut send = |_: pb::InferenceStreamResponse| {};
+    for event in [
+        ModelEvent::ThinkingStart { summarized: true },
+        ModelEvent::ThinkingEnd,
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("Hi".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(crate::provider::FinishReason::Stop),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+    let info = encoder.finish().expect("text output is canonical");
+    assert!(info.messages[0].reasoning_parts.is_empty());
 }
 
 /// A tool call's canonical form has to match the streamed arguments exactly:
-/// an object becomes `Struct` args, and anything the model emitted that is not
-/// an object is kept verbatim as raw text.
+/// an object or empty arguments become `Struct` args, and anything the model
+/// emitted that is not an object is kept verbatim as raw text. Unclosed or
+/// out-of-order calls still flush in index order so `response_info` never omits
+/// a streamed tool call.
 #[test]
-fn canonical_tool_calls_keep_object_and_raw_arguments() {
-    let mut response = ResponseInfo::new("model".into(), "msg".into());
+fn canonical_tool_calls_keep_object_empty_and_raw_arguments_in_order() {
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
     let mut send = |_: pb::InferenceStreamResponse| {};
     for event in [
         ModelEvent::ToolCallStart {
+            index: 2,
+            call_id: "call-2".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 2,
+            delta: "not json".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 2 },
+        ModelEvent::ToolCallStart {
             index: 0,
-            call_id: "call-1".into(),
+            call_id: "call-0".into(),
             name: "lookup".into(),
         },
         ModelEvent::ToolCallArgumentsDelta {
@@ -877,25 +942,27 @@ fn canonical_tool_calls_keep_object_and_raw_arguments() {
         ModelEvent::ToolCallEnd { index: 0 },
         ModelEvent::ToolCallStart {
             index: 1,
-            call_id: "call-2".into(),
-            name: "lookup".into(),
+            call_id: "call-1".into(),
+            name: "ping".into(),
         },
-        ModelEvent::ToolCallArgumentsDelta {
-            index: 1,
-            delta: "not json".into(),
-        },
-        ModelEvent::ToolCallEnd { index: 1 },
         ModelEvent::Done(crate::provider::FinishReason::ToolUse),
     ] {
-        model_responses(&event, &mut response, None, &mut send);
+        encoder.push(&event, None, &mut send);
     }
-    let info = response.finish().expect("tool calls are output");
+    let info = encoder.finish().expect("tool calls are output");
     let calls = &info.messages[0].tool_calls;
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].tool_call_id, "call-0");
     assert!(calls[0].args.is_some(), "an object becomes Struct args");
     assert!(calls[0].raw_tool_call_args.is_none());
-    assert!(calls[1].args.is_none(), "non-object stays raw text");
-    assert_eq!(calls[1].raw_tool_call_args.as_deref(), Some("not json"));
+    assert_eq!(calls[1].tool_call_id, "call-1");
+    assert!(
+        calls[1].args.is_some() && calls[1].raw_tool_call_args.is_none(),
+        "empty arguments normalize to an empty Struct"
+    );
+    assert_eq!(calls[2].tool_call_id, "call-2");
+    assert!(calls[2].args.is_none(), "non-object stays raw text");
+    assert_eq!(calls[2].raw_tool_call_args.as_deref(), Some("not json"));
 }
 
 /// A signature that follows a redacted part belongs to its own block: writing it
@@ -903,7 +970,7 @@ fn canonical_tool_calls_keep_object_and_raw_arguments() {
 /// payload as if it were readable reasoning.
 #[test]
 fn a_signature_after_redacted_reasoning_opens_its_own_part() {
-    let mut response = ResponseInfo::new("model".into(), "msg".into());
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
     let mut send = |_: pb::InferenceStreamResponse| {};
     for event in [
         ModelEvent::RedactedThinking("opaque".into()),
@@ -913,9 +980,9 @@ fn a_signature_after_redacted_reasoning_opens_its_own_part() {
         ModelEvent::ThinkingSignature("sig".into()),
         ModelEvent::Done(crate::provider::FinishReason::Stop),
     ] {
-        model_responses(&event, &mut response, None, &mut send);
+        encoder.push(&event, None, &mut send);
     }
-    let info = response.finish().expect("reasoning is output");
+    let info = encoder.finish().expect("reasoning is output");
     let parts = &info.messages[0].reasoning_parts;
     assert_eq!(parts.len(), 2, "redacted and signed blocks stay separate");
     assert!(parts[0].is_redacted);
@@ -925,4 +992,386 @@ fn a_signature_after_redacted_reasoning_opens_its_own_part() {
     );
     assert_eq!(parts[1].text, "visible");
     assert_eq!(parts[1].signature.as_deref(), Some("sig"));
+}
+
+/// `OpenAI` Responses reasoning items carry `encrypted_content` via
+/// `ProviderReplayState`, which must survive a full Cursor round-trip into the
+/// next turn's Responses `input` without abusing Anthropic's `signature`.
+#[test]
+fn openai_responses_encrypted_reasoning_survives_two_turn_round_trip() {
+    let mut encoder = ResponseEncoder::new("plugin:p/w/gpt-5".into(), "msg_1".into());
+    let mut send = |_: pb::InferenceStreamResponse| {};
+    let reasoning_item = serde_json::json!({
+        "type": "reasoning",
+        "id": "rs_turn1",
+        "summary": [{ "type": "summary_text", "text": "thinking summary" }],
+        "encrypted_content": "gAAAAAB_encrypted_payload"
+    });
+    for event in [
+        ModelEvent::ThinkingStart { summarized: true },
+        ModelEvent::ThinkingDelta("thinking summary".into()),
+        ModelEvent::ThinkingEnd,
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call_1".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: r#"{"q":"weather"}"#.into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::ProviderReplayState(crate::model::ProviderReplayState {
+            provider_kind: "openai_responses".into(),
+            value: serde_json::json!({ "items": [reasoning_item] }),
+        }),
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+
+    let info = encoder.finish().expect("turn 1 produces response_info");
+    let response_msg = &info.messages[0];
+    assert!(
+        response_msg.reasoning_parts[0].signature.is_none(),
+        "Responses encrypted_content must never be disguised as an Anthropic signature"
+    );
+
+    let turn2_request = pb::InferenceStreamRequest {
+        messages: vec![
+            pb::InferenceCoreMessage {
+                role: 1,
+                content: Some(pb::inference_core_message::Content::Text(
+                    "check weather".into(),
+                )),
+                ..Default::default()
+            },
+            pb::InferenceCoreMessage {
+                role: response_msg.role,
+                content: response_msg
+                    .content
+                    .clone()
+                    .map(pb::inference_core_message::Content::Text),
+                tool_calls: response_msg.tool_calls.clone(),
+                reasoning_parts: response_msg.reasoning_parts.clone(),
+                assistant_part_order: response_msg.assistant_part_order.clone(),
+                assistant_text_parts: response_msg.assistant_text_parts.clone(),
+                anthropic_native_content: response_msg.anthropic_native_content.clone(),
+                ..Default::default()
+            },
+            pb::InferenceCoreMessage {
+                role: 3,
+                content: Some(pb::inference_core_message::Content::ToolContent(
+                    pb::InferenceToolResultContent {
+                        parts: vec![pb::InferenceToolResultPart {
+                            tool_call_id: "call_1".into(),
+                            tool_name: "lookup".into(),
+                            result: Some(prost_types::Value {
+                                kind: Some(prost_types::value::Kind::StringValue("sunny".into())),
+                            }),
+                            ..Default::default()
+                        }],
+                    },
+                )),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+
+    let projected = project::project(&turn2_request, "plugin:p/w/gpt-5", None, &[]).unwrap();
+    let body = crate::plugins::responses_body_for_test(
+        "gpt-5",
+        &ModelInvocation {
+            call_id: "call_2".into(),
+            run_id: "run_1".into(),
+            conversation_id: "conv_1".into(),
+            provider_call_index: 1,
+            request: projected,
+        },
+    )
+    .unwrap();
+    let input = body["input"].as_array().expect("Responses input array");
+    assert_eq!(input[1], reasoning_item);
+    assert_eq!(input[2]["type"], "function_call");
+    assert_eq!(input[3]["type"], "function_call_output");
+}
+
+/// Interleaved text and tool calls must preserve their exact order via
+/// `assistant_part_order` and `assistant_text_parts` alongside aggregated
+/// `content`, while standard bucketed order keeps those fields empty.
+#[test]
+fn interleaved_output_preserves_part_order_and_text_segments() {
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
+    let mut send = |_: pb::InferenceStreamResponse| {};
+    for event in [
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("文字 A".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-1".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: r#"{"q":"x"}"#.into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("文字 B".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+    let info = encoder.finish().expect("interleaved turn is canonical");
+    let assistant = &info.messages[0];
+    assert_eq!(assistant.content.as_deref(), Some("文字 A文字 B"));
+    assert_eq!(
+        assistant.assistant_part_order,
+        vec![
+            i32::from(pb::InferenceAssistantPartKind::Text),
+            i32::from(pb::InferenceAssistantPartKind::ToolCall),
+            i32::from(pb::InferenceAssistantPartKind::Text),
+        ]
+    );
+    assert_eq!(assistant.assistant_text_parts, vec!["文字 A", "文字 B"]);
+
+    let mut bucketed = ResponseEncoder::new("model".into(), "msg_2".into());
+    for event in [
+        ModelEvent::ThinkingStart { summarized: true },
+        ModelEvent::ThinkingDelta("plan".into()),
+        ModelEvent::ThinkingEnd,
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("hello".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-2".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        bucketed.push(&event, None, &mut send);
+    }
+    let bucketed_info = bucketed.finish().expect("bucketed turn is canonical");
+    let bucketed_assistant = &bucketed_info.messages[0];
+    assert!(bucketed_assistant.assistant_part_order.is_empty());
+    assert!(bucketed_assistant.assistant_text_parts.is_empty());
+}
+
+fn reconstruct_assistant_parts(assistant: &pb::InferenceResponseMessage) -> Vec<(&str, &str)> {
+    let text_parts = if assistant.assistant_text_parts.is_empty() {
+        assistant.content.as_deref().into_iter().collect::<Vec<_>>()
+    } else {
+        assistant
+            .assistant_text_parts
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+    };
+    let mut text_cursor = 0_usize;
+    let mut tool_cursor = 0_usize;
+    assistant
+        .assistant_part_order
+        .iter()
+        .map(|&kind| {
+            if kind == i32::from(pb::InferenceAssistantPartKind::Text) {
+                let text = text_parts[text_cursor];
+                text_cursor += 1;
+                ("text", text)
+            } else if kind == i32::from(pb::InferenceAssistantPartKind::ToolCall) {
+                let call_id = assistant.tool_calls[tool_cursor].tool_call_id.as_str();
+                tool_cursor += 1;
+                ("tool", call_id)
+            } else {
+                panic!("unexpected part kind {kind}");
+            }
+        })
+        .collect()
+}
+
+/// When explicit `assistant_part_order` is emitted across interleaved tool
+/// calls (`Tool B (index 1)` -> `Text` -> `Tool A (index 0)`), `tool_calls`
+/// must keep the exact slot order rather than re-sorting by `index`.
+#[test]
+fn interleaved_tool_calls_keep_slot_order_when_part_order_is_emitted() {
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
+    let mut send = |_: pb::InferenceStreamResponse| {};
+    for event in [
+        ModelEvent::ToolCallStart {
+            index: 1,
+            call_id: "call-B".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 1,
+            delta: r#"{"q":"b"}"#.into(),
+        },
+        ModelEvent::ToolCallEnd { index: 1 },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("mid".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-A".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: r#"{"q":"a"}"#.into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+
+    let info = encoder.finish().expect("interleaved turn is canonical");
+    assert_eq!(
+        reconstruct_assistant_parts(&info.messages[0]),
+        vec![("tool", "call-B"), ("text", "mid"), ("tool", "call-A")]
+    );
+}
+
+/// A tool call that starts before text and finishes after it (such as `OpenAI`
+/// Chat emitting `ToolCallEnd` at `finish()`) must keep its `ToolCallStart`
+/// position before the text rather than moving after it.
+#[test]
+fn tool_call_spanning_text_keeps_start_position() {
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
+    let mut send = |_: pb::InferenceStreamResponse| {};
+    for event in [
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-A".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: r#"{"q":"a"}"#.into(),
+        },
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("B".into()),
+        ModelEvent::TextEnd,
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+
+    let info = encoder.finish().expect("interleaved turn is canonical");
+    assert_eq!(
+        reconstruct_assistant_parts(&info.messages[0]),
+        vec![("tool", "call-A"), ("text", "B")]
+    );
+}
+
+/// JSON objects with integers that lose precision in `f64` must stay in
+/// `raw_tool_call_args` and replay back through `project` with exact values.
+#[test]
+fn large_integers_in_nested_tool_arguments_round_trip_without_f64_rounding() {
+    let raw_args =
+        r#"{"id":9007199254740993,"nested":{"ids":[-9007199254740993,9007199254740993]}}"#;
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
+    let mut send = |_: pb::InferenceStreamResponse| {};
+    for event in [
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call-big".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: raw_args.into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+    let info = encoder.finish().expect("tool call is canonical");
+    let call = &info.messages[0].tool_calls[0];
+    assert!(call.args.is_none(), "lossy numbers must bypass Struct");
+    assert_eq!(call.raw_tool_call_args.as_deref(), Some(raw_args));
+
+    let next_turn = pb::InferenceStreamRequest {
+        messages: vec![pb::InferenceCoreMessage {
+            role: 2,
+            tool_calls: info.messages[0].tool_calls.clone(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let projected = project::project(&next_turn, "model", None, &[]).unwrap();
+    let crate::model::ProjectedContent::Assistant { calls, .. } = &projected.history[0].content
+    else {
+        panic!("expected projected assistant message");
+    };
+    assert_eq!(
+        calls[0].arguments["id"],
+        serde_json::json!(9_007_199_254_740_993_u64)
+    );
+    assert_eq!(
+        calls[0].arguments["nested"]["ids"][0],
+        serde_json::json!(-9_007_199_254_740_993_i64)
+    );
+    assert_eq!(
+        calls[0].arguments["nested"]["ids"][1],
+        serde_json::json!(9_007_199_254_740_993_u64)
+    );
+}
+
+/// Integers larger than `u64::MAX` already round to `f64` when deserialized to
+/// `serde_json::Value`; raw-token validation must preserve `raw_tool_call_args`
+/// verbatim and `project` + adapter replay must forward the exact text.
+#[test]
+fn u64_overflow_integers_in_tool_arguments_round_trip_verbatim() {
+    let raw_args = r#"{"id":18446744073709551617}"#;
+    let mut encoder = ResponseEncoder::new("plugin:p/w/gpt-5".into(), "msg".into());
+    let mut send = |_: pb::InferenceStreamResponse| {};
+    for event in [
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call_huge".into(),
+            name: "lookup".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: raw_args.into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+    let info = encoder.finish().expect("tool call is canonical");
+    let call = &info.messages[0].tool_calls[0];
+    assert!(call.args.is_none());
+    assert_eq!(call.raw_tool_call_args.as_deref(), Some(raw_args));
+
+    let next_turn = pb::InferenceStreamRequest {
+        messages: vec![pb::InferenceCoreMessage {
+            role: 2,
+            tool_calls: info.messages[0].tool_calls.clone(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let projected = project::project(&next_turn, "plugin:p/w/gpt-5", None, &[]).unwrap();
+    let body = crate::plugins::responses_body_for_test(
+        "gpt-5",
+        &ModelInvocation {
+            call_id: "call_2".into(),
+            run_id: "run_1".into(),
+            conversation_id: "conv_1".into(),
+            provider_call_index: 1,
+            request: projected,
+        },
+    )
+    .unwrap();
+    assert_eq!(body["input"][0]["type"], "function_call");
+    assert_eq!(body["input"][0]["arguments"], raw_args);
 }

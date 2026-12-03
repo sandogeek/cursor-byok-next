@@ -13,7 +13,7 @@ use crate::{
         joined_text, parse_token_count,
     },
     plugins::PluginModelDescriptor,
-    protocol::{prost_json, prost_struct, proto::inference::v1 as pb},
+    protocol::{prost_json, prost_struct, proto::inference::v1 as pb, try_json_struct_from_str},
 };
 
 /// `InferenceCoreMessage.role` values, matching `InferenceMessageRole` in
@@ -161,7 +161,7 @@ fn project_history(
         }
         let parts = parts(message.content.as_ref())?;
         let content = if role == Role::Assistant {
-            assistant_content(message, &parts)?
+            assistant_content(message, &parts)
         } else {
             ProjectedContent::Parts(parts)
         };
@@ -215,27 +215,45 @@ fn tool_results(
 fn assistant_content(
     message: &pb::InferenceCoreMessage,
     parts: &[ContentPart],
-) -> Result<ProjectedContent> {
+) -> ProjectedContent {
     let calls = message
         .tool_calls
         .iter()
         .enumerate()
         .map(|(index, call)| {
-            let arguments = match &call.raw_tool_call_args {
-                Some(raw) => serde_json::from_str(raw)?,
-                None => call
-                    .args
-                    .as_ref()
-                    .map_or_else(|| serde_json::json!({}), prost_struct),
+            let raw_object = call
+                .raw_tool_call_args
+                .as_deref()
+                .filter(|raw| !raw.trim().is_empty())
+                .and_then(|raw| {
+                    serde_json::from_str::<Value>(raw)
+                        .ok()
+                        .filter(Value::is_object)
+                        .map(|parsed| (raw, parsed))
+                });
+            let (arguments, raw_arguments) = match raw_object {
+                Some((raw, parsed)) => (
+                    parsed,
+                    try_json_struct_from_str(raw)
+                        .is_none()
+                        .then(|| raw.to_owned()),
+                ),
+                None => (
+                    call.args
+                        .as_ref()
+                        .map_or_else(|| serde_json::json!({}), prost_struct),
+                    None,
+                ),
             };
-            Ok(ToolCallContent {
+            ToolCallContent {
                 index,
                 call_id: call.tool_call_id.clone(),
                 name: call.tool_name.clone(),
                 arguments,
-            })
+                raw_arguments,
+            }
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
     let thinking = message
         .reasoning_parts
         .iter()
@@ -256,16 +274,23 @@ fn assistant_content(
             }
         })
         .collect::<Vec<_>>();
-    let replay_state = (!blocks.is_empty()).then(|| ProviderReplayState {
-        provider_kind: "anthropic".into(),
-        value: serde_json::json!({"blocks": blocks}),
-    });
-    Ok(ProjectedContent::Assistant {
+    let replay_state = message
+        .anthropic_native_content
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<ProviderReplayState>(raw).ok())
+        .filter(|state| !state.provider_kind.is_empty())
+        .or_else(|| {
+            (!blocks.is_empty()).then(|| ProviderReplayState {
+                provider_kind: "anthropic".into(),
+                value: serde_json::json!({"blocks": blocks}),
+            })
+        });
+    ProjectedContent::Assistant {
         text: joined_text(parts),
         thinking,
         replay_state,
         calls,
-    })
+    }
 }
 
 fn subagent_models_task_description(
@@ -529,6 +554,37 @@ mod tests {
                 data: b"%PDF-1".to_vec(),
             }])
         );
+    }
+
+    #[test]
+    fn empty_or_invalid_raw_tool_call_args_fall_back_to_empty_object() {
+        let input = pb::InferenceStreamRequest {
+            messages: vec![pb::InferenceCoreMessage {
+                role: ROLE_ASSISTANT,
+                tool_calls: vec![
+                    pb::InferenceToolCall {
+                        tool_call_id: "c1".into(),
+                        tool_name: "ping".into(),
+                        args: None,
+                        raw_tool_call_args: Some(String::new()),
+                    },
+                    pb::InferenceToolCall {
+                        tool_call_id: "c2".into(),
+                        tool_name: "lookup".into(),
+                        args: None,
+                        raw_tool_call_args: Some("not json".into()),
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let request = project(&input, "test-model", None, &[]).unwrap();
+        let ProjectedContent::Assistant { calls, .. } = &request.history[0].content else {
+            panic!("expected assistant message");
+        };
+        assert_eq!(calls[0].arguments, serde_json::json!({}));
+        assert_eq!(calls[1].arguments, serde_json::json!({}));
     }
 
     fn text(role: i32, content: &str) -> pb::InferenceCoreMessage {

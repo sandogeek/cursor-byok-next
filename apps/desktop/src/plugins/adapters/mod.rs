@@ -63,6 +63,12 @@ impl ProtocolKind {
     }
 }
 
+#[cfg(test)]
+pub(super) fn responses_body_for_test(model: &str, invocation: &ModelInvocation) -> Result<Value> {
+    let tool_names = ToolNames::new(invocation);
+    responses::build_body(model, invocation, &tool_names)
+}
+
 pub(super) async fn stream(
     host: &HostContext,
     invocation: &InvocationState,
@@ -718,6 +724,7 @@ mod tests {
                         call_id: "call-1".into(),
                         name: "lookup".into(),
                         arguments: serde_json::json!({ "q": "a" }),
+                        raw_arguments: None,
                     }],
                 },
             },

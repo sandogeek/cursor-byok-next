@@ -25,17 +25,16 @@ use crate::{
         model_vendor::{self, LocalModel},
         output::OutputHub,
         overflow, project,
-        response_info::ResponseInfo,
+        response_info::{ResponseEncoder, stream_response},
         run_ready,
         subagent_models::{self, ByokModel},
     },
-    model::{ModelInvocation, ModelLatency, Usage},
+    model::{ModelInvocation, ModelLatency},
     plugins::{ADAPTER_ID_PREFIX, PluginHost, PluginModelDescriptor},
     protocol::{
         self,
         proto::{agent::v1 as agent, inference::v1 as pb},
     },
-    provider::ModelEvent,
     saturating,
 };
 
@@ -779,7 +778,7 @@ impl RunSetup<'_> {
             .map(str::to_owned);
         pb::RunInferenceRunReady {
             resolved_model: Some(self.resolved_requested_model(request)),
-            supports_self_summary: true,
+            supports_self_summary: run_ready::SUPPORTS_SELF_SUMMARY,
             self_summary_flavor: Some(model_vendor::self_summary_flavor(self.model).into()),
             self_summary_include_transcript: true,
             routed_model_display_name,
@@ -967,7 +966,7 @@ async fn serve_invocation(job: InvocationJob) {
     let model = invocation.request.model.model_id.clone();
     let _cancel_on_drop = recorder.cancel_on_drop();
     let mut stream = plugins.stream_model(invocation, cancellation.clone(), Some(recorder.clone()));
-    let mut response = ResponseInfo::new(model, format!("msg_{}", uuid::Uuid::new_v4()));
+    let mut encoder = ResponseEncoder::new(model, format!("msg_{}", uuid::Uuid::new_v4()));
     let mut error = None;
     // One invocation response per provider event except usage, which sends a
     // pair; the sender is captured once so a stream of deltas allocates nothing.
@@ -989,7 +988,7 @@ async fn serve_invocation(job: InvocationJob) {
         match next {
             Ok(event) => {
                 recorder.event(&event).await;
-                model_responses(&event, &mut response, context_window_tokens, &mut send);
+                encoder.push(&event, context_window_tokens, &mut send);
             }
             Err(value) => {
                 let message = value.to_string();
@@ -1008,6 +1007,9 @@ async fn serve_invocation(job: InvocationJob) {
         } else {
             let ended = Error::Provider("provider stream ended without Done".into());
             recorder.failed(&ended).await;
+            if error.is_none() {
+                error = Some(ended.to_string());
+            }
         }
     }
     invocations.lock().remove(&id);
@@ -1016,8 +1018,7 @@ async fn serve_invocation(job: InvocationJob) {
     // after the end frame would be dropped. A failed or cancelled invocation
     // sends none, so the client keeps its own error handling.
     if error.is_none()
-        && response.is_finished()
-        && let Some(info) = response.finish()
+        && let Some(info) = encoder.finish()
     {
         send(stream_response(
             pb::inference_stream_response::Response::ResponseInfo(info),
@@ -1036,201 +1037,6 @@ async fn serve_invocation(job: InvocationJob) {
         &output,
         pb::run_inference_server_message::Message::InvocationEnd(message),
     );
-}
-
-/// Projects one provider event onto the invocation responses it produces.
-///
-/// Every event but usage maps to at most one response, so the responses are
-/// handed to `send` instead of collected. The canonical-message accumulator sees
-/// the same event, after the wire response, so both describe one stream.
-fn model_responses(
-    event: &ModelEvent,
-    response: &mut ResponseInfo,
-    context_window_tokens: Option<u64>,
-    send: &mut impl FnMut(pb::InferenceStreamResponse),
-) {
-    if let Some(wire) = wire_response(event, response, context_window_tokens, send) {
-        send(stream_response(wire));
-    }
-    response.observe(event);
-}
-
-/// Maps one event onto the single wire response it produces, or `None` when the
-/// event is a boundary marker or its usage pair was already handed to `send`.
-///
-/// The summarized flag is read per block: a start takes it from the event, and
-/// every later frame of the block takes it from the accumulator, so a delta
-/// cannot disagree with the start that opened its block.
-fn wire_response(
-    event: &ModelEvent,
-    response: &mut ResponseInfo,
-    context_window_tokens: Option<u64>,
-    send: &mut impl FnMut(pb::InferenceStreamResponse),
-) -> Option<pb::inference_stream_response::Response> {
-    use pb::inference_stream_response::Response;
-    let summarized = response.reasoning_summarized();
-    let response = match event {
-        ModelEvent::Usage(usage) => {
-            for response in usage_responses(*usage, context_window_tokens) {
-                send(response);
-            }
-            return None;
-        }
-        ModelEvent::TextDelta(text) => Response::TextPart(pb::InferenceTextStreamPart {
-            text: text.clone(),
-            is_final: false,
-        }),
-        ModelEvent::TextEnd => Response::TextPart(pb::InferenceTextStreamPart {
-            text: String::new(),
-            is_final: true,
-        }),
-        // `ThinkingStart` is a boundary marker, not output: upstream sends no frame
-        // for it, and an empty thinking frame would become an empty reasoning
-        // part on the client. The flag rides on the frames that carry content.
-        ModelEvent::ThinkingStart { .. } => return None,
-        ModelEvent::ThinkingDelta(text) => {
-            Response::ThinkingPart(pb::InferenceThinkingStreamPart {
-                text: text.clone(),
-                is_already_summarized: Some(summarized),
-                ..Default::default()
-            })
-        }
-        ModelEvent::ThinkingEnd => Response::ThinkingPart(pb::InferenceThinkingStreamPart {
-            text: String::new(),
-            is_final: true,
-            is_already_summarized: Some(summarized),
-            ..Default::default()
-        }),
-        ModelEvent::ThinkingSignature(signature) => {
-            Response::ThinkingPart(pb::InferenceThinkingStreamPart {
-                text: String::new(),
-                signature: Some(signature.clone()),
-                is_final: true,
-                is_already_summarized: Some(summarized),
-                ..Default::default()
-            })
-        }
-        ModelEvent::RedactedThinking(data) => {
-            Response::ThinkingPart(pb::InferenceThinkingStreamPart {
-                text: String::new(),
-                redacted_data: Some(data.clone()),
-                is_final: true,
-                ..Default::default()
-            })
-        }
-        ModelEvent::ToolCallStart {
-            index,
-            call_id,
-            name,
-        } => {
-            let (call_id, name) = response.begin_tool_call(*index, call_id.clone(), name.clone());
-            Response::ToolCallPart(tool_call_start(*index, call_id, name))
-        }
-        ModelEvent::ToolCallArgumentsDelta { index, delta } => {
-            let (call_id, delta) = response.tool_arguments(*index, delta)?;
-            Response::ToolCallPart(tool_call_arguments(*index, call_id, delta))
-        }
-        ModelEvent::ToolCallEnd { index } => {
-            let (call_id, name, arguments) = response.end_tool_call(*index)?;
-            Response::ToolCallPart(tool_call_end(*index, call_id, name, arguments))
-        }
-        ModelEvent::Start { model_call_id } => {
-            Response::InvocationId(pb::InferenceInvocationIdInfo {
-                invocation_id: model_call_id.clone(),
-            })
-        }
-        ModelEvent::TextStart | ModelEvent::ProviderReplayState(_) | ModelEvent::Done(_) => {
-            return None;
-        }
-    };
-    Some(response)
-}
-
-fn tool_call_start(index: usize, call_id: String, name: String) -> pb::InferenceToolCallStreamPart {
-    pb::InferenceToolCallStreamPart {
-        tool_call_id: call_id,
-        tool_name: name,
-        args: String::new(),
-        is_complete: false,
-        tool_index: saturating::option_i32_from_usize(index),
-        ..Default::default()
-    }
-}
-
-fn tool_call_arguments(
-    index: usize,
-    call_id: String,
-    delta: String,
-) -> pb::InferenceToolCallStreamPart {
-    pb::InferenceToolCallStreamPart {
-        tool_call_id: call_id,
-        tool_name: String::new(),
-        args: delta,
-        is_complete: false,
-        tool_index: saturating::option_i32_from_usize(index),
-        ..Default::default()
-    }
-}
-
-fn tool_call_end(
-    index: usize,
-    call_id: String,
-    name: String,
-    arguments: String,
-) -> pb::InferenceToolCallStreamPart {
-    pb::InferenceToolCallStreamPart {
-        tool_call_id: call_id,
-        tool_name: name,
-        args: arguments,
-        is_complete: true,
-        tool_index: saturating::option_i32_from_usize(index),
-        ..Default::default()
-    }
-}
-
-fn usage_responses(
-    usage: Usage,
-    context_window_tokens: Option<u64>,
-) -> [pb::InferenceStreamResponse; 2] {
-    use pb::inference_stream_response::Response;
-    let prompt_tokens = usage.context_input_tokens.or(usage.input_tokens);
-    let completion_tokens = usage.output_tokens;
-    let total_tokens = usage
-        .total_tokens
-        .or_else(|| match (prompt_tokens, completion_tokens) {
-            (Some(prompt), Some(completion)) => Some(prompt.saturating_add(completion)),
-            (Some(prompt), None) => Some(prompt),
-            (None, Some(completion)) => Some(completion),
-            (None, None) => None,
-        });
-    [
-        stream_response(Response::Usage(pb::InferenceUsageInfo {
-            prompt_tokens: saturating::i32_from_u64(prompt_tokens.unwrap_or_default()),
-            completion_tokens: saturating::i32_from_u64(completion_tokens.unwrap_or_default()),
-            total_tokens: total_tokens.map(saturating::i32_from_u64),
-        })),
-        stream_response(Response::ExtendedUsage(pb::InferenceExtendedUsageInfo {
-            input_tokens: saturating::i32_from_u64(usage.input_tokens.unwrap_or_default()),
-            output_tokens: saturating::i32_from_u64(usage.output_tokens.unwrap_or_default()),
-            cache_read_tokens: saturating::i32_from_u64(
-                usage.cache_read_tokens.unwrap_or_default(),
-            ),
-            cache_write_tokens: saturating::i32_from_u64(
-                usage.cache_write_tokens.unwrap_or_default(),
-            ),
-            max_tokens: saturating::i32_from_u64(context_window_tokens.unwrap_or_default()),
-            reasoning_tokens: usage.reasoning_tokens.map(saturating::i32_from_u64),
-        })),
-    ]
-}
-
-fn stream_response(
-    response: pb::inference_stream_response::Response,
-) -> pb::InferenceStreamResponse {
-    pb::InferenceStreamResponse {
-        response: Some(response),
-        ..Default::default()
-    }
 }
 
 fn invocation_error(output: &OutputHub, id: String, message: &str) {

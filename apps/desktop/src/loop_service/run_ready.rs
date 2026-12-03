@@ -17,6 +17,9 @@ use crate::saturating;
 /// into `<dynamic_tools>` + `CallDynamicTool`. See
 /// `docs/protocol/cursor-feature-flags.md` §3.3.
 const DYNAMIC_TOOL_PROFILE: &str = "final";
+/// Advertised on both `RunReady` and `InferenceResponseInfo` so the client's
+/// handshake capability and per-invocation response agree.
+pub(super) const SUPPORTS_SELF_SUMMARY: bool = true;
 const SUMMARY_UNUSED_WINDOW_PERCENT: f64 = 0.1;
 /// Absolute unused-token floor that runs alongside the percentage thresholds,
 /// so small-window models start/persist summarization at the same "unused"

@@ -28,6 +28,14 @@ pub use host::{FormSubmitResponse, PluginHost, PluginSnapshot};
 pub use manifest::{ActionTarget, PermissionChangeKind, PermissionDiff, PermissionFingerprint};
 pub use state::ResourceState;
 
+#[cfg(test)]
+pub(crate) fn responses_body_for_test(
+    model: &str,
+    invocation: &crate::model::ModelInvocation,
+) -> Result<serde_json::Value> {
+    adapters::responses_body_for_test(model, invocation)
+}
+
 /// A user-facing message from the app's `locales/`: the plugin layer's errors
 /// are written once, where the app shows them. Returns `key` itself when no
 /// engine runs (a crate test), so `t!` never needs a UI to exist.

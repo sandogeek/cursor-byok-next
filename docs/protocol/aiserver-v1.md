@@ -132,7 +132,7 @@ ProtoPromptExecutor.stream                         daemon.cjs:25534-25535
 | 6 | `InferenceProviderMetadataInfo provider_metadata` | provider 私有元数据 | Struct，按 provider 名分组；本机转成 JS metadata | `daemon.cjs:25529-25530` |
 | 7 | `InferenceInvocationIdInfo invocation_id` | provider 侧模型调用 id | 与外层路由 invocation_id 是不同层级，不能用来路由 RunInference 帧 | proto 26357；上游 `inference/service.rs:776-779` |
 | 8 | `InferenceStreamError error` | 模型输出流内错误 | message/code/token-limit 标志/error_type；输入与输出 token limit 会映射为客户端专用错误 | `daemon.cjs:25523`；proto 26291-26310 |
-| 9 | `InferenceThinkingStreamPart thinking_part` | reasoning 增量与签名 | text/signature/is_final/is_already_summarized/model_name/redacted_data；本地在 delta / end / signature 三帧上带块级 `is_already_summarized`（Anthropic `display:"summarized"` / Responses `reasoning_summary_text` 为 true，Chat / `reasoning_text` 为 false），`start` 不发帧 | proto 26377-26384；上游 `inference/service.rs:706-733`；本地 `inference/mod.rs` `wire_response()` |
+| 9 | `InferenceThinkingStreamPart thinking_part` | reasoning 增量与签名 | text/signature/is_final/is_already_summarized/model_name/redacted_data；本地在 delta / end / signature 三帧上带块级 `is_already_summarized`（Anthropic `display:"summarized"` / Responses `reasoning_summary_text` 为 true，Chat / `reasoning_text` 为 false），`start` 不发帧 | proto 26377-26384；上游 `inference/service.rs:706-733`；本地 `loop_service/response_info.rs` (`ResponseEncoder::push()`) |
 | 10 | `InferenceImageDescriptionsInfo image_descriptions` | 输入图片的描述，回写到后续请求的图片 part | message_index/part_index/exp_content_index/description；不是生成图片的输出 | `daemon.cjs:25528-25529 / 25532` |
 | 11 | `InferenceLineageTagsInfo lineage_tags` | 服务端为已有请求消息及 reasoning 分配的 lineage 标记 | 客户端按 message_index 写回消息，供后续请求保留；delta 模式下还更新缓存副本 | `daemon.cjs:25592-25593 / 25610` |
 

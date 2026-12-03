@@ -18,6 +18,11 @@ pub struct ToolCallContent {
     pub call_id: String,
     pub name: String,
     pub arguments: Value,
+    /// Exact JSON text preserved when `raw_tool_call_args` carries a JSON
+    /// object whose numbers (e.g. integers past 2^53 or > `u64::MAX`) would
+    /// lose precision if re-serialized through `serde_json::Value` (`f64`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_arguments: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

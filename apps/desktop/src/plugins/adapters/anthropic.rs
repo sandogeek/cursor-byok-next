@@ -774,6 +774,7 @@ mod tests {
                         call_id: "call-1".into(),
                         name: "lookup".into(),
                         arguments: json!({ "q": "weather" }),
+                        raw_arguments: None,
                     }],
                 },
             },

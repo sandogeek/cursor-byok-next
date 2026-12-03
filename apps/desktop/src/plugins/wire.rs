@@ -260,6 +260,7 @@ mod tests {
                                 call_id: "c1".into(),
                                 name: "read".into(),
                                 arguments: serde_json::json!({"path":"a"}),
+                                raw_arguments: None,
                             }],
                         },
                     },

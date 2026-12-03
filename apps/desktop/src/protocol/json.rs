@@ -28,33 +28,104 @@ pub(crate) fn prost_struct(value: &Struct) -> Value {
     )
 }
 
-/// JSON object → `google.protobuf.Struct`, for the one direction the loop needs
-/// (tool arguments received as text, sent back inside a canonical message).
-///
-/// A non-finite number has no protobuf representation and becomes `null`
-/// instead of failing the turn; model output decides those numbers.
-pub(crate) fn json_struct(value: &Value) -> Struct {
-    let mut fields = std::collections::BTreeMap::new();
-    if let Value::Object(object) = value {
-        for (key, value) in object {
-            fields.insert(key.clone(), json_value(value));
-        }
+/// JSON object text → `google.protobuf.Struct`, returning `None` when the text
+/// is not a JSON object or any raw number token cannot survive an `f64`
+/// round-trip (such as integers past 2^53 or > `u64::MAX` that `serde_json`
+/// without `arbitrary_precision` would round before `Value` inspection).
+pub(crate) fn try_json_struct_from_str(raw: &str) -> Option<Struct> {
+    let value = serde_json::from_str::<Value>(raw).ok()?;
+    if !value.is_object() || !all_raw_numbers_lossless(raw) {
+        return None;
     }
-    Struct { fields }
+    try_json_struct(&value)
 }
 
-fn json_value(value: &Value) -> ProtoValue {
+fn try_json_struct(value: &Value) -> Option<Struct> {
+    let Value::Object(object) = value else {
+        return None;
+    };
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, value) in object {
+        fields.insert(key.clone(), try_json_value(value)?);
+    }
+    Some(Struct { fields })
+}
+
+fn all_raw_numbers_lossless(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                index += 1;
+                while index < bytes.len() {
+                    match bytes[index] {
+                        b'\\' => index += 2,
+                        b'"' => {
+                            index += 1;
+                            break;
+                        }
+                        _ => index += 1,
+                    }
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = index;
+                index += 1;
+                while index < bytes.len()
+                    && matches!(bytes[index], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                {
+                    index += 1;
+                }
+                if !raw_number_is_lossless(&raw[start..index]) {
+                    return false;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    true
+}
+
+/// 2^53: largest integer magnitude guaranteed to stay exact in IEEE-754 `f64`.
+const MAX_SAFE_STRUCT_INT: i64 = 1 << 53;
+
+fn raw_number_is_lossless(token: &str) -> bool {
+    if token.contains(['.', 'e', 'E']) {
+        token.parse::<f64>().is_ok_and(f64::is_finite)
+    } else {
+        token
+            .parse::<i64>()
+            .is_ok_and(|int| (-MAX_SAFE_STRUCT_INT..=MAX_SAFE_STRUCT_INT).contains(&int))
+    }
+}
+
+fn try_json_value(value: &Value) -> Option<ProtoValue> {
     let kind = match value {
         Value::Null => Kind::NullValue(0),
         Value::Bool(value) => Kind::BoolValue(*value),
-        Value::Number(number) => Kind::NumberValue(number.as_f64().unwrap_or_default()),
+        Value::Number(number) => Kind::NumberValue(lossless_f64(number)?),
         Value::String(value) => Kind::StringValue(value.clone()),
         Value::Array(values) => Kind::ListValue(prost_types::ListValue {
-            values: values.iter().map(json_value).collect(),
+            values: values
+                .iter()
+                .map(try_json_value)
+                .collect::<Option<Vec<_>>>()?,
         }),
-        Value::Object(_) => Kind::StructValue(json_struct(value)),
+        Value::Object(_) => Kind::StructValue(try_json_struct(value)?),
     };
-    ProtoValue { kind: Some(kind) }
+    Some(ProtoValue { kind: Some(kind) })
+}
+
+fn lossless_f64(number: &serde_json::Number) -> Option<f64> {
+    let float = number.as_f64().filter(|float| float.is_finite())?;
+    if let Some(int) = number.as_u64() {
+        return (crate::saturating::integral_u64(float) == Some(int)).then_some(float);
+    }
+    if let Some(int) = number.as_i64() {
+        return (integral_i64(float) == Some(int)).then_some(float);
+    }
+    Some(float)
 }
 
 fn json_number(value: f64) -> Value {
@@ -111,5 +182,31 @@ mod tests {
         });
         assert_eq!(value, serde_json::json!(2.5));
         assert_eq!(serde_json::to_string(&value).unwrap(), "2.5");
+    }
+
+    #[test]
+    fn try_json_struct_rejects_lossy_nested_integers_and_accepts_exact_values() {
+        let exact = serde_json::json!({
+            "id": 42,
+            "ratio": 0.5,
+            "label": "18446744073709551617",
+            "nested": { "items": [-9_007_199_254_740_992_i64, 9_007_199_254_740_992_u64] }
+        });
+        let structured = try_json_struct_from_str(&exact.to_string())
+            .expect("safe numbers and digit strings must convert");
+        assert_eq!(prost_struct(&structured), exact);
+
+        assert!(
+            try_json_struct_from_str(r#"{"nested":{"items":[9007199254740993]}}"#).is_none(),
+            "nested u64 past 2^53 must be rejected"
+        );
+        assert!(
+            try_json_struct_from_str(r#"{"id":-9007199254740993}"#).is_none(),
+            "negative integer past -2^53 must be rejected"
+        );
+        assert!(
+            try_json_struct_from_str(r#"{"id":18446744073709551617}"#).is_none(),
+            "integer past u64::MAX must be rejected before Value rounds to f64"
+        );
     }
 }

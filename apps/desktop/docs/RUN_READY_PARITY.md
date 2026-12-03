@@ -28,12 +28,9 @@ apps/desktop/src/loop_service/
 │   ├── mod.rs
 │   │   ├── begin()                        Local/Upstream 路由
 │   │   ├── run_ready_defaults()           能力位
-│   │   ├── prompt_model_metadata()        prompt/工具形态与渲染选项（feature_flags 见 run_ready.rs）
-│   │   ├── model_responses()              一条事件 → 一个 wire 帧，并交给累加器
-│   │   ├── wire_response()                ModelEvent → InferenceStreamResponse（thinking 逐帧带 summarized）
-│   │   └── usage_responses()              Usage → usage + extended_usage 两帧
+│   │   └── prompt_model_metadata()        prompt/工具形态与渲染选项（feature_flags 见 run_ready.rs）
 │   └── tests.rs                           需 `run_setup` / `InferenceService` 的用例（与 mod.rs 分文件，守 long-file）
-├── response_info.rs                      canonical assistant 消息（content / tool_calls / reasoning_parts）
+├── response_info.rs                      `ResponseEncoder`：ModelEvent → 流式 wire 帧 + canonical assistant 消息（`response_info`）
 ├── run_ready.rs                          prompt_feature_flags() / summarization_config() / subagent_model_config()（自 inference 抽出，守 long-file）
 ├── handshake.rs                          agent_mode_configs（已对齐）
 └── model_vendor.rs                       vendor / prompt_version 折叠（不动）
@@ -53,8 +50,8 @@ apps/desktop/src/provider.rs               ModelEvent（thinking / signature / u
 | A1 | `summarization.background` 的 4 个字段 | 全 6 字段 | 已补：绝对阈值 10_000 + 2 个 percent + 2 个布尔 | 压缩起跑/并入阈值 | `summarization_config()` + `summarizationGrowthGuard` flag |
 | A2 | `enable_line_numbers` (41) / `use_sparse_read_line_numbers` (42) | true / true | 已补 `true / true` | Read 与附件内容的行号渲染 | `prompt_model_metadata()` + 非空 feature_flags |
 | A3 | `loop_nudge` (37) | `2 / 10 / true` | 已补 `2 / 10 / true` | 重复消息提醒 middleware | `prompt_model_metadata()` |
-| A4 | `extended_usage.context_input_tokens` (7) | 客户端消费 | proto 未声明、未发 | 压缩阈值的「已用」分母 | proto + `usage_responses()` |
-| A5 | `response_info` + thinking 的 `is_already_summarized` / `signature` / `model_name` | 有 | 已补：块级 `summarized` + canonical 消息（`response_info.rs`） | 规范化消息与 reasoning 回放 | `wire_response()` / `response_info.rs` |
+| A4 | `extended_usage.context_input_tokens` (7) | 客户端消费 | proto 未声明、未发 | 压缩阈值的「已用」分母 | proto + `response_info::usage_responses()` |
+| A5 | `response_info` + thinking 的 `is_already_summarized` / `signature` / `model_name` | 有 | 已补：块级 `summarized` + canonical 消息（`response_info.rs`） | 规范化消息与 reasoning 回放 | `response_info.rs` (`ResponseEncoder`) |
 
 ### A1 `summarization.background`
 
@@ -206,9 +203,9 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 ① summarization_config()          run_ready.rs:78-102      仅 4 个布尔/阈值字段 + 1 个测试    ✓ 已落地
 ② feature flag（1 个）+ prompt_model_metadata() inference/mod.rs:839-889                ✓ 已落地
                                               非空 feature_flags（6 键，含 `dynamicToolProfile:"final"`）+ line numbers ×2 + loop_nudge
-③ proto field 7 + usage_responses run_inference.proto:194-201 / inference/mod.rs:1180-1214   待补
+③ proto field 7 + usage_responses run_inference.proto:194-201 / response_info.rs               待补
 ④ 输出编码：thinking 块级 summarized + response_info（不碰握手）                   ✓ 已落地
-   `wire_response()` + `loop_service/response_info.rs`；`ModelEvent::ThinkingStart { summarized }`
+   `loop_service/response_info.rs` (`ResponseEncoder`)；`ModelEvent::ThinkingStart { summarized }`
 ```
 
 不进落地顺序的三项（已定稿不对齐，§C 有完整理由）：`thinking_notes`（field 20，语音口播专用，本地无消费端）、`config_fingerprint`（field 17，speculative 预写专用，本地不启用预写）、`request_compression`（field 19，省的是上行字节，本地写方向是 loopback）。`accepts_delta_invocations`（field 18）同理：省的是每轮重发前缀的上行字节，同机无收益，且需要 `delta_base` / seed / `prompt_cache_key` 整条链。`self_summary_flavor` + `self_summary_include_transcript`（field 21/22）已由 `model_vendor::self_summary_flavor` 与 `run_ready_defaults` 对齐（segment 写盘在客户端本地执行，见 `docs/protocol/aiserver-v1.md`）。
@@ -244,4 +241,4 @@ cargo test -p nsh-app-cursor-byok-next --lib canonical
 - `enable_line_numbers` 对 `<user_rules>` / skill catalog 之类非文件段落是否也有影响，只验证了 Read 结果与 `<code_selection>` / `<attached_files>` 的渲染路径。
 - `loop_nudge` 注入的提醒文本与重复判定窗口（是否跨 tool result 计数）未逐行确认，只知道 middleware 只在 `minRepetitions` 命中时追加一条消息。
 - `response_info` 的消息选择点：`7764.js` 的 `b.messages.some(...) && !responseOmitsStreamedToolCall(...)` 分支已读通，但 `hasMeaningfulResponseMessageContent` 的判定细节未逐行确认；空回合不发消息是据此推得的保守取法。
-- `assistant_part_order` / `assistant_text_parts` 目前留空：客户端对空数组的结论是「不校验分段」并按整段文本处理，与逐块重建等价；若将来上游开始下发多段文本，这两位要同步补齐。
+- `assistant_part_order` / `assistant_text_parts` 已在 `ResponseEncoder` 按客户端 `isBucketedAssistantPartOrder` 规则补齐：单段常规顺序（`reasoning* → text? → tool_call*`）保持空数组，交错多段输出（如文字 A → 工具调用 → 文字 B）按块填写 `assistant_part_order` 与 `assistant_text_parts`。

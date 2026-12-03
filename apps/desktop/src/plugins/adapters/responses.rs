@@ -378,11 +378,15 @@ fn responses_input(
                     }));
                 }
                 for tool_call in tool_calls {
+                    let arguments = match &tool_call.raw_arguments {
+                        Some(raw) => raw.clone(),
+                        None => serde_json::to_string(&tool_call.arguments)?,
+                    };
                     input.push(json!({
                         "type": "function_call",
                         "call_id": super::truncated_call_id(&tool_call.call_id),
                         "name": tool_names.alias(&tool_call.name),
-                        "arguments": serde_json::to_string(&tool_call.arguments)?,
+                        "arguments": arguments,
                     }));
                 }
             }
@@ -638,6 +642,7 @@ mod tests {
                     call_id: "call-1".into(),
                     name: "lookup".into(),
                     arguments: json!({ "q": "a" }),
+                    raw_arguments: None,
                 }],
             },
         }];
