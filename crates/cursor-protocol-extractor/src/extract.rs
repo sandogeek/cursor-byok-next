@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::merge::{
-    collect_needed_types, declaration_coverage, keep_local_loop_enums, keep_local_loop_messages,
-    keep_local_loop_services, merge_enums_by_type_name, merge_messages_by_type_name,
-    merge_services_by_type_name, normalize_type_references, reclassify_enum_fields,
-    record_empty_messages,
+    collect_needed_types, declaration_coverage, merge_enums_by_type_name,
+    merge_messages_by_type_name, merge_services_by_type_name, normalize_type_references,
+    reclassify_enum_fields, record_empty_messages,
 };
 use crate::renderer::{CopiedType, ProtoFile, generate_proto_file};
 use crate::resolver::{TypeResolver, build_alias_index, build_module_imports};
@@ -18,7 +17,7 @@ use crate::types::{
     Diagnostics, Enum, Message, Service, TypeName, is_google_pkg, is_local_loop_pkg,
     parse_type_name,
 };
-use crate::validate::{has_placeholder, validate_required_shapes};
+use crate::validate::{has_placeholder, proto_block, validate_required_shapes};
 
 /// Failures that stop an extraction run.
 #[derive(Debug, thiserror::Error)]
@@ -210,9 +209,13 @@ pub fn extract_from_sources(
         all_services.append(&mut scan.services);
     }
 
-    let messages = keep_local_loop_messages(merge_messages_by_type_name(all_messages));
-    let enums = keep_local_loop_enums(merge_enums_by_type_name(all_enums));
-    let services = keep_local_loop_services(merge_services_by_type_name(all_services));
+    // Keep every package's declarations through the merge: a `aiserver.v1`
+    // message may reference a type from another package (`anyrun.v1`, `internapi.v1`),
+    // and copying that declaration into the rendered file needs it in the index.
+    // Only `LOCAL_LOOP_PACKAGES` are rendered; the rest exist to be copied.
+    let messages = merge_messages_by_type_name(all_messages);
+    let enums = merge_enums_by_type_name(all_enums);
+    let services = merge_services_by_type_name(all_services);
     let resolver = TypeResolver::new(
         &messages,
         &enums,
@@ -464,7 +467,10 @@ fn generate_local_loop_protos(
             diag.add_shape_error(&err);
         }
         for (idx, line) in body.lines().enumerate() {
-            if has_placeholder(line) {
+            if has_placeholder(line, |name| {
+                proto_block(&body, "message", name).is_some()
+                    || proto_block(&body, "enum", name).is_some()
+            }) {
                 diag.add_placeholder_hit(format!("{pkg_name}:{}: {}", idx + 1, line.trim()));
             }
         }

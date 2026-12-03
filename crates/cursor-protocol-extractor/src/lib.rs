@@ -13,7 +13,7 @@ mod validate;
 
 pub use compact::{
     CompactIndex, CompactPendingMessage, CompactSchema, parse_compact_field,
-    parse_compact_field_with_diagnostics, parse_compact_schema_array,
+    parse_compact_schema_array,
 };
 pub use error::Error;
 pub use extract::{

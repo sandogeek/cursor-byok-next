@@ -9,9 +9,11 @@
 下文 `daemon.cjs` 指 `extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs`，`workbench` 指 `out/vs/workbench/workbench.desktop.main.js`。
 两个 bundle 都是压缩后的长行文件，同一行可能包含多个声明，行号按 `Cursor 3.30.14` 计。
 
+> 本仓库 `protocols/cursor/*.proto` 已按 Cursor `3.32.25` 重新提取；正文里指向**仓库 proto** 的行号随之漂移，以文件内容为准；指向 bundle 的行号仍按 `3.30.14` 计。
+
 ## 结论
 
-1. `aiserver.v1.InferenceService` 有 **7 个方法**，5 个 bundle 共 6 处声明一致。本仓库 `protocols/cursor/aiserver_v1.proto:58435` 已是完整 7 方法版本（`// Source: … (var: T7S)`），**不再缺 service 块**。
+1. `aiserver.v1.InferenceService` 有 **7 个方法**，5 个 bundle 共 6 处声明一致。本仓库 `protocols/cursor/aiserver_v1.proto:64131` 已是完整 7 方法版本（`// Source: … (var: T7S)`），**不再缺 service 块**。
 2. local loop 的推理主链路是 **`RunInference`（bidi）**。业务代码里只有一处 `client.runInference(...)`；`RunInferenceSSE` / `RunInferencePoll` 没有具名调用点，是传输层按 HTTP/2 是否可用做的**方法重映射**。
 3. 三条路径共用同一套客户端帧：**读方向**在 `RunInference` / `RunInferenceSSE` / `RunInferencePoll` 之间切换；**http1 降级路径的写方向统一折算成 `BidiService/BidiAppend`**，靠 `x-request-id` 与读流关联。http2 路径下写方向是真正的双向流，不经过 `BidiAppend`。
 4. BYOK 只需实现 `RunInferenceSSE` + `BidiAppend`，是因为服务端返回 `GetServerConfigResponse.http2_config = FORCE_ALL_DISABLED`（`1`）：客户端因此不建 http2 local loop transport，`RunInference` 被重映射为 `RunInferenceSSE`。
@@ -259,21 +261,21 @@ agent-host daemon（数据面）
 
 ```text
 protocols/cursor/
-├── aiserver_v1.proto   58592 行；40 service / 5910 message
-│   ├── service InferenceService             58435-58443   ← 7 方法，已完整
-│   ├── RunInferenceClientMessage            41145-41158   ← 10 分支 oneof
-│   ├── RunInferenceServerMessage            41503-41511   ← 5 分支 oneof
-│   ├── InferenceStreamRequest               26314-26345   ← 30 field
-│   ├── InferenceStreamResponse              26348-26363   ← 12 field
-│   ├── BidiAppendRequest / BidiRequestId    4268 / 4293
-│   └── GetServerConfigResponse               21401
-│       └── agent_url_config = 27             21428
-└── agent_v1.proto      12026 行；本节链路只用到 `agent.v1.Bidi*` 的跨包副本（2565-2580）
+├── aiserver_v1.proto   64288 行；40 service / 6447 message
+│   ├── service InferenceService             64131-64139   ← 7 方法，已完整
+│   ├── RunInferenceClientMessage            45096-45111   ← 10 分支 oneof
+│   ├── RunInferenceServerMessage            45485-45494   ← 5 分支 oneof
+│   ├── InferenceStreamRequest               28497-28529   ← 30 field
+│   ├── InferenceStreamResponse              28532-28547   ← 12 field
+│   ├── BidiAppendRequest / BidiRequestId    4359 / 4384
+│   └── GetServerConfigResponse               22578
+│       └── agent_url_config = 27             22605
+└── agent_v1.proto      12475 行；本节链路只用到 `agent.v1.Bidi*` 的跨包副本（2678-2694）
 ```
 
 | 项 | 本仓库 | 上游 `cursor-byok` | 本机 Cursor 3.30.14 |
 | --- | --- | --- | --- |
-| `service InferenceService` | 7 方法（58435） | `aiserver_v1.proto:44725` 仍是 3 方法旧快照（45021 行版本） | 7 方法 |
+| `service InferenceService` | 7 方法（64131） | `aiserver_v1.proto:44725` 仍是 3 方法旧快照（45021 行版本） | 7 方法 |
 | `RunInference*` message | 全在 `aiserver_v1.proto`，字段号与客户端一致 | 另建 `run_inference.proto`（939 行，87 message / 12 enum / 0 service）承载同一批 message | — |
 | 新字段 | `InferenceStreamRequest` 30 field（含 `automation_conversation_call=30`）、`RunInferenceRunRequest` 23 field（含 26/27） | 29 / 21 field，落后一个版本 | 与仓库一致 |
 | proto 编译 | `crates/cursor-capture/build.rs` 用 protox 动态编译 `agent_v1` + `aiserver_v1`，未定义类型自动降级为 `bytes`；`apps/desktop` 尚未引入 prost | `server/build.rs:7-11` 编译 `agent_v1` + `run_inference`，`aiserver_v1` 只做字符串断言 | — |

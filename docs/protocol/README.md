@@ -210,6 +210,8 @@ oneof 类型每个分支单独一行，并额外标注它在客户端侧触发�
 
 带 bundle 证据的文档开头写一行证据版本（应用版本 / commit / build 时间，以及 `daemon.cjs`、`workbench` 指哪个文件），因为压缩变量名与行号会随版本失效。见 `cursor-inference-service.md` 开头。
 
+`protocols/cursor/*.proto` 按 Cursor `3.32.25` 重新提取；文档里指向这两个文件的行号按各自记录的证据版本计，重新提取后以文件内容为准。
+
 ## 禁止
 
 - 不贴真实 token、cookie、账号邮箱、企业域名。

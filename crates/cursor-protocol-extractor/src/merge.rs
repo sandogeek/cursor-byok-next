@@ -1,4 +1,4 @@
-//! Merge duplicate declarations and keep local-loop packages only.
+//! Merge duplicate declarations and track the types each package needs.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -15,33 +15,6 @@ const FIELD_COUNT_WEIGHT: i32 = 10;
 /// the declaration that modelled the wire shape more closely.
 const MAP_FIELD_WEIGHT: i32 = 2;
 const ONEOF_FIELD_WEIGHT: i32 = 1;
-
-/// Keeps only messages the local loop compiles or serves.
-#[must_use]
-pub fn keep_local_loop_messages(messages: Vec<Message>) -> Vec<Message> {
-    messages
-        .into_iter()
-        .filter(|message| is_local_loop_pkg(&message.package) || is_google_pkg(&message.package))
-        .collect()
-}
-
-/// Keeps only enums the local loop compiles or serves.
-#[must_use]
-pub fn keep_local_loop_enums(enums: Vec<Enum>) -> Vec<Enum> {
-    enums
-        .into_iter()
-        .filter(|item| is_local_loop_pkg(&item.package) || is_google_pkg(&item.package))
-        .collect()
-}
-
-/// Keeps only services the local loop serves.
-#[must_use]
-pub fn keep_local_loop_services(services: Vec<Service>) -> Vec<Service> {
-    services
-        .into_iter()
-        .filter(|service| is_local_loop_pkg(&service.package))
-        .collect()
-}
 
 /// A declaration that can be deduplicated by its fully-qualified name.
 trait NamedDeclaration {
@@ -286,10 +259,10 @@ pub fn sorted_dedup(mut values: Vec<String>) -> Vec<String> {
     values
 }
 
-/// Records messages that parsed with no fields.
+/// Records messages the local loop renders that parsed with no fields.
 pub fn record_empty_messages(diag: &mut Diagnostics, messages: &[Message]) {
     for message in messages {
-        if message.fields.is_empty() {
+        if message.fields.is_empty() && is_local_loop_pkg(&message.package) {
             diag.add_empty_message(message.type_name.clone());
         }
     }

@@ -29,7 +29,7 @@ use crate::resolver::{ModuleStart, module_start_by_id};
 use crate::types::{
     Diagnostics, Enum, EnumValue, Field, FieldKind, FieldNumber, Message, Method, MethodKind,
     Service, TypeName, TypeToken, ValueKind, google_well_known, is_field_name, is_google_pkg,
-    is_ident, is_local_loop_pkg, looks_like_package_name, parse_type_name,
+    is_ident, looks_like_package_name, parse_type_name,
 };
 
 #[derive(Debug, Default)]
@@ -95,8 +95,34 @@ fn scan_has_protocol(scan: &BundleScan) -> bool {
 }
 
 fn scan_source_once(source: &str) -> BundleScan {
+    // Bundles are shipped as CommonJS, but Cursor embeds whole ESM chunks
+    // (extension code) inside them; parsing that chunk as CJS turns every
+    // `import` into a parse error and loses the declarations around it. Parse
+    // CJS first and only pay for a module parse when the first pass reports
+    // errors: the module reading is then the one that keeps the most
+    // declarations with the fewest errors.
+    let script = scan_once_with(source, SourceType::cjs());
+    if script.diagnostics.parse_error_count() == 0 {
+        return script;
+    }
+    let module = scan_once_with(source, SourceType::mjs());
+    if module.diagnostics.parse_error_count() < script.diagnostics.parse_error_count()
+        || (module.diagnostics.parse_error_count() == script.diagnostics.parse_error_count()
+            && declaration_count(&module) > declaration_count(&script))
+    {
+        module
+    } else {
+        script
+    }
+}
+
+fn declaration_count(scan: &BundleScan) -> usize {
+    scan.messages.len() + scan.enums.len() + scan.services.len()
+}
+
+fn scan_once_with(source: &str, source_type: SourceType) -> BundleScan {
     let allocator = Allocator::new();
-    let parsed = Parser::new(&allocator, source, SourceType::cjs()).parse();
+    let parsed = Parser::new(&allocator, source, source_type).parse();
     let mut visitor = Scanner {
         source,
         scan: BundleScan::default(),
@@ -145,7 +171,8 @@ impl Scanner<'_> {
         self.qualify_late_prefixes();
         let compact_enums = std::mem::take(&mut self.scan.enums);
         let pending = std::mem::take(&mut self.pending_compact);
-        let compact_messages = finish_compact_messages(pending, &compact_enums);
+        let compact_messages =
+            finish_compact_messages(pending, &compact_enums, &mut self.scan.diagnostics);
         self.scan.enums = compact_enums;
         for message in compact_messages {
             self.push_message(message);
@@ -168,19 +195,7 @@ impl Scanner<'_> {
         }
     }
 
-    fn keep_type(type_name: &str) -> bool {
-        let package = parse_type_name(type_name).package;
-        is_local_loop_pkg(&package) || is_google_pkg(&package)
-    }
-
-    fn keep_package(pkg: &str) -> bool {
-        is_local_loop_pkg(pkg)
-    }
-
     fn push_message(&mut self, message: Message) {
-        if !Self::keep_type(&message.type_name) {
-            return;
-        }
         if let Some(&index) = self.message_index.get(&message.type_name) {
             let existing = &mut self.scan.messages[index];
             if existing.var_name.is_empty() && !message.var_name.is_empty() {
@@ -198,9 +213,6 @@ impl Scanner<'_> {
     }
 
     fn push_enum(&mut self, item: Enum) {
-        if !item.package.is_empty() && !Self::keep_type(&item.type_name) {
-            return;
-        }
         if let Some(&index) = self.enum_index.get(&item.type_name) {
             let existing = &mut self.scan.enums[index];
             if existing.var_name.is_empty() && !item.var_name.is_empty() {
@@ -218,9 +230,6 @@ impl Scanner<'_> {
     }
 
     fn push_service(&mut self, service: Service) {
-        if !Self::keep_type(&service.type_name) {
-            return;
-        }
         if self.service_index.contains_key(&service.type_name) {
             return;
         }
@@ -480,20 +489,29 @@ impl Scanner<'_> {
     }
 
     fn handle_new_field_list(&mut self, call: &CallExpression<'_>) {
+        // `newFieldList` is only a schema declaration inside a message class.
+        // protobuf's own runtime also calls it on a field it built at runtime
+        // (`newFieldList([s]).list()[0]`), and that array is not a schema.
+        let Some((type_name, var_name, internal_name, start)) = self.enclosing_message() else {
+            return;
+        };
         let Some(fields_expr) = call.arguments.first().and_then(argument_expr) else {
             return;
         };
         let fields = self.extract_fields_from_expr(fields_expr);
-        let Some(class) = self.current_class.as_ref() else {
-            return;
-        };
-        let Some(type_name) = self.class_type_name().map(str::to_owned) else {
-            return;
-        };
-        let var_name = class.var_name.clone();
-        let internal_name = class.internal_name.clone();
-        let start = class.start;
         self.record_message(&type_name, &var_name, &internal_name, fields, start);
+    }
+
+    /// The class being visited, with the type name its message already declared.
+    fn enclosing_message(&self) -> Option<(String, String, String, u32)> {
+        let class = self.current_class.as_ref()?;
+        let type_name = self.class_type_name()?.to_owned();
+        Some((
+            type_name,
+            class.var_name.clone(),
+            class.internal_name.clone(),
+            class.start,
+        ))
     }
 
     fn qualify_late_prefixes(&mut self) {
@@ -503,9 +521,6 @@ impl Scanner<'_> {
             let Some(pkg) = resolve_compact_package_expr(&pkg_expr, pos, &prefixes) else {
                 continue;
             };
-            if !Self::keep_package(&pkg) {
-                continue;
-            }
             let Some(&index) = self.enum_by_pos.get(&pos) else {
                 continue;
             };
@@ -529,12 +544,6 @@ impl Scanner<'_> {
         let mut enum_index = HashMap::new();
         let mut enum_by_pos = HashMap::new();
         for item in self.scan.enums.drain(..) {
-            if !(is_local_loop_pkg(&item.package)
-                || is_google_pkg(&item.package)
-                || item.package.is_empty())
-            {
-                continue;
-            }
             enum_index.insert(item.type_name.clone(), kept.len());
             enum_by_pos.insert(item.pos, kept.len());
             kept.push(item);
@@ -580,11 +589,6 @@ impl Scanner<'_> {
             return;
         };
         let pkg = resolve_compact_package_expr(&pkg_expr, call.span.start, &self.compact_prefixes);
-        if let Some(pkg) = &pkg
-            && !Self::keep_package(pkg)
-        {
-            return;
-        }
         let values = call
             .arguments
             .get(3)
@@ -748,9 +752,6 @@ impl Scanner<'_> {
         else {
             return;
         };
-        if !Self::keep_package(&pkg) {
-            return;
-        }
         let type_name = format!("{pkg}.{short_name}");
         if self
             .pending_compact

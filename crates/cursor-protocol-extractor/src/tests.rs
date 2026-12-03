@@ -328,11 +328,108 @@ var Keep=n.makeMessageType("agent.v1.Keep",()=>[]);
 
 #[test]
 fn real_unknown_prefixed_field_names_are_not_placeholders() {
+    let nothing_declared = |_: &str| false;
     assert!(!has_placeholder(
-        "  string unknown_tool_error_template = 1;"
+        "  string unknown_tool_error_template = 1;",
+        nothing_declared
     ));
-    assert!(has_placeholder("  string unknown = 1;"));
-    assert!(has_placeholder("  bytes field_12 = 12;"));
+    assert!(has_placeholder("  string unknown = 1;", nothing_declared));
+    assert!(has_placeholder("  bytes field_12 = 12;", nothing_declared));
+    // A oneof case can legitimately be called `unknown`; the placeholder
+    // signature only counts while its type is undeclared in the file.
+    assert!(has_placeholder("  Unknown unknown = 10;", nothing_declared));
+    assert!(!has_placeholder("  Unknown unknown = 10;", |name| name == "Unknown"));
+}
+
+#[test]
+fn module_syntax_inside_a_bundle_keeps_its_declarations() {
+    // Cursor embeds ESM chunks in an otherwise CommonJS bundle. Read as CJS,
+    // the `import` is a parse error and its chunk loses declarations; the
+    // module reading must win.
+    const BUNDLE: &str = r#"
+import { useState } from 'react';
+var Keep=n.makeMessageType("agent.v1.Keep",()=>[{no:1,name:"id",kind:"scalar",T:9}]);
+"#;
+    let scan = scan_source(BUNDLE);
+    assert_eq!(scan.diagnostics.parse_error_count(), 0);
+    assert!(
+        scan.messages
+            .iter()
+            .any(|message| message.type_name == "agent.v1.Keep")
+    );
+}
+
+#[test]
+fn new_field_list_outside_a_message_class_is_not_a_schema() {
+    // protobuf's own runtime builds a field list from a runtime field object;
+    // that array is not a message's field schema and must not be reported as a
+    // skipped field.
+    const BUNDLE: &str = r"
+function dQd(e,t){let r;return{typeName:t,get field(){return e.util.newFieldList([s]).list()[0]},runtime:e}}
+";
+    let scan = scan_source(BUNDLE);
+    assert_eq!(scan.diagnostics.skipped_field_objects, 0);
+    assert!(scan.messages.is_empty());
+}
+
+#[test]
+fn compact_map_values_may_reference_another_declaration() {
+    const BUNDLE: &str = r#"
+P="agent.v1.";
+class Base{static $p(){return P}}
+class A extends Base{static $(){return["Holder|1 items 9,#0",B]}}
+class B extends Base{static $(){return["Item|1 id 9"]}}
+"#;
+    let scan = scan_source(BUNDLE);
+    assert!(
+        scan.diagnostics.unrecognized_inputs.is_empty(),
+        "{:?}",
+        scan.diagnostics.unrecognized_inputs
+    );
+    let holder = scan
+        .messages
+        .iter()
+        .find(|message| message.type_name == "agent.v1.Holder")
+        .expect("holder");
+    let items = field_by_name(&holder.fields, "items").expect("items");
+    assert_eq!(items.map_value_kind, ValueKind::Message);
+    assert_eq!(
+        items.map_value_t,
+        Some(TypeToken::Named("agent.v1.Item".into()))
+    );
+}
+
+#[test]
+fn compact_refs_without_a_schema_entry_are_reported() {
+    const BUNDLE: &str = r#"
+P="agent.v1.";
+class Base{static $p(){return P}}
+class A extends Base{static $(){return["Holder|1 items 9,#3"]}}
+"#;
+    let scan = scan_source(BUNDLE);
+    assert!(
+        scan.diagnostics
+            .unrecognized_inputs
+            .iter()
+            .any(|item| item.contains("`#3`")),
+        "{:?}",
+        scan.diagnostics.unrecognized_inputs
+    );
+}
+
+#[test]
+fn compact_enum_value_names_are_decoded_before_prefixing() {
+    // The name is split with a JS line continuation inside its string literal;
+    // that continuation is not part of the name, and `CC` is one acronym.
+    let values = crate::compact::extract_compact_enum_values(
+        "[[0,\"AGENT_HOST_C\\\nC_PLUGIN_SOURCE_TYPE_UNSPECIFIED\"],[1,\"AGENT_HOST_CC_PLUGIN_SOURCE_TYPE_URL\"]]",
+        "AgentHostCCPluginSourceType",
+    );
+    assert_eq!(
+        values[0].name,
+        "AGENT_HOST_CC_PLUGIN_SOURCE_TYPE_UNSPECIFIED"
+    );
+    assert_eq!(values[1].name, "AGENT_HOST_CC_PLUGIN_SOURCE_TYPE_URL");
 }
 
 #[test]
@@ -843,15 +940,17 @@ var Ads={typeName:"aiserver.v1.InAppAdService",methods:{ping:{name:"Ping",I:Keep
             .iter()
             .any(|message| message.type_name == "agent.v1.Keep")
     );
-    assert!(
-        !result
-            .messages
-            .iter()
-            .any(|message| message.type_name.contains("origin.v1"))
-    );
+    // Other packages stay in the index as copy sources for local-loop types,
+    // but no file of theirs is rendered.
     assert!(result.files.contains_key("agent_v1.proto"));
     assert!(result.files.contains_key("aiserver_v1.proto"));
     assert!(!result.files.keys().any(|name| name.contains("origin")));
+    for body in result.files.values() {
+        assert!(
+            !body.contains("origin.v1.Drop"),
+            "origin leaked into a file"
+        );
+    }
 }
 
 impl super::BundleScan {

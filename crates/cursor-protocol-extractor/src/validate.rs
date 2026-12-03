@@ -111,10 +111,29 @@ fn require_field(file: &str, block: &str, field: &str, message: &str) -> Result<
     }
 }
 
-/// Whether a rendered proto line is a placeholder the extractor could not fill.
+/// The type and name of a rendered field that looks like an extractor
+/// placeholder, if any.
+///
+/// The name half is a placeholder signature (`field_N`, `unknown`); whether the
+/// line really is a placeholder depends on its type being undeclared in the
+/// same file, which only the caller can see.
 #[must_use]
-pub fn has_placeholder(line: &str) -> bool {
-    placeholder().is_match(line)
+pub fn placeholder_field(line: &str) -> Option<(&str, &str)> {
+    let captures = placeholder().captures(line)?;
+    Some((captures.get(1)?.as_str(), captures.get(2)?.as_str()))
+}
+
+/// Whether a rendered proto line is a placeholder the extractor could not fill.
+///
+/// `declares` answers whether a type name has a declaration in the rendered
+/// file: `unknown` is a legitimate oneof case name, so the signature alone is
+/// not enough to call the line a placeholder.
+#[must_use]
+pub fn has_placeholder(line: &str, declares: impl Fn(&str) -> bool) -> bool {
+    let Some((field_type, field_name)) = placeholder_field(line) else {
+        return false;
+    };
+    field_name.starts_with("field_") || !declares(crate::ast::last_segment(field_type))
 }
 
 /// Returns the braced body of `kind name` in a rendered proto file.
@@ -169,7 +188,7 @@ fn run_inference_sse() -> &'static Regex {
 fn placeholder() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^\s*(optional\s+|repeated\s+)?[A-Za-z_][A-Za-z0-9_.<>]*\s+(field_\d+|unknown)\s*=\s*\d+\s*;")
+        Regex::new(r"^\s*(?:optional\s+|repeated\s+)?([A-Za-z_][A-Za-z0-9_.<>]*)\s+(field_\d+|unknown)\s*=\s*\d+\s*;")
             .expect("the placeholder pattern is a compile-time constant")
     })
 }

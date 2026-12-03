@@ -131,6 +131,12 @@ done
     -output "$TEMP_DIR"
 )
 
+# `run_inference.proto` is a hand-maintained local-loop subset, not extractor
+# output: carry it over so replacing the output directory does not delete it.
+if [[ -f "$OUTPUT_DIR/run_inference.proto" ]]; then
+  cp "$OUTPUT_DIR/run_inference.proto" "$TEMP_DIR/run_inference.proto"
+fi
+
 if [[ -e "$OUTPUT_DIR" ]]; then
   BACKUP_DIR="$(mktemp -d "$OUTPUT_PARENT/.${OUTPUT_BASENAME}.backup.XXXXXX")"
   rmdir "$BACKUP_DIR"

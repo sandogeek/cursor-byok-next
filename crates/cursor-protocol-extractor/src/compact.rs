@@ -147,7 +147,7 @@ pub fn parse_compact_schema_array(
     let type_refs = parse_compact_type_refs(rest.trim());
     let mut fields = Vec::new();
     for part in parts {
-        match parse_compact_field_with_diagnostics(part.trim(), diag) {
+        match parse_compact_field(part.trim()) {
             Ok(field) => {
                 diag.add_parsed_field();
                 fields.push(field);
@@ -231,20 +231,6 @@ pub fn parse_compact_type_refs(rest: &str) -> Vec<String> {
 /// Returns [`Error::Field`] when the entry is not `no name type`, when `no` is
 /// not a proto field number, or when `name` is not a valid field name.
 pub fn parse_compact_field(spec: &str) -> Result<Field, Error> {
-    parse_compact_field_with_diagnostics(spec, &mut Diagnostics::default())
-}
-
-/// [`parse_compact_field`], reporting a non-scalar map value type in `diag`
-/// (the compact syntax has no way to spell a non-map message value), so Strict
-/// runs can reject it.
-///
-/// # Errors
-///
-/// Same as [`parse_compact_field`].
-pub fn parse_compact_field_with_diagnostics(
-    spec: &str,
-    diag: &mut Diagnostics,
-) -> Result<Field, Error> {
     let invalid = || Error::Field(format!("invalid compact field: {spec}"));
     let mut parts = spec.splitn(3, char::is_whitespace);
     let no = parts.next().ok_or_else(invalid)?;
@@ -270,12 +256,9 @@ pub fn parse_compact_field_with_diagnostics(
         field.kind = FieldKind::Map;
         let scalar = compact_scalar(key).ok_or_else(invalid)?;
         field.map_key = Some(scalar);
+        // A map value may name another declaration (`#n` here, resolved once
+        // the schema's type refs are known), so a non-scalar token is not drift.
         let (kind, token) = compact_value_token(value);
-        if kind != ValueKind::Scalar {
-            diag.add_unrecognized_input(&format!(
-                "compact map value `{value}` on `{name}` is not a scalar type"
-            ));
-        }
         field.map_value_kind = kind;
         field.map_value_t = Some(token);
         return Ok(field);
@@ -352,35 +335,66 @@ pub fn compact_type_index(pending: &[CompactPendingMessage], enums: &[Enum]) -> 
     index
 }
 
+/// Replaces every `#n` type reference in `fields` with the type it names.
+///
+/// A map value may be a declaration reference (`#n`), so it is expanded exactly
+/// like a singular field's type. An index that no `type_refs` entry covers is
+/// recorded on `diag`: that is bundle drift, not a type this schema declares.
 pub fn qualify_compact_fields(
     fields: &mut [Field],
     type_refs: &[String],
     pkg: &str,
     index: &CompactIndex,
+    diag: &mut Diagnostics,
 ) {
-    let qualify = |token: Option<TypeToken>| match token {
-        Some(TypeToken::Named(type_ref)) if type_ref.starts_with('#') => {
-            let target = type_ref
-                .trim_start_matches('#')
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| type_refs.get(i));
-            match target {
-                Some(resolved) => Some(TypeToken::Named(qualify_compact_type_ref(
-                    resolved, pkg, index,
-                ))),
-                None => Some(TypeToken::Named(type_ref)),
+    for field in fields {
+        let token = if field.kind == FieldKind::Map {
+            field.map_value_t.take()
+        } else {
+            field.type_token.take()
+        };
+        match expand_compact_token(token, type_refs, pkg, index) {
+            Ok(expanded) => {
+                if field.kind == FieldKind::Map {
+                    field.map_value_t = expanded;
+                } else {
+                    field.type_token = expanded;
+                }
+            }
+            Err(unresolved) => {
+                diag.add_unrecognized_input(&format!(
+                    "compact type ref `{unresolved}` on `{}` has no schema entry",
+                    field.name
+                ));
             }
         }
-        other => other,
-    };
-    for field in fields {
-        if field.kind == FieldKind::Map {
-            field.map_value_t = qualify(field.map_value_t.take());
-        } else {
-            field.type_token = qualify(field.type_token.take());
-        }
     }
+}
+
+/// Expands one `#n` token; returns the token itself when the index is missing.
+fn expand_compact_token(
+    token: Option<TypeToken>,
+    type_refs: &[String],
+    pkg: &str,
+    index: &CompactIndex,
+) -> Result<Option<TypeToken>, String> {
+    let Some(TypeToken::Named(type_ref)) = token else {
+        return Ok(token);
+    };
+    if !type_ref.starts_with('#') {
+        return Ok(Some(TypeToken::Named(type_ref)));
+    }
+    let Some(resolved) = type_ref
+        .trim_start_matches('#')
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| type_refs.get(i))
+    else {
+        return Err(type_ref);
+    };
+    Ok(Some(TypeToken::Named(qualify_compact_type_ref(
+        resolved, pkg, index,
+    ))))
 }
 
 #[must_use]
@@ -444,13 +458,18 @@ fn parse_enum_pair(text: &str, start: usize) -> Option<(i32, String, usize)> {
     let inner = rest[1..end].trim();
     let (no, name) = inner.split_once(',')?;
     let no = no.trim().parse::<i32>().ok()?;
-    let name = name
-        .trim()
-        .trim_matches(|c| c == '"' || c == '\'')
-        .to_string();
+    // The pair is read from the bundle's source text, where a long value name
+    // may be split with a JS line continuation (`\<newline>`) inside its
+    // string literal. That continuation is not part of the name.
+    let name = name.trim().trim_matches(|c| c == '"' || c == '\'');
+    let name = name.replace("\\\r\n", "").replace("\\\n", "");
     Some((no, name, start + end + 1))
 }
 
+/// The prefix a compact enum's short value names carry: the enum's own name in
+/// screaming snake case. A new word starts at an uppercase letter that follows
+/// a lowercase letter or a digit, or that follows an uppercase letter and is
+/// itself followed by a lowercase one — so acronyms (`CC`, `MCP`) stay whole.
 #[must_use]
 pub fn compact_enum_prefix(short_name: &str) -> String {
     let name = crate::ast::last_segment(short_name);
@@ -458,11 +477,20 @@ pub fn compact_enum_prefix(short_name: &str) -> String {
         return String::new();
     }
     let mut prefix = String::with_capacity(name.len() + 4);
-    for (i, ch) in name.chars().enumerate() {
-        if i > 0 && ch.is_ascii_uppercase() {
-            prefix.push('_');
+    let mut chars = name.chars().peekable();
+    let mut previous: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        if ch.is_ascii_uppercase() {
+            let after_lower_or_digit =
+                previous.is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit());
+            let after_acronym = previous.is_some_and(|prev| prev.is_ascii_uppercase())
+                && chars.peek().is_some_and(char::is_ascii_lowercase);
+            if after_lower_or_digit || after_acronym {
+                prefix.push('_');
+            }
         }
         prefix.push(ch);
+        previous = Some(ch);
     }
     prefix.push('_');
     prefix.make_ascii_uppercase();
@@ -472,11 +500,12 @@ pub fn compact_enum_prefix(short_name: &str) -> String {
 pub fn finish_compact_messages(
     mut pending: Vec<CompactPendingMessage>,
     enums: &[Enum],
+    diag: &mut Diagnostics,
 ) -> Vec<Message> {
     let index = compact_type_index(&pending, enums);
     for item in &mut pending {
         let CompactPendingMessage { msg, type_refs } = item;
-        qualify_compact_fields(&mut msg.fields, type_refs, &msg.package, &index);
+        qualify_compact_fields(&mut msg.fields, type_refs, &msg.package, &index, diag);
     }
     pending.into_iter().map(|item| item.msg).collect()
 }

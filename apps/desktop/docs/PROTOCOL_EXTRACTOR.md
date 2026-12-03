@@ -1,7 +1,7 @@
 # 移植记录：协议提取器（Go extractor → Rust + oxc）
 
 上游实现：`cursor-byok/support/cursor-protocol-extractor/extractor/`（3698 行 Go，含单测）。
-本移植：`crates/cursor-protocol-extractor/`（约 4450 行 Rust，含单测）。
+本移植：`crates/cursor-protocol-extractor/`（约 6100 行 Rust，含单测）。
 
 范围只有一件事：**从已安装 Cursor 的 JS bundle 抽出 local loop 需要的 protobuf 协议**。不移植 Go 代码生成（`scripts/generate.sh` / `protoc-gen-go`），不提取 `origin.v1` / `git_forge.v1` / `anyrun.v1` 等无关包。
 
@@ -24,20 +24,20 @@ cursor-byok/support/cursor-protocol-extractor/
 
 crates/cursor-protocol-extractor/
 ├── src/
-│   ├── lib.rs              81 行  模块声明与 `extract_from_files` 入口
-│   ├── main.rs             87 行  CLI（无 prettier）
+│   ├── lib.rs              82 行  模块声明与 `extract_from_files` 入口
+│   ├── main.rs             85 行  CLI（无 prettier）
 │   ├── error.rs            52 行  带 `#[source]` 的提取器错误
-│   ├── types.rs           660 行  领域类型 + 诊断
-│   ├── ast.rs             234 行  oxc 节点取值（每个辅助函数 `#[must_use]`）
-│   ├── scan.rs           1083 行  oxc Visit：消息 / 枚举 / 服务 / 模块
-│   ├── compact.rs         465 行  $() 字符串 schema（仍按文本解析）
+│   ├── types.rs           958 行  领域类型 + 诊断
+│   ├── ast.rs             240 行  oxc 节点取值（每个辅助函数 `#[must_use]`）
+│   ├── scan.rs           1118 行  oxc Visit：消息 / 枚举 / 服务 / 模块
+│   ├── compact.rs         511 行  $() 字符串 schema（仍按文本解析）
 │   ├── resolver.rs        497 行  符号解析
-│   ├── merge.rs           381 行  合并、归一化、包裁剪
-│   ├── extract.rs         446 行  流水线 + 只生成 agent/aiserver + 原子写
-│   ├── renderer.rs        452 行  proto3 文本
-│   ├── validate.rs        126 行  Agent / Inference 形状（按块匹配）
-│   └── tests.rs           613 行  对齐上游测试 + 包裁剪 + 诊断/写入
-└── scripts/extract.sh           扫描 Cursor.app，原子替换输出
+│   ├── merge.rs           351 行  合并、归一化、包裁剪
+│   ├── extract.rs         602 行  流水线 + 只生成 agent/aiserver + 原子写
+│   ├── renderer.rs        453 行  proto3 文本
+│   ├── validate.rs        194 行  Agent / Inference 形状（按块匹配）
+│   └── tests.rs           965 行  对齐上游测试 + 包裁剪 + 诊断/写入
+└── scripts/extract.sh     150 行  扫描 Cursor.app，原子替换输出
 ```
 
 行数为 `wc -l` 实测，两侧都含测试。
@@ -50,11 +50,11 @@ crates/cursor-protocol-extractor/
 |---|---|---|---|---|
 | 1 | 语言 | Go + 大量正则扫 bundle 文本 | Rust + oxc AST（`CallExpression` / `Class` / `ObjectExpression`） | 用户要求 Rust；AST 对工厂调用、类、赋值比正则稳 |
 | 2 | compact schema | 正则找 `static $(){return[`，再切字符串 | 仍按字符串解析 `$()` 数组（`compact.rs`） | schema 本身是 `"Type\|1 name 9\|..."` 文本，不是 JS 对象；oxc 只能定位数组，字段编码还是上游规则 |
-| 3 | 输出包 | 扫到的每个 `*.vN` 都写一份 proto | **只写 `agent.v1` 与 `aiserver.v1`** | local loop 编译的是 `agent_v1.proto` + `run_inference.proto`；生成文件上校验 Bidi / Agent 必要形状 |
+| 3 | 输出包 | 扫到的每个 `*.vN` 都写一份 proto | **只渲染 `agent.v1` 与 `aiserver.v1`**；其他包的声明留在合并索引里当复制来源 | local loop 编译的是 `agent_v1.proto` + `run_inference.proto`；但 `aiserver.v1` 会引用 `anyrun.v1` / `internapi.v1` 的类型，先裁掉就没法复制，只能留下未解析引用 |
 | 4 | prettier | 默认把 Cursor bundle 拷到临时文件再 format | 不 format | 本仓库不改 Cursor 安装目录；oxc 直接吃压缩 JS；格式化不是提取正确性门槛 |
 | 5 | proto 语法校验 | `jhump/protoreflect` 解析全部生成文件 | 不跑完整 proto parser；校验生成输出上的 Agent / Inference 必要形状 + 占位字段 | 本步没有 vendored protoc；形状检查按 message/service 花括号块匹配，避免跨声明误中 |
 | 6 | Go 代码生成 | `scripts/generate.sh` → `protoc-gen-go` | 不做 | nsh 后续用 prost，不需要 Go 包 |
-| 7 | 跨包复制 | 所有外部类型复制进当前包 | 只在 `agent.v1` / `aiserver.v1` 之间复制；Google well-known 走 import | 无关包被裁掉后没有复制来源；well-known 保持官方 proto |
+| 7 | 跨包复制 | 所有外部类型复制进当前包 | 只有 `agent.v1` / `aiserver.v1` 会渲染；渲染时把这两个文件引用到的其他包声明复制进来，Google well-known 走 import | 不渲染无关包，但引用仍然存在；保留复制来源才能让 `aiserver.v1` 不出现未解析类型 |
 | 8 | webpack 碎片输入 | 正则匹配 `1:(e,t,n)=>{...}` | 解析失败且看起来像模块表时包一层 `({ ... })` 再 parse；包装后声明变少或错误变多则回退 | oxc 不能把 `1:(e,t,n)=>{}` 当合法 Program；包装成对象字面量后数字键仍能当模块边界 |
 | 9 | 后置包前缀 | 正则全局扫 `X="aiserver.v1."`，按距离回填 | 先暂存短名枚举，扫完再用最近前缀补全 | compact 测试里 `__protoPackage117="aiserver.v1."` 写在 `enumType(...)` 之后 |
 | 10 | 工作区 | 独立 Go module | 仓库根 `[workspace]`：`apps/desktop` + 本 crate | extractor 不进 nsh 运行时；桌面 crate 不再自带 workspace |
@@ -78,6 +78,12 @@ crates/cursor-protocol-extractor/
 | 28 | 发布失败的错误 | 回滚失败会覆盖最初的发布错误 | `ExtractError::Publish` 同时保留 `source`（发布失败）、`rollback`（回滚失败）与 `backup`（旧内容所在目录）；清理失败作为附加 note，绝不替换原因 | 错误链必须保留“为什么没发布成功”，否则日志只剩“回滚也失败了” |
 | 29 | 临时目录与旧 backup 清理 | `defer os.RemoveAll` 与 `let _ =` 静默 | 发布成功后的清理失败作为 `ExtractResult::write_warnings` 返回（CLI 打印），发布失败时的清理失败附加到 `Publish` 错误 | 清理失败说明临时盘已满或权限不足，静默会让下次运行更奇怪 |
 | 30 | 未识别输入的诊断出口 | 无 | `Diagnostics::unrecognized_inputs`，Strict 计入 `has_failure()`，Lenient 只展示 | 上游格式漂移对 Strict 是失败，对 Lenient 是可见但不阻断 |
+| 31 | JS 源码类型 | 正则扫文本，没有语法模式 | 先按 CJS 解析；出现解析错误时再按 ESM 解析，取错误少（同错取声明多）的一份 | Cursor 3.32 在 CJS bundle 里内嵌 ESM chunk：按 CJS 读，`import` 全变解析错误，该 chunk 的声明直接丢失 |
+| 32 | `newFieldList` 的作用域 | 只在类里读字段 | 先确认当前类已声明消息类型，再解析字段数组；类外调用不解析 | protobuf 运行时自己也调 `newFieldList([s]).list()[0]`，那是运行时字段对象，不是 schema；以前会记成 skipped field 让 Strict 失败 |
+| 33 | compact map 值 | 只接受标量 token，否则报错 | 命名 token 当作消息/枚举引用，与普通字段一样按 `#n` 展开；只有 `#n` 索引越界才记 unrecognized | proto3 的 map 值本来就可以是消息/枚举；新 bundle 的 compact schema 开始用 `#n` 指向同一个 `$()` 数组里的类型 |
+| 34 | compact 枚举值 | 用正则从数组原文取名字 | 取名字前去掉 JS 行续接（`\` + 换行）；枚举前缀按缩写边界生成（`AgentHostCCPluginSourceType` → `AGENT_HOST_CC_PLUGIN_SOURCE_TYPE_`） | 长名字在 bundle 里会跨行，续接符留在名字里就不是合法枚举常量；每遇大写插下划线会把 `CC` 拆成 `C_C`，再和已有前缀叠成双份 |
+| 35 | 占位字段判定 | 字段名匹配 `field_\d+` / `unknown` 就算占位 | 名字匹配后还要求该类型在本文件没有声明 | oneof case 可以合法叫 `unknown`，类型是同文件里嵌套的 `Unknown`；只看名字会把合法字段判成占位 |
+| 36 | 输出目录替换 | 整个目录换掉 | 换目录前把手工维护的 `run_inference.proto` 带进新目录 | 提取器只写 agent/aiserver；`run_inference.proto` 是 local loop 手写的子集，换目录会把它删掉 |
 
 ## 必须保持的语义（两侧一致）
 
@@ -134,9 +140,15 @@ cargo clippy -p cursor-protocol-extractor --all-targets -- -D warnings
 | `strict_extract_rejects_invalid_field_numbers` / `field_number_rejects_zero_missing_and_reserved_tags` | 0 / 负数 / 保留段 / 最大值边界 |
 | `strict_extract_rejects_unknown_bundle_kind` | `kind` 未知不回退成功 |
 | `strict_extract_rejects_a_method_missing_its_output` | 缺 `O` 的候选方法有诊断 |
-| `local_loop_extract_drops_unrelated_packages` | 不输出 `origin.v1` |
+| `local_loop_extract_drops_unrelated_packages` | 无关包不渲染文件（但仍留在复制索引里） |
 | `scan_records_oxc_parse_errors` | oxc 语法错误进入诊断 |
 | `no_strict_extract_keeps_files_when_required_shapes_are_missing` | `--no-strict` 仍写出文件 |
 | `write_protos_replaces_directory_atomically` | 临时目录替换，清掉旧 proto |
+| `module_syntax_inside_a_bundle_keeps_its_declarations` | CJS bundle 里的 ESM chunk 用 module 语法解析，不再记解析错误 |
+| `new_field_list_outside_a_message_class_is_not_a_schema` | 类外的 `newFieldList([s])` 不算消息字段，不记 skipped |
+| `compact_map_values_may_reference_another_declaration` | compact map 值可以是 `#n` 声明的引用，且能展开成全名 |
+| `compact_refs_without_a_schema_entry_are_reported` | 越界的 `#n` 记 unrecognized |
+| `compact_enum_value_names_are_decoded_before_prefixing` | 枚举值名字去掉 JS 行续接；`CC` 缩写不被拆开、不重复前缀 |
+| `real_unknown_prefixed_field_names_are_not_placeholders` | 合法 oneof case `unknown`（有嵌套 `Unknown` 声明）不算占位 |
 
-**未做的验证**：没有对真实 `/Applications/Cursor.app` 的 `workbench.desktop.main.js` 做端到端提取，也没有用完整 proto parser 校验生成文件。那一步需要本机 Cursor，留给接入 prost 时一起跑 `scripts/extract.sh`。
+**端到端验证（Cursor 3.32.25）**：`scripts/extract.sh` 对 25 个 bundle 严格提取通过（`fields 241291/241291`、`declarations 8837/8837`、`skipped=0`、`unresolved=0`、`parse_errors=0`、`unrecognized=0`、`placeholders=0`），产出 9160 个消息、1063 个枚举、46 个服务。生成文件再用两处真实 parser 校验：`protoc 31.1`（vendored）对 `aiserver_v1.proto` 出 descriptor 无报错（它不参与 `apps/desktop/build.rs` 全量编译）；`agent_v1.proto` + `run_inference.proto` 由 `apps/desktop/build.rs` 的 prost 编译通过。`agent_v1.proto` 里的 `Type_Nested` 形式由 build.rs 的 `sanitize` 改写为嵌套引用，不在提取器输出里展开。
