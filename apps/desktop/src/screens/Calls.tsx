@@ -1,12 +1,10 @@
 import { List, cleanup, createMotion, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { CallDetail, CallRecord, CallsSnapshot } from "cursor-byok-next/native";
-import { Button, IconButton } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
+import { Button } from "../ui/Button";
 import { motion } from "../ui/motion";
 import { CallStatus, modelLabel, RowButton } from "../ui/Record";
 import { Surface } from "../ui/Surface";
-import { Switch } from "../ui/Switch";
 import { SnapshotSync } from "./callSync";
 export interface CallLog {
   snapshot(): Promise<CallsSnapshot>;
@@ -43,9 +41,6 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
   const state = signal(emptySnapshot);
   const loading = signal(true);
   const readError = signal("");
-  const busy = signal(false);
-  const error = signal("");
-  const confirm = signal<"details" | "all" | null>(null);
   let active = true;
   const sync = new SnapshotSync();
   let refreshing = false;
@@ -53,31 +48,10 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
   const reveal = createMotion({
     enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
   });
-  const current = () => state();
-  const calls = () => current().calls;
+  const calls = () => state().calls;
 
-  const perform = async (operation: () => Promise<CallsSnapshot>) => {
-    if (busy()) return;
-    const ownRevision = sync.begin();
-    busy.set(true);
-    error.set("");
-    readError.set("");
-    try {
-      const snapshot = await operation();
-      if (active && sync.isLatest(ownRevision)) {
-        state.set(snapshot);
-        busy.set(false);
-      }
-    } catch (cause) {
-      if (active && sync.isLatest(ownRevision)) {
-        error.set(errorText(cause));
-        busy.set(false);
-      }
-    }
-  };
-
-  const refresh = (manual = false) => {
-    if (refreshing || !active || (!manual && busy())) return;
+  const refresh = () => {
+    if (refreshing || !active) return;
     const ownRevision = sync.begin();
     refreshing = true;
     loading.set(!initialized);
@@ -108,40 +82,11 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
         <Surface class="gap-2 p-4">
           <Text role="header" class="text-base font-semibold text-foreground">{t("calls.error.status")}</Text>
           <Text class="text-sm text-muted-foreground">{readError()}</Text>
-          <Button label={t("common.retry")} variant="primary" loading={loading()} onPress={() => void refresh(true)} />
+          <Button label={t("common.retry")} variant="primary" loading={loading()} onPress={refresh} />
         </Surface>
       </If>
       <If when={!readError()}>
         <View class="min-h-0 flex-1 gap-4" style={reveal.style}>
-          <Surface class="gap-3 p-4">
-            <View class="flex-row items-center justify-between gap-3">
-              <View class="gap-1">
-                <Text class="text-sm text-muted-foreground">{t("calls.count", { calls: current().storage.callCount, requests: current().storage.requestCount, chunks: current().storage.chunkCount })}</Text>
-                <If when={current().degraded}>
-                  <Text role="alert" class="text-sm text-warning">{t("calls.degraded")}</Text>
-                </If>
-              </View>
-              <View class="flex-row items-center gap-2">
-                <Text class="text-xs text-muted-foreground">{t("calls.detailed")}</Text>
-                <Switch
-                  checked={current().detailed}
-                  label={t("calls.detailed")}
-                  disabled={busy() || loading()}
-                  onChange={({ checked }) => void perform(() => props.log.setDetailed(checked))}
-                />
-                <IconButton label={t("calls.refresh")} icon="↻" loading={loading()} disabled={busy()} onPress={() => void refresh(true)} />
-              </View>
-            </View>
-            <Text class="text-xs text-muted-foreground">{t("calls.detailedHint")}</Text>
-            <View class="flex-row gap-2">
-              <Button label={t("calls.clearDetails")} disabled={busy() || (current().storage.requestCount === 0 && current().storage.chunkCount === 0)} onPress={() => confirm.set("details")} />
-              <Button label={t("calls.clearAll")} disabled={busy() || current().storage.callCount === 0} onPress={() => confirm.set("all")} />
-            </View>
-            <If when={error()}>
-              <Text role="alert" class="text-sm text-warning">{error()}</Text>
-            </If>
-          </Surface>
-
           <Surface class="min-h-0 flex-1 gap-2 p-4">
             <View class="flex-row items-center gap-2 px-3">
               <Text class="w-24 shrink-0 text-xs text-muted-foreground">{t("calls.columns.status")}</Text>
@@ -187,31 +132,6 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
           </Surface>
         </View>
       </If>
-
-      <Dialog
-        open={confirm() === "details"}
-        title={t("calls.dialog.details.title")}
-        description={t("calls.dialog.details.body")}
-        cancelLabel={t("common.cancel")}
-        confirmLabel={t("calls.dialog.details.confirm")}
-        onCancel={() => confirm.set(null)}
-        onConfirm={() => {
-          confirm.set(null);
-          void perform(() => props.log.clearDetails());
-        }}
-      />
-      <Dialog
-        open={confirm() === "all"}
-        title={t("calls.dialog.all.title")}
-        description={t("calls.dialog.all.body")}
-        cancelLabel={t("common.cancel")}
-        confirmLabel={t("calls.dialog.all.confirm")}
-        onCancel={() => confirm.set(null)}
-        onConfirm={() => {
-          confirm.set(null);
-          void perform(() => props.log.clearAll());
-        }}
-      />
     </View>
   );
 }

@@ -167,13 +167,6 @@ calls:
     detail: 暂时无法读取调用详情
   loading: 正在读取调用记录…
   empty: 还没有 Magpie 调用。Cursor 走本地模型后会出现在这里。
-  degraded: 调用记录可能不完整，请刷新后再试。
-  count: "%{calls} 条调用 · %{requests} 条请求 · %{chunks} 个响应块"
-  detailed: 详细记录
-  detailedHint: 开启后保存脱敏请求和原始响应，单份上限 1 MiB，不影响已在途的调用。保留最近 1000 次调用。
-  clearDetails: 清空详情
-  clearAll: 清空全部
-  refresh: 刷新
   view: 查看详情
   viewNamed: 查看 %{name} 的详情
   none: —
@@ -191,15 +184,6 @@ calls:
     output: 输出
     total: 合计
     error: 错误
-  dialog:
-    details:
-      title: 清空请求和响应详情？
-      body: 会删除已保存的请求和响应内容，调用摘要和用量会保留。
-      confirm: 删除已存详情
-    all:
-      title: 清空全部调用记录？
-      body: 会删除本应用保存的全部 Magpie 调用摘要、请求和响应。Cursor 官方记录不受影响。
-      confirm: 删除全部记录
   detail:
     title: 调用详情
     missing: 找不到这条调用。
@@ -279,6 +263,7 @@ settings:
     cleanup: 清理已存内容
     clearDetails: 清空详情
     clearAll: 清空全部
+    degraded: 调用记录可能不完整，请稍后重试。
   models:
     title: 模型选择器
     defaultContext: 默认上下文大小

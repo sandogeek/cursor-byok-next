@@ -343,6 +343,9 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
               onPress={() => confirmClear.set("all")}
             />
           </SettingRow>
+          <If when={log().degraded}>
+            <Text role="alert" class="pb-2.5 text-xs text-warning">{t("settings.calls.degraded")}</Text>
+          </If>
         </SettingGroup>
 
         <If when={capture !== null}>

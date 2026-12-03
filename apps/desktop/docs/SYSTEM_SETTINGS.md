@@ -45,10 +45,11 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── 编辑 → signal 草稿（null = 未编辑，空串 = 清掉选择）
 │   └── 保存 → Harness.setPreferredPort(number | null) → HarnessStatus → signal 镜像
 │                 └── harness.json preferredPort（下次 enable 时优先尝试）
-├── 调用记录
-│   ├── resource(() => calls.snapshot())        detailed / storage 计数
+├── 调用记录（详细模式与清理只在这里；调用列表页只读）
+│   ├── resource(() => calls.snapshot())        detailed / storage 计数 / degraded
 │   ├── 详细记录开关 → Calls.setDetailed → CallsSnapshot
-│   └── 清空详情 / 全部 → 确认弹窗 → Calls.clearDetails / clearAll
+│   ├── 清空详情 / 全部 → 确认弹窗 → Calls.clearDetails / clearAll
+│   └── degraded → 分组内警告（读取失败时记录可能不完整）
 ├── 启动与窗口
 │   ├── 开机自启
 │   │   ├── appInfo().development === true    禁用开关 + 开发模式提示

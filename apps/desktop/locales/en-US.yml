@@ -167,13 +167,6 @@ calls:
     detail: Could not read the call details
   loading: Reading call records…
   empty: No Magpie calls yet. They appear here after Cursor uses a local model.
-  degraded: Call records may be incomplete. Refresh and try again.
-  count: "%{calls} calls · %{requests} requests · %{chunks} response chunks"
-  detailed: Detailed recording
-  detailedHint: Stores redacted requests and raw responses up to 1 MiB each for later calls. In-flight calls keep their original setting. The latest 1000 calls are retained.
-  clearDetails: Clear details
-  clearAll: Clear all
-  refresh: Refresh
   view: View details
   viewNamed: View details for %{name}
   none: —
@@ -191,15 +184,6 @@ calls:
     output: Output
     total: Total
     error: Error
-  dialog:
-    details:
-      title: Clear request and response details?
-      body: Deletes stored request and response payloads. Call summaries and token usage stay.
-      confirm: Delete details
-    all:
-      title: Clear every call record?
-      body: Deletes every Magpie call summary, request, and response this app saved. Official Cursor records are not stored here.
-      confirm: Delete all records
   detail:
     title: Call details
     missing: This call was not found.
@@ -279,6 +263,7 @@ settings:
     cleanup: Clean up stored content
     clearDetails: Clear details
     clearAll: Clear all
+    degraded: Call records may be incomplete. Try again shortly.
   models:
     title: Model picker
     defaultContext: Default context size

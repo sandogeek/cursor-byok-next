@@ -517,15 +517,13 @@ test("界面语言跟随设备，切换后立即翻译并记住选择", async ()
   expect(app.storage()["cursor-byok-next:locale"]).toBe("zh-CN");
 });
 
-test("调用详细页显示 Magpie 记录、详情和清理确认", async () => {
+test("调用详细页显示 Magpie 记录与详情", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(ready, calls, magpieReady, recordedCalls));
   await app.press("调用详细");
   expect(app.texts()).toContain("GPT-5");
   expect(app.texts()).toContain("openai/gpt-5");
-  expect(app.texts()).toContain("1 条调用 · 1 条请求 · 1 个响应块");
-  expect(app.enabled("清空详情")).toBe(true);
-  expect(app.enabled("清空全部")).toBe(true);
+  expect(app.texts()).not.toContain("清空全部");
   expect(app.texts().join("\n")).not.toContain("Bearer");
   expect(app.texts().join("\n")).not.toContain("sk-");
   await app.press("查看 GPT-5 的详情");
@@ -536,11 +534,6 @@ test("调用详细页显示 Magpie 记录、详情和清理确认", async () => 
   expect(detail).toContain("content-type");
   expect(detail).toContain("data: [DONE]");
   expect(detail).not.toContain("secret");
-  await app.press("返回");
-  await app.press("清空详情");
-  expect(app.texts()).toContain("清空请求和响应详情？");
-  await app.press("删除已存详情");
-  expect(calls).toContain("clear-details");
 });
 
 test("找不到调用时显示独立空状态", async () => {
@@ -594,6 +587,11 @@ test("系统设置页保存端口与清理存储都走真实边界", async () =>
   await app.press("保存端口");
   expect(calls).toEqual(["port:41234"]);
   expect(app.texts()).toContain("端口已保存，下次开启接管时生效。");
+  await app.press("清空详情");
+  expect(app.texts()).toContain("清空请求和响应详情？");
+  await app.press("删除已存详情");
+  expect(calls).toContain("clear-details");
+  expect(app.texts()).toContain("详细记录已清理。");
   await app.press("清空全部");
   expect(app.texts()).toContain("清空全部调用记录？");
   await app.press("删除全部记录");
@@ -794,9 +792,9 @@ test("调用详细空状态与英文文案", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.press("调用详细");
   expect(app.texts()).toContain("还没有 Magpie 调用。Cursor 走本地模型后会出现在这里。");
+  await app.press("系统设置");
   expect(app.enabled("清空详情")).toBe(false);
   expect(app.enabled("清空全部")).toBe(false);
-  await app.press("系统设置");
   await app.press("id:settings-language");
   await app.press("English");
   await app.press("Calls");

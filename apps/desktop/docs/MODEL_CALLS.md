@@ -19,7 +19,7 @@ cursor-byok/server/src/                         apps/desktop/src/
 └── control/service.rs            HTTP API           lib.rs Calls class      native 查询与命令
 
 cursor-byok/apps/desktop/src/features/calls/    apps/desktop/src/screens/
-├── CallsPage.tsx / CallTable.tsx               Calls.tsx            虚拟列表、详细模式、清理
+├── CallsPage.tsx / CallTable.tsx               Calls.tsx            只读虚拟列表（详细模式与清理在系统设置）
 └── CallDetails.tsx / CallDetailsPage.tsx       CallDetails.tsx      字段、请求 JSON、响应流
 ```
 
@@ -63,6 +63,7 @@ InvokeModel
 | 17 | 记录失败 | `record_*` 返回 `Result`，调用处必须处理 | `record_*` 不再返回错误：写失败只把 store 标成 degraded，不影响模型调用 | 记录是观测副作用；让它成为调用链上的失败点会让一次 SQLite 抖动中断用户的生成 |
 | 18 | 记录句柄的 `Debug` | 以 `#[expect]` 豁免 | `CallRecorder` 打印 `call_id`，`CallStore` 打印 `path` 与 `degraded`，均 `finish_non_exhaustive()` | “UI 不打印”不是不需要诊断实现的理由；手写实现只取快照，不进锁、不带正文 |
 | 19 | 列表的模型标识 | `call.model_id` 原样显示 | `modelLabel()` 去掉 live 目录绑定的资源 UUID 前缀，`modelHash` / 详情仍保留完整 id | `model_id` 里的 `<resource-uuid>/` 是发现模型时防止跨资源重名用的内部坐标，不是用户认得的模型；只在显示层剥离，落库值与 Cursor 侧映射不变 |
+| 20 | 计数 / 详细模式 / 清理入口 | 调用列表页顶部工具条 | 只放系统设置「调用记录」分组；调用列表页只读 | 两个页面各自镜像 `CallsSnapshot`（列表 2s 轮询、设置 `resource`），同一组开关出现两份会让“当前值”互相掩盖；入口与说明收在一处，列表页只留数据 |
 
 ## 必须保持的不变量
 
@@ -87,17 +88,17 @@ cd apps/desktop && nsh check && nsh test
 nsh test test-fixtures/Visual.test.tsx --target macos
 ```
 
-Rust 覆盖：最终 schema 与重复打开、往返、详细模式快照、敏感头、首个请求认领、TTFR/TTFT first-wins、完成/失败/取消幂等、终态后所有字段只读、drop 收尾、观测队列排空、两种清理、payload 上限与截断标志、保留策略、官方路由不落库。`magpie_invocation_records_the_completed_call` 与 `magpie_invocation_records_cancellation` 走真实 QuickJS 插件 + 假网关。TSX 覆盖列表、详情、清理确认、空状态、详情不存在和中英文；`callSync.test.ts` 覆盖旧轮询与卸载后的结果失效，`record.test.ts` 覆盖 `modelLabel` 只剥 UUID 资源前缀。测试夹具 `capabilities.host` 含 `calls.*`。
+Rust 覆盖：最终 schema 与重复打开、往返、详细模式快照、敏感头、首个请求认领、TTFR/TTFT first-wins、完成/失败/取消幂等、终态后所有字段只读、drop 收尾、观测队列排空、两种清理、payload 上限与截断标志、保留策略、官方路由不落库。`magpie_invocation_records_the_completed_call` 与 `magpie_invocation_records_cancellation` 走真实 QuickJS 插件 + 假网关。TSX 覆盖列表、详情、系统设置里的清理确认、空状态、详情不存在和中英文；`callSync.test.ts` 覆盖旧轮询与卸载后的结果失效，`record.test.ts` 覆盖 `modelLabel` 只剥 UUID 资源前缀。测试夹具 `capabilities.host` 含 `calls.*`。
 
 ### 设计完成清单（调用列表 / 详情）
 
 - 圆角：卡片与弹窗用 `--radius-lg`，按钮与代码块用 `--radius`，状态标签为胶囊。
 - 字体：标题 / 正文 / 辅助 / 等宽标识四类角色；用量数字 `tabular-nums`。
-- 间距：主区 16pt，卡片 16pt，行内 8pt；清理按钮与刷新、开关同一工具条。
+- 间距：主区 16pt，卡片 16pt，行内 8pt；详细模式与清理在系统设置分组里，列表页不再放工具条。
 - 对齐：状态 / 模型 / HTTP / 耗时 / Token / 错误共用固定车道；数字右对齐。
 - 颜色：只用主题 token；成功 / 失败同时有文字。
 - hover / pressed / focus：行加深背景不缩放；按钮缩放 0.97；`focus-visible` ring。
-- 状态：空、加载、读取失败、降级、无详情、调用不存在、请求/响应截断、清理确认均有文案；空列表时清理按钮禁用。
+- 状态：空、加载、读取失败、降级（系统设置分组内提示）、无详情、调用不存在、请求/响应截断、清理确认均有文案；空列表时清理按钮禁用。
 
 ### 未完成验证
 
