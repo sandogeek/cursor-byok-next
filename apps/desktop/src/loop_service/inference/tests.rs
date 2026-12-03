@@ -1504,7 +1504,9 @@ async fn append_rejects_negative_or_unbounded_sequence_jumps() {
 
 #[tokio::test]
 async fn append_succeeds_when_trailing_buffered_frame_cannot_deliver_after_close() {
-    let (sender, mut receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
+    // Capacity 1 forces `drain_ready` on seqno 1 to block on `reserve()` until
+    // the receiver consumes seqno 0 and drops the channel.
+    let (sender, mut receiver) = mpsc::channel(1);
     let run = Run {
         input: sender,
         output: Arc::new(OutputHub::new()),
@@ -1541,5 +1543,72 @@ async fn append_succeeds_when_trailing_buffered_frame_cannot_deliver_after_close
     assert!(
         matches!(after_close, Error::Protocol(_)),
         "unexpected error: {after_close}"
+    );
+}
+
+#[tokio::test]
+async fn append_preserves_buffered_frame_when_gap_filler_is_cancelled_waiting_for_capacity() {
+    let (sender, mut receiver) = mpsc::channel(1);
+    let run = Run {
+        input: sender,
+        output: Arc::new(OutputHub::new()),
+        inbox: AsyncMutex::default(),
+        subscriptions: Mutex::default(),
+        cancellation: CancellationToken::new(),
+    };
+
+    run.append(0, cancel_message("m0")).await.unwrap();
+    let first = receiver.recv().await.expect("seqno 0 arrives");
+    assert!(
+        matches!(
+            first.message,
+            Some(pb::run_inference_client_message::Message::CancelInvocation(c)) if c.invocation_id == "m0"
+        ),
+        "expected m0"
+    );
+
+    // Frame 2 is acknowledged and buffered ahead of frame 1.
+    run.append(2, cancel_message("m2")).await.unwrap();
+
+    // Frame 1 fills the 1-slot channel and then blocks in `drain_ready` waiting
+    // to reserve capacity for frame 2; cancelling frame 1's request here must
+    // neither drop frame 2 nor prevent retrying frame 1 from draining it.
+    {
+        let mut append1 = std::pin::pin!(run.append(1, cancel_message("m1")));
+        tokio::select! {
+            biased;
+            res = &mut append1 => panic!("expected frame 1 drain to block on full channel: {res:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    let second = receiver.recv().await.expect("seqno 1 arrives");
+    assert!(
+        matches!(
+            second.message,
+            Some(pb::run_inference_client_message::Message::CancelInvocation(c)) if c.invocation_id == "m1"
+        ),
+        "expected m1"
+    );
+    assert!(
+        receiver.try_recv().is_err(),
+        "frame 2 could not have entered the full channel yet"
+    );
+
+    // Retrying frame 1 resumes draining frame 2 exactly once.
+    run.append(1, cancel_message("m1")).await.unwrap();
+    let third = receiver.recv().await.expect("seqno 2 arrives");
+    assert!(
+        matches!(
+            third.message,
+            Some(pb::run_inference_client_message::Message::CancelInvocation(c)) if c.invocation_id == "m2"
+        ),
+        "expected m2"
+    );
+
+    run.append(1, cancel_message("m1")).await.unwrap();
+    assert!(
+        receiver.try_recv().is_err(),
+        "frame 2 must be delivered at most once"
     );
 }

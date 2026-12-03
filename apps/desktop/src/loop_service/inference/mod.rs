@@ -368,9 +368,10 @@ impl Run {
     /// Appends one client message, buffering out-of-order frames within
     /// [`MAX_APPEND_REORDER_WINDOW`] until the missing sequence numbers arrive.
     ///
-    /// The inbox lock stays held across sends to `self.input` so ready frames
-    /// always enter the channel in sequence order and backpressure propagates
-    /// to callers.
+    /// The inbox lock stays held across `reserve` so ready frames enter the
+    /// channel in sequence order and backpressure propagates to callers, while
+    /// reserving capacity before removing buffered items prevents a cancelled
+    /// HTTP request from dropping an already-acknowledged frame.
     pub async fn append(&self, seqno: i64, message: pb::RunInferenceClientMessage) -> Result<()> {
         let mut inbox = self.inbox.lock().await;
         if seqno < 0 {
@@ -378,6 +379,9 @@ impl Run {
                 "RunInference append sequence {seqno} is negative"
             )));
         }
+        // Resume any contiguous buffered frames whose prior drain was cancelled
+        // while waiting for channel capacity.
+        drain_ready(&self.input, &mut inbox).await;
         if seqno < inbox.next || inbox.pending.contains_key(&seqno) {
             return Ok(());
         }
@@ -396,34 +400,42 @@ impl Run {
             inbox.pending.insert(seqno, message);
             return Ok(());
         }
-        let sent = self.input.send(message).await;
-        // Advance even when the receiver is gone: the sequence stays consistent
-        // with what the client believes it appended.
-        inbox.next = inbox.next.saturating_add(1);
-        if sent.is_err() {
+        if let Ok(permit) = self.input.reserve().await {
+            permit.send(message);
+            inbox.next = inbox.next.saturating_add(1);
+        } else {
+            // Advance even when the receiver is gone: the sequence stays
+            // consistent with what the client believes it appended.
+            inbox.next = inbox.next.saturating_add(1);
             inbox.pending.clear();
             return Err(Error::Protocol("RunInference stream has ended".into()));
         }
-        while let Some(queued) = {
-            let expected = inbox.next;
-            inbox.pending.remove(&expected)
-        } {
-            let sent = self.input.send(queued).await;
-            inbox.next = inbox.next.saturating_add(1);
-            if sent.is_err() {
-                // `seqno` itself was delivered (e.g. `FinishRun`) and a
-                // trailing frame (such as `ClientHeartbeat`) had already been
-                // acked when buffered, so do not retroactively fail this RPC.
-                inbox.pending.clear();
-                break;
-            }
-        }
+        drain_ready(&self.input, &mut inbox).await;
         Ok(())
     }
 
     fn never_subscribed(&self) -> bool {
         let subscriptions = self.subscriptions.lock();
         subscriptions.active == 0 && subscriptions.generation == 0
+    }
+}
+
+async fn drain_ready(input: &mpsc::Sender<pb::RunInferenceClientMessage>, inbox: &mut AppendInbox) {
+    while inbox.pending.contains_key(&inbox.next) {
+        let Ok(permit) = input.reserve().await else {
+            // The caller's own `seqno` was already delivered (e.g.
+            // `FinishRun`) and a trailing frame (such as `ClientHeartbeat`)
+            // had already been acked when buffered, so drop remaining buffered
+            // frames without failing the caller.
+            inbox.next = inbox.next.saturating_add(1);
+            inbox.pending.clear();
+            break;
+        };
+        let expected = inbox.next;
+        if let Some(queued) = inbox.pending.remove(&expected) {
+            permit.send(queued);
+            inbox.next = expected.saturating_add(1);
+        }
     }
 }
 
