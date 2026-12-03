@@ -218,7 +218,8 @@ impl ProtocolParser for Parser {
             return Ok(true);
         }
         let value = parse_object(payload, "OpenAI Responses")?;
-        match text_field(&value, "type") {
+        let event_type = text_field(&value, "type");
+        match event_type {
             Some("response.output_text.delta") => {
                 self.close_thinking(emit);
                 if !self.text_open {
@@ -239,7 +240,13 @@ impl ProtocolParser for Parser {
             Some("response.reasoning_summary_text.delta" | "response.reasoning_text.delta") => {
                 if !self.thinking_open {
                     self.thinking_open = true;
-                    emit(ModelEvent::ThinkingStart);
+                    // `reasoning_text` is raw reasoning; `reasoning_summary_text`
+                    // is the provider's display summary. The flag decides what
+                    // Cursor replays, so it follows the event that opened the
+                    // block rather than a constant.
+                    emit(ModelEvent::ThinkingStart {
+                        summarized: event_type == Some("response.reasoning_summary_text.delta"),
+                    });
                 }
                 if let Some(delta) = text_field(&value, "delta") {
                     emit(ModelEvent::ThinkingDelta(delta.to_owned()));
@@ -705,7 +712,7 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                ModelEvent::ThinkingStart,
+                ModelEvent::ThinkingStart { summarized: true },
                 ModelEvent::ThinkingDelta("why".into()),
                 ModelEvent::ThinkingEnd,
                 ModelEvent::TextStart,

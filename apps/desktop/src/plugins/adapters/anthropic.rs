@@ -156,7 +156,12 @@ impl Parser {
         self.blocks.insert(index, BlockState::from_type(kind));
         match kind {
             "text" => emit(ModelEvent::TextStart),
-            "thinking" => emit(ModelEvent::ThinkingStart),
+            "thinking" => emit(ModelEvent::ThinkingStart {
+                // This adapter always requests `display: "summarized"` (see
+                // `build_body`), so a thinking block's text is Anthropic's
+                // display summary of its reasoning, never raw chain of thought.
+                summarized: true,
+            }),
             "redacted_thinking" => {
                 let data = map_text_field(block, "data")
                     .ok_or_else(|| Error::Provider("Anthropic event is missing data".into()))?;
@@ -247,7 +252,7 @@ impl Parser {
             if kind == "text" {
                 emit(ModelEvent::TextStart);
             } else {
-                emit(ModelEvent::ThinkingStart);
+                emit(ModelEvent::ThinkingStart { summarized: true });
             }
         }
     }
@@ -856,7 +861,7 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                ModelEvent::ThinkingStart,
+                ModelEvent::ThinkingStart { summarized: true },
                 ModelEvent::ThinkingDelta("why".into()),
                 ModelEvent::ThinkingEnd,
                 ModelEvent::ThinkingSignature("sig".into()),
@@ -1020,7 +1025,7 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                ModelEvent::ThinkingStart,
+                ModelEvent::ThinkingStart { summarized: true },
                 ModelEvent::ThinkingDelta("implicit".into()),
                 ModelEvent::ThinkingEnd,
                 ModelEvent::ThinkingSignature("sig".into()),

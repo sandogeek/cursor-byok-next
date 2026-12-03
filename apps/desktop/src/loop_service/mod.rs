@@ -7,6 +7,7 @@ mod model_vendor;
 mod output;
 mod overflow;
 mod project;
+mod response_info;
 mod run_ready;
 mod subagent_models;
 

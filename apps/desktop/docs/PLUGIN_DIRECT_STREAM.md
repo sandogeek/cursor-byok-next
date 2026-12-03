@@ -22,7 +22,7 @@
 ## 现状主路径（要被替换的）
 
 ```text
-serve_invocation (loop_service/inference.rs:968)
+serve_invocation (loop_service/inference/mod.rs:960)
 └── PluginHost::stream_model (plugins/host/mod.rs:671)
       ├─ parse_model_id → find_entry → find_provider → provider_models(Cached)
       ├─ invocation_resource → ResourceRecord

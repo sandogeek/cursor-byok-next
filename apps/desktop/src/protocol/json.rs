@@ -28,6 +28,35 @@ pub(crate) fn prost_struct(value: &Struct) -> Value {
     )
 }
 
+/// JSON object → `google.protobuf.Struct`, for the one direction the loop needs
+/// (tool arguments received as text, sent back inside a canonical message).
+///
+/// A non-finite number has no protobuf representation and becomes `null`
+/// instead of failing the turn; model output decides those numbers.
+pub(crate) fn json_struct(value: &Value) -> Struct {
+    let mut fields = std::collections::BTreeMap::new();
+    if let Value::Object(object) = value {
+        for (key, value) in object {
+            fields.insert(key.clone(), json_value(value));
+        }
+    }
+    Struct { fields }
+}
+
+fn json_value(value: &Value) -> ProtoValue {
+    let kind = match value {
+        Value::Null => Kind::NullValue(0),
+        Value::Bool(value) => Kind::BoolValue(*value),
+        Value::Number(number) => Kind::NumberValue(number.as_f64().unwrap_or_default()),
+        Value::String(value) => Kind::StringValue(value.clone()),
+        Value::Array(values) => Kind::ListValue(prost_types::ListValue {
+            values: values.iter().map(json_value).collect(),
+        }),
+        Value::Object(_) => Kind::StructValue(json_struct(value)),
+    };
+    ProtoValue { kind: Some(kind) }
+}
+
 fn json_number(value: f64) -> Value {
     if let Some(int_value) = crate::saturating::integral_u64(value) {
         return Value::from(int_value);

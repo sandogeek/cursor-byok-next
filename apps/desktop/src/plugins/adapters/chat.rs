@@ -78,7 +78,10 @@ impl ProtocolParser for Parser {
         if let Some(reasoning_delta) = reasoning_delta {
             if !self.thinking_open {
                 self.thinking_open = true;
-                emit(ModelEvent::ThinkingStart);
+                // `reasoning_content` is the provider's raw chain of thought,
+                // not a display summary. Cursor replays a summarized part as
+                // its signature instead of the text, so this must stay false.
+                emit(ModelEvent::ThinkingStart { summarized: false });
             }
             self.reasoning.push_str(reasoning_delta);
             emit(ModelEvent::ThinkingDelta(reasoning_delta.to_owned()));
@@ -558,7 +561,7 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                ModelEvent::ThinkingStart,
+                ModelEvent::ThinkingStart { summarized: false },
                 ModelEvent::ThinkingDelta("why".into()),
                 ModelEvent::ThinkingEnd,
                 ModelEvent::TextStart,

@@ -26,7 +26,7 @@ field 61  cursor_router_setting
 3. 分类器启用后，`Shell` / `CallMcpTool` / `FetchMcpResource` / `WebFetch` 四个工具在执行前调用 `AiService/ClassifyAgentAutoReview`（unary，10s 超时，最多 2 次尝试）；`BLOCK` 即拒绝执行，分类 RPC 失败也按 `reject` 处理（不是放行）。另外，「把 `request_smart_mode_approval` / `smart_mode_block_reason` 加进工具 schema」只取决于 `mode=true`，与 Smart Auto 是否开启无关——所以单发 `mode=true` 会改变工具段前缀而不启用拦截。
 4. `enable_semantic_search=true` 只把 `SEMANTIC_SEARCH` **追加**进工具表（不替换 `Grep`/`Glob`）；只有当 `repositoryInfos` 非空时才会真正生成该工具，且执行时走 `RepositoryService/SearchRepositoryV2`（另一条 host `repo42.cursor.sh`），没有索引就报 `No codebase index found`。它**不是**本地 grep 的替代品；「优先用语义搜索」的引导是另一个旗标 `boostSemanticSearch`（§2.2）。
 5. `cursor_router_setting="unset"` 在报文里只是字符串标签，客户端不会据此改 prompt 或工具；唯一消费点是 `AgentFollowupCategorizationRequest`(field 13)，post-turn 那条没有该字段，而本地 loop 两条 labeling RPC 都不发。`"unset"` 的字面来源没有在 bundle 里找到写入点（§6 第 1 条，未确认）。
-6. 本仓库把五个位全部留空（`apps/desktop/src/loop_service/inference.rs` `run_ready_defaults` / `prompt_model_metadata` 不设，走 `Default`），是**安全缺省**：客户端对每个位都只在 `true` / 非空时分支。缺省 = 静态工具面、无预检拦截、无检索工具、无标签上报。
+6. 本仓库把五个位全部留空（`apps/desktop/src/loop_service/inference/mod.rs` `run_ready_defaults` / `prompt_model_metadata` 不设，走 `Default`），是**安全缺省**：客户端对每个位都只在 `true` / 非空时分支。缺省 = 静态工具面、无预检拦截、无检索工具、无标签上报。
 
 ---
 
@@ -348,7 +348,7 @@ run_ready.prompt_model_metadata.cursor_router_setting
 
 1. 它**不影响功能**：不改 prompt、不改工具、不改工具执行。唯一消费点是两条 labeling unary。
 2. 本仓库不实现也不转发 `InferenceService/RecordAgentFollowupClassification` 与 `RecordAgentPostTurnLabeling`（协议见 `aiserver_v1.proto:58437-58438`；本地后端 path 表 `apps/desktop/src/backend/mod.rs:165-236` 没有它们），客户端发出的这两条会原样转发到官方或失败；无论填什么都不会被本仓库读到。
-3. 填 `"unset"` 的唯一理论收益是「让上游 labeling 数据正确标记」。但我们在 `run_ready` 里已经把 `routed_model_display_name` 填成插件模型名（`inference.rs` `run_ready_defaults`），若同时声称 `unset` 会给出**互相矛盾**的标签（路由名存在但 router 说没路由过）。按「不主动制造矛盾标签」处理更稳。
+3. 填 `"unset"` 的唯一理论收益是「让上游 labeling 数据正确标记」。但我们在 `run_ready` 里已经把 `routed_model_display_name` 填成插件模型名（`inference/mod.rs` `run_ready_defaults`），若同时声称 `unset` 会给出**互相矛盾**的标签（路由名存在但 router 说没路由过）。按「不主动制造矛盾标签」处理更稳。
 4. **未确认**：`"unset"` 的字面取值没有在 `daemon.cjs` / `121.js` / `workbench` / `cursor-always-local` 四处任一处找到写入点（检索 `cursorRouterSetting\s*:\s*"` 无命中），所以它很可能是服务端（api2）写入的字符串。本文不把「`unset` 是枚举值」写成事实，只说：本仓库下发任何字符串都只会进 labeling 报文。
 
 ---
@@ -356,7 +356,7 @@ run_ready.prompt_model_metadata.cursor_router_setting
 ## 5. 本地 loop 现状与差距
 
 ```text
-apps/desktop/src/loop_service/inference.rs
+apps/desktop/src/loop_service/inference/mod.rs
 ├── run_ready_defaults()             # 766-781：resolved_model / supports_self_summary /
 │                                    #   routed_model_display_name / accepts_client_heartbeat /
 │                                    #   accepts_aborted_finish / accepts_subagent_model_resolution
@@ -380,7 +380,7 @@ apps/desktop/src/loop_service/inference.rs
 
 正文之外两条与本文件相关的现状（不重复 `cursor-inference-service.md` 的差距表）：
 
-1. `run_ready` 每个 run 只生成一次，这五个位都在其中；将来若填，必须仍由**稳定模型配置**推导（不按回合/请求变化），否则 `config_fingerprint` 与 prefix 观测会抖动（见 `cursor-prompt-model-metadata.md` 结尾约束）。
+1. `run_ready` 每个 run 只生成一次，这五个位都在其中；将来若填，必须仍由**稳定模型配置**推导（不按回合/请求变化），否则 `config_fingerprint`（field 17）与 prefix 观测会抖动（见 `cursor-prompt-model-metadata.md` 结尾约束、`aiserver-v1.md`「`config_fingerprint`（field 17）」的客户端等值比较）。
 2. `smart_mode_classifier_*` 的三个位本身不改 prompt 前缀，但**显式 `mode=true` 会**：它给四个工具的 schema 加上 `request_smart_mode_approval` / `smart_mode_block_reason`（§3.3），属于工具段前缀变化。`enable_semantic_search` 则往工具表**追加** `SEMANTIC_SEARCH`（不替换 Grep）。两者都是前缀稳定性敏感项，必须随稳定模型配置一起决定，不能按回合翻转。
 
 ---
@@ -445,4 +445,4 @@ rg -n 'enable_semantic_search|smart_mode_classifier|cursor_router_setting' apps/
 cargo test -p nsh-app-cursor-byok-next --lib run_ready
 ```
 
-本仓库的回归测试：`apps/desktop/src/loop_service/inference.rs` 的 `run_ready_*` 单测（`1665`、`1708`、`1786`）与 `prompt_model_metadata_*` 单测（`1365`、`1395`、`1435`、`1737`），以及 `apps/desktop/src/harness/proxy.rs:634` 的 `the_local_loop_pair_is_routed_locally`（白名单只含 `RunInferenceSSE` + `BidiAppend`）、`apps/desktop/src/backend/mod.rs:234` 的 `provides()`（本地后端提供的 path 全集）。要显式锁住「不开分类器 / 不开语义搜索」这一不变量，可加一条断言：默认 `RunReady.prompt_model_metadata` 的 52/54/55/59 全为 `None`（当前没有这样的测试，属可选补强）。
+本仓库的回归测试：`apps/desktop/src/loop_service/inference/tests.rs` 的 `run_ready_*` 单测（`308`、`351`、`376`）与 `prompt_model_metadata_*` 单测（`8`、`38`、`78`、`395`），以及 `apps/desktop/src/harness/proxy.rs:634` 的 `the_local_loop_pair_is_routed_locally`（白名单只含 `RunInferenceSSE` + `BidiAppend`）、`apps/desktop/src/backend/mod.rs:234` 的 `provides()`（本地后端提供的 path 全集）。要显式锁住「不开分类器 / 不开语义搜索」这一不变量，可加一条断言：默认 `RunReady.prompt_model_metadata` 的 52/54/55/59 全为 `None`（当前没有这样的测试，属可选补强）。

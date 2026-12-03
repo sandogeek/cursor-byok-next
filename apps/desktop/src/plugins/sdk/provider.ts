@@ -82,7 +82,13 @@ export type ModelEvent =
   | { type: "text-start" }
   | { type: "text-delta"; text: string }
   | { type: "text-end" }
-  | { type: "thinking-start" }
+  /**
+   * 开一段思考。`summarized` 表示这段文本是上游给出的「已摘要推理」而不是
+   * 原始思维链（例如 Anthropic 的 `display: "summarized"`、Responses 的
+   * `reasoning_summary_text`）。宿主把它传给 Cursor 后会改变 reasoning 的
+   * 回放形态，因此只有确实拿到摘要时才置 true。
+   */
+  | { type: "thinking-start"; summarized?: boolean }
   | { type: "thinking-delta"; text: string }
   | { type: "thinking-end" }
   | { type: "tool-call-start"; index: number; callId: string; name: string }

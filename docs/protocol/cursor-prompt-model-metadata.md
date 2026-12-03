@@ -302,7 +302,7 @@ modeConfigForTurn(modeConfig, turnMode, …)
 
 ### 8.4 本地 loop 的取值决定
 
-`apps/desktop/src/loop_service/inference.rs` 的 `agent_mode_configs()` 照抄该表：
+`apps/desktop/src/loop_service/handshake.rs` 的 `agent_mode_configs()` 照抄该表（`inference/mod.rs` 只在 `run_ready_message()` 里调用）：
 
 - 6 行齐全（缺行即 turn 失败）；
 - 只有 `agent` 与 `plan` 带切换配置，目标固定 `["plan","agent"]`；`multitask` 由客户端在 root 会话里再过滤一次；
@@ -422,7 +422,7 @@ matterhorn = true   │ 27 只影响少量 UI 判定      │ simple 沟通、Pa
 
 ### 9.5 本地 loop 的取值决定
 
-`apps/desktop/src/loop_service/inference.rs` 的 `prompt_model_metadata()` 只做 wire 映射；`vendor`、`prompt_version` 与 Claude / GPT 家族位统一由 `loop_service/model_vendor.rs::identity()` 从稳定模型配置派生，模式表在 `loop_service/handshake.rs`：
+`apps/desktop/src/loop_service/inference/mod.rs` 的 `prompt_model_metadata()` 只做 wire 映射；`vendor`、`prompt_version` 与 Claude / GPT 家族位统一由 `loop_service/model_vendor.rs::identity()` 从稳定模型配置派生，模式表在 `loop_service/handshake.rs`：
 
 - **27 及整组 Composer 家族位恒为 false**（`..Default::default()` + 注释指向本节）；
 - `vendor` 按模型家族落 `anthropic` / `google` / `xai` / `zai` / `openai`（全在白名单内，识别不到落 `openai`；见 §10）；
@@ -575,7 +575,7 @@ apps/desktop/src/loop_service/
 │    identity(model) → Identity { vendor, prompt_version, claude, sonnet, gpt5 }
 │         claude  = vendor == "anthropic" && 名字或 id 含 claude / sonnet / opus / haiku
 │         gpt5    = vendor != "anthropic" && 名字或 id 以 "gpt-5" 开头
-└── inference.rs
+└── inference/
      begin()          model = configured.map(LocalModel { .. })      # 一次性快照
      prompt_model_metadata()
        identity = model_vendor::identity(self.model)   # 与 provider 报文形态无关
@@ -720,7 +720,7 @@ enableJobCompletionNotifications = featureFlags?.disableBackgroundTaskFollowUp =
 ### 11.5 本地 loop 的取值决定
 
 ```text
-apps/desktop/src/loop_service/inference.rs
+apps/desktop/src/loop_service/inference/mod.rs
 └── prompt_model_metadata()
      estimated_cache_ttl_ms: 未设置（..Default::default() → None；门控见 §11.2）
 ```
@@ -902,7 +902,7 @@ self_identity_name ← 用户在 picker 里选的名字（选的是 Auto ⇒ 自
 ### 12.5 本地 loop 的取值决定
 
 ```text
-apps/desktop/src/loop_service/inference.rs
+apps/desktop/src/loop_service/inference/mod.rs
 └── prompt_model_metadata()
      persona:            "auto"      # 常量
      self_identity_name: "Cursor"    # 常量
@@ -952,7 +952,7 @@ rg -n '"persona"|"self_identity_name"' docs/up_sample.json docs/local_sample.jso
 rg -n 'persona = 35|self_identity_name = 44' protocols/cursor/run_inference.proto
 
 # 本仓库
-rg -n 'persona|self_identity_name' apps/desktop/src/loop_service/inference.rs
+rg -n 'persona|self_identity_name' apps/desktop/src/loop_service/inference/mod.rs
 cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata_keeps_the_identity_fields_constant
 ```
 

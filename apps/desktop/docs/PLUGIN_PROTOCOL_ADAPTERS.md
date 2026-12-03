@@ -62,12 +62,13 @@ cursor-byok/server/plugins/build-in/magpie/
 | 15 | 并发的插件调用数 | 无上限 | 每插件 16 个活动调用，超出时注册失败 | 每次调用是一个 QuickJS VM 内的并发流；不设上限时客户端可以无限叠加 |
 | 16 | 单行 JSONL 上限 | 无上限 | 16 MiB，超限即停止这一代 worker | `BufReader::read_line` 会为一行分配任意大的 `String`，一个坏插件就能撑爆内存 |
 | 17 | 取消与 stdin 的竞争 | 取消只在流关闭时生效 | 请求发送与拆卸分成两个任务；取消路径只 `try_send`，不阻塞在写满的 stdin 上 | 一个不读 stdin 的 worker 会让取消路径永远等不到，调用也就永远不结束 |
+| 18 | 思考是否为「已摘要」 | TS helper 只发 `thinking-*`，摘要语义由 Cursor 侧推断 | `ModelEvent::ThinkingStart { summarized }` 由**产生该块的协议事件**决定：Anthropic `display:"summarized"` ⇒ true，Responses `reasoning_summary_text` ⇒ true，`reasoning_text` / Chat `reasoning_content` ⇒ false，插件自报 `thinking-start.summarized`。该标志只随 delta / end / signature 三帧发出，`start` 本身不发帧 | 这位决定客户端回放：已摘要 + 签名 + modelName 才还原成 `redacted-reasoning`，否则按原文回灌。把原始思维链标成「已摘要」会让它被签名替换或直接丢弃，是对上游语义的谎报；反之把摘要标成原文会让下一轮把摘要当思维链重发。`start` 不发帧则是因为空 thinking 帧会在客户端多造一段空 reasoning，上游也不发 |
 
 ## 必须保持的不变量
 
 1. 策略在 TS，协议在 Rust：协议选择、端点、鉴权头、`401 → invalid`、目录解析留在 Magpie TS。
 2. 同一核心 `ModelInvocation` 与上游 SSE，请求体字段和事件序列与迁移前 helper 等价（适配器 golden 锁定）。标准路径不经过 SDK JSON。
-3. 文本 / 思考 / 每个工具的 start → delta → end、回放在流结束前一次发出、`usage` 与 `done` 先后不变。Anthropic 必须发出 `ThinkingSignature` / `RedactedThinking`，并把缓存 token 计入 `context_input_tokens`。
+3. 文本 / 思考 / 每个工具的 start → delta → end、回放在流结束前一次发出、`usage` 与 `done` 先后不变。Anthropic 必须发出 `ThinkingSignature` / `RedactedThinking`，并把缓存 token 计入 `context_input_tokens`。`thinking-start` 的 `summarized` 必须与产生该块的协议事件一致。
 4. Magpie 只请求本次绑定的网关 origin；密钥不出现在 UI、日志、测试快照。
 5. 一次 `InvokeModel` 认领首个协议请求写入 `CallRecorder`；观测失败不阻断推理。
 6. URL 白名单、拒绝凭证、不跟随重定向与 `network.fetch/stream` 相同。

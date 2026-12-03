@@ -513,7 +513,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = CallStore::at(directory.path().join("calls.db"));
         let recorder = CallRecorder::start(store.clone(), sample("events")).await;
-        recorder.event(&ModelEvent::ThinkingStart).await;
+        recorder
+            .event(&ModelEvent::ThinkingStart { summarized: false })
+            .await;
         recorder.event(&ModelEvent::TextDelta("hello".into())).await;
         recorder
             .event(&ModelEvent::Usage(crate::model::Usage {

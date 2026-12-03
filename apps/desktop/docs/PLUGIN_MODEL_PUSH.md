@@ -16,7 +16,7 @@ RunInference(BidiAppend)
           → TTL 过期 / 首次 → worker.invoke("models.list") → 插件 VM  ← 瓶颈
 ```
 
-每次请求如果 TTL 过期就会同步穿透到插件 VM。`configured_models()` 在 `backend/catalog.rs` 有 5 处调用（`available_models` / `usable_models` / `default_model` / `default_model_for_cli` / `default_model_nudge`），加上 `inference.rs` 的 2 处，共 7 处全部受影响。
+每次请求如果 TTL 过期就会同步穿透到插件 VM。`configured_models()` 在 `backend/catalog.rs` 有 5 处调用（`available_models` / `usable_models` / `default_model` / `default_model_for_cli` / `default_model_nudge`），加上 `inference/mod.rs` 的 2 处，共 7 处全部受影响。
 
 ## 目标路径
 
@@ -58,7 +58,7 @@ apps/desktop/src/plugins/
 └── worker.rs                  ← PluginWorker::new() 新增 notifier 参数（透传）
 ```
 
-其余文件（`loop_service/inference.rs`、`backend/catalog.rs`）无需改动，`configured_models()` 对外透明。
+其余文件（`loop_service/inference/`、`backend/catalog.rs`）无需改动，`configured_models()` 对外透明。
 
 现有行数（`wc -l`，含测试和空行）：
 

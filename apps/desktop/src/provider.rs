@@ -37,7 +37,15 @@ pub enum ModelEvent {
     TextDelta(String),
     TextEnd,
     /// Opens a thinking block; a closing one is always emitted.
-    ThinkingStart,
+    ///
+    /// `summarized` marks the text as the provider's own display summary of its
+    /// reasoning rather than the raw chain of thought. Cursor reads it per
+    /// part: a summarized block is not loop-detected, and its replay artifact
+    /// is the signature, so the flag may only be set when the provider was
+    /// asked for a summary (`display: "summarized"`) or streamed one explicitly.
+    ThinkingStart {
+        summarized: bool,
+    },
     ThinkingDelta(String),
     ThinkingEnd,
     /// A provider-signed thinking summary, replayed back to the provider.
@@ -72,7 +80,7 @@ pub fn is_valid_response_event(event: &ModelEvent) -> bool {
     matches!(
         event,
         ModelEvent::TextDelta(_)
-            | ModelEvent::ThinkingStart
+            | ModelEvent::ThinkingStart { .. }
             | ModelEvent::ThinkingDelta(_)
             | ModelEvent::ThinkingEnd
             | ModelEvent::ToolCallStart { .. }

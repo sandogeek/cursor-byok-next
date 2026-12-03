@@ -1,16 +1,239 @@
 [
-    {
-      "index": 0,
-      "kind": "run_ready",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 2430,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "run_ready": {
-          "resolved_model": {
-            "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash",
+  {
+    "index": 0,
+    "kind": "run_ready",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 2820,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "run_ready": {
+        "resolved_model": {
+          "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017",
+          "parameters": [
+            {
+              "id": "context",
+              "value": "356k"
+            },
+            {
+              "id": "reasoning",
+              "value": "high"
+            },
+            {
+              "id": "fast",
+              "value": "false"
+            }
+          ]
+        },
+        "supports_self_summary": true,
+        "routed_model_display_name": "DeepSeek-V4.1-Flash-1017 · CodeArts",
+        "prompt_model_metadata": {
+          "vendor": "openai",
+          "prompt_version": "latest",
+          "agent_token_limit": 356000,
+          "persona": "auto",
+          "feature_flags": {
+            "enableReadToolNegativeOffset": {
+              "bool_value": true
+            },
+            "promptContextUsageTree": {
+              "bool_value": true
+            },
+            "dynamicToolProfile": {
+              "string_value": "final"
+            },
+            "compactShellDescription": {
+              "bool_value": true
+            },
+            "summarizationGrowthGuard": {
+              "bool_value": true
+            },
+            "localAgentMarkdownImages": {
+              "bool_value": true
+            }
+          },
+          "loop_nudge": {
+            "min_repetitions": 2,
+            "min_message_length": 10,
+            "inject_reminder": true
+          },
+          "enable_line_numbers": true,
+          "use_sparse_read_line_numbers": true,
+          "self_identity_name": "Cursor",
+          "agent_mode_configs": [
+            {
+              "mode_id": "agent",
+              "switch_mode_tool_config": {
+                "target_modes": [
+                  "plan",
+                  "agent"
+                ]
+              }
+            },
+            {
+              "mode_id": "chat"
+            },
+            {
+              "mode_id": "plan",
+              "switch_mode_tool_config": {
+                "target_modes": [
+                  "plan",
+                  "agent"
+                ]
+              }
+            },
+            {
+              "mode_id": "debug"
+            },
+            {
+              "mode_id": "triage"
+            },
+            {
+              "mode_id": "multitask"
+            }
+          ],
+          "use_new_plan_mode_prompts": false,
+          "ask_question_config": {
+            "tool_name": "AskQuestion"
+          },
+          "subagent_model_config": {
+            "force_policy": "none",
+            "models": [
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/aihub-openai/gpt-6-astra",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/aihub-openai/gpt-6.2-astra",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/aihub-openai/gpt-6.2-sol",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/ooioo/gpt-6.2-sol",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/ooioo/gpt-6.2-astra",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/runtoken/claude-sonnet-5-5",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/runtoken/claude-opus-5-5",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.7",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.6",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/kimi-k3.1-pro",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/glm-5.3",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "grok-4.7",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "grok-4.6",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "composer-2.5",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "claude-opus-5-5",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "gemini-4-neon",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "gpt-6.2-sol",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "gpt-5.6-sol",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "claude-fable-5-2",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "gpt-6.2-astra",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "claude-sonnet-5-5",
+                "advertised": true,
+                "valid": true
+              },
+              {
+                "slug": "muse-wonder-1.0",
+                "advertised": true,
+                "valid": true
+              }
+            ],
+            "overrides": [
+              {
+                "subagent_type": "explore",
+                "kind": "model",
+                "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash"
+              }
+            ],
+            "parent_requested_model_name": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017"
+          }
+        },
+        "summarization": {
+          "model": {
+            "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017",
             "parameters": [
               {
                 "id": "context",
@@ -26,1258 +249,1290 @@
               }
             ]
           },
-          "supports_self_summary": true,
-          "routed_model_display_name": "deepseek-v41-flash · 百度搭子 DuMate",
-          "prompt_model_metadata": {
-            "vendor": "openai",
-            "prompt_version": "latest",
-            "agent_token_limit": 356000,
-            "persona": "auto",
-            "self_identity_name": "Cursor",
-            "agent_mode_configs": [
-              {
-                "mode_id": "agent",
-                "enable_ask_question_tool": true,
-                "switch_mode_tool_config": {
-                  "target_modes": [
-                    "agent",
-                    "chat",
-                    "plan",
-                    "debug",
-                    "multitask"
-                  ]
-                }
-              },
-              {
-                "mode_id": "chat",
-                "enable_ask_question_tool": true
-              },
-              {
-                "mode_id": "plan",
-                "enable_ask_question_tool": true
-              },
-              {
-                "mode_id": "debug",
-                "enable_ask_question_tool": true
-              },
-              {
-                "mode_id": "triage",
-                "enable_ask_question_tool": true
-              },
-              {
-                "mode_id": "multitask",
-                "enable_ask_question_tool": true
-              }
-            ],
-            "ask_question_config": {
-              "tool_name": "AskQuestion"
-            },
-            "subagent_model_config": {
-              "force_policy": "none",
-              "models": [
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/aihub-openai/gpt-6-astra",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/aihub-openai/gpt-6.2-astra",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/aihub-openai/gpt-6.2-sol",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/ooioo/gpt-6.2-sol",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/ooioo/gpt-6.2-astra",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/runtoken/claude-sonnet-5-5",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/runtoken/claude-opus-5-5",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.7",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.6",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/kimi-k3.1-pro",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "grok-4.7",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "grok-4.6",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "composer-2.5",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "claude-opus-5-5",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "gemini-4-neon",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "gemini-4-carbon",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "muse-wonder-1.0",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "gpt-5.6-sol",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "claude-fable-5-2",
-                  "advertised": true,
-                  "valid": true
-                },
-                {
-                  "slug": "claude-sonnet-5-5",
-                  "advertised": true,
-                  "valid": true
-                }
-              ],
-              "overrides": [
-                {
-                  "subagent_type": "explore",
-                  "kind": "model",
-                  "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash"
-                }
-              ],
-              "parent_requested_model_name": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash"
-            }
-          },
-          "summarization": {
-            "model": {
-              "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash",
-              "parameters": [
-                {
-                  "id": "context",
-                  "value": "356k"
-                },
-                {
-                  "id": "reasoning",
-                  "value": "high"
-                },
-                {
-                  "id": "fast",
-                  "value": "false"
-                }
-              ]
-            },
-            "is_fallback_to_main_model": true,
-            "max_prompt_chars": 996800,
-            "background": {
-              "unused_percent_tokens_threshold_to_start": 0.1,
-              "unused_percent_tokens_threshold_to_persist": 0.1
-            }
-          },
-          "accepts_client_heartbeat": true,
-          "accepts_aborted_finish": true,
-          "accepts_subagent_model_resolution": true
-        }
-      }
-    },
-    {
-      "index": 1,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 96,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "invocation_id": {
-              "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk"
-            }
+          "is_fallback_to_main_model": true,
+          "max_prompt_chars": 996800,
+          "background": {
+            "unused_tokens_threshold_to_start": 10000,
+            "unused_percent_tokens_threshold_to_start": 0.1,
+            "unused_tokens_threshold_to_persist": 10000,
+            "unused_percent_tokens_threshold_to_persist": 0.1,
+            "require_trigger_threshold_for_mid_loop_persist": true,
+            "discard_on_error": true
           }
-        }
-      }
-    },
-    {
-      "index": 2,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "text": "The"
-            }
+        },
+        "non_file_rules": [
+          {
+            "name": "18841085",
+            "description": "使用中文输出结果",
+            "is_from_glob": true
           }
-        }
+        ],
+        "accepts_client_heartbeat": true,
+        "accepts_aborted_finish": true,
+        "accepts_subagent_model_resolution": true
       }
-    },
-    {
-      "index": 3,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 77,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "text": " user just said \"hello\"."
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 4,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 70,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "text": " I should respond"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 5,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 71,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "text": " briefly and offer"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 6,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 58,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "text": " help"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 7,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 57,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "text": ". No"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 8,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 67,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "text": " tools needed."
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 9,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 53,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "thinking_part": {
-              "is_final": true
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 10,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 58,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "Hello"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 11,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 58,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "! I'm"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 12,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " ready"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 13,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 66,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " to help with"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 14,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 68,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " the `cursor-by"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 15,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "ok-nsh"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 16,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "` port"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 17,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 57,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " (or"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 18,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 63,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " the other"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 19,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " works"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 20,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 60,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "paces)."
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 21,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 76,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " What would you like to"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 22,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 66,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " work on?\n\nIf"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 23,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " it"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 24,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 72,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " helps, I can start"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 25,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 58,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " from"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 26,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 57,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " one"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 27,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 64,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " of these:\n"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 28,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 58,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "- `up"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 29,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 63,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "_bidi.json"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 30,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 66,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "` / `up.json`"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 31,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 61,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " — the"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 32,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 67,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " capture files"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 33,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 62,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " you have"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 34,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 66,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " open\n- `apps"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 35,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 70,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "/desktop/src/loop"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 36,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 79,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "_service/inference.rs` —"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 37,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " local"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 38,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 73,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " loop inference path"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 39,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 61,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "\n- `docs"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 40,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 64,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "/protocol/c"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 41,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 76,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "ursor-inference-service"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 42,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 70,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": ".md` — protocol"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 43,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 66,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " analysis\n- `"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 44,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 60,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "backend"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 45,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 57,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "/mod"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 46,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 66,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": ".rs` — `set"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 47,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 67,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "_backend_addr`"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 48,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 78,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " wiring\n\nJust tell me the"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 49,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 58,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": " task"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 50,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 54,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "text": "."
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 51,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 51,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {}
-          }
-        }
-      }
-    },
-    {
-      "index": 52,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 53,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "text_part": {
-              "is_final": true
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 53,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 62,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "usage": {
-              "prompt_tokens": 31196,
-              "completion_tokens": 143,
-              "total_tokens": 31339
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 54,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 64,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk",
-          "response": {
-            "extended_usage": {
-              "input_tokens": 31196,
-              "output_tokens": 143,
-              "max_tokens": 356000,
-              "reasoning_tokens": 20
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 55,
-      "kind": "invocation_end",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 47,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_end": {
-          "invocation_id": "47777771-88f7-49b0-87b1-ef6e8de56947-0-cqkk"
-        }
-      }
-    },
-    {
-      "index": 56,
-      "kind": "end_stream",
-      "messageType": "connect.error.v1.EndStreamResponse",
-      "flags": "0x02",
-      "length": 2,
-      "compressed": false,
-      "endStream": true,
-      "message": {}
     }
-  ]
+  },
+  {
+    "index": 1,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 96,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "invocation_id": {
+            "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 2,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": "The"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 3,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 63,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " user just"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 4,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 74,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " said \"hello\". Simple"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 5,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " greeting"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 6,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": ". Respond"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 7,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 68,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " in Chinese per"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 8,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 58,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " user"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 9,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 73,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " rule. Keep it brief"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 10,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 68,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": ", maybe mention"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 11,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 64,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " what I can"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 12,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 58,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " help"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 13,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 73,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": " with given the repo"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 14,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 54,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "text": "."
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 15,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 53,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "thinking_part": {
+            "is_final": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 16,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "你好"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 17,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 54,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": " "
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 18,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 67,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "👋\n\n我在 `"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 19,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "cursor-by"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 20,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 69,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "ok-nsh`（Cursor"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 21,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 58,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "-BYOK"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 22,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "-Next "
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 23,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 65,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "移植仓库"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 24,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "）里待"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 25,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 71,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "命。当前打开"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 26,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "的是"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 27,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": " `."
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 28,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 80,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "github/scripts/package-with"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 29,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 71,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "-capture.mjs`。\n\n"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 30,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "需要"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 31,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 79,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "我做什么？比如：\n\n"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 32,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 67,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "- 继续推进"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 33,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 55,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": " `"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 34,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 70,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "AGENTS.md` 进度"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 35,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 68,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "里未完成项"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 36,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 70,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "（`docs/protocol"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 37,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "/` 字段"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 38,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 71,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "分析）\n- 检查"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 39,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 60,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "/修改"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 40,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "打包"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 41,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 64,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "脚本、CI"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 42,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 63,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": " 发布线"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 43,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "\n- 代码"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 44,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "审查"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 45,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "、跑 `n"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 46,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 67,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "sh check` / `c"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 47,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 60,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "argo cl"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 48,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 65,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "ippy` / `des"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 49,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 67,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "lop-please`\n- "
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 50,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "讨论"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 51,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "某"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 52,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "块"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 53,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "架构"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 54,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 57,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "（`"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 55,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 66,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "harness/`、`"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 56,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 64,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "plugins/vm`"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 57,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 66,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "、`view_host"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 58,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "`）\n\n说"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 59,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "具体点"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 60,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "我就"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 61,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 68,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "text": "直接开工。"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 62,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 51,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {}
+        }
+      }
+    }
+  },
+  {
+    "index": 63,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 53,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "text_part": {
+            "is_final": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 64,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 60,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "usage": {
+            "prompt_tokens": 14632,
+            "completion_tokens": 179,
+            "total_tokens": 14811
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 65,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 63,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "response": {
+          "extended_usage": {
+            "input_tokens": 14632,
+            "output_tokens": 179,
+            "max_tokens": 356000,
+            "reasoning_tokens": 33
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 66,
+    "kind": "invocation_end",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 47,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_end": {
+        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h"
+      }
+    }
+  },
+  {
+    "index": 67,
+    "kind": "end_stream",
+    "messageType": "connect.error.v1.EndStreamResponse",
+    "flags": "0x02",
+    "length": 2,
+    "compressed": false,
+    "endStream": true,
+    "message": {}
+  }
+]

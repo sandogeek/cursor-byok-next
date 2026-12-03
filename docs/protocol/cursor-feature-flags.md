@@ -155,7 +155,7 @@ isDynamicToolProfileEnabled(profile)
 ## 4. 与本仓库落点的关系
 
 ```text
-apps/desktop/src/loop_service/inference.rs
+apps/desktop/src/loop_service/inference/mod.rs
 ├── run_ready_defaults()      :766   run_ready 里不写 feature_flags（它随 prompt_model_metadata 下发）
 ├── prompt_model_metadata()   :832   feature_flags: prompt_feature_flags()  ← 已落地
 └── prompt_feature_flags()    fn     构造 5 个形态中性 bool + `dynamicToolProfile:"final"`
@@ -179,7 +179,7 @@ feature_flags: {
 
 - 这些键只依赖**产品常量**，不随请求/回合变化 —— 它们在 system prefix 里，翻转会破 prefix cache。
   当前 `run_ready` 每 run 一次、天然稳定，保持这个性质。
-- 测试 `prompt_model_metadata_never_claims_a_composer_family`（`inference.rs`）原先断言
+- 测试 `prompt_model_metadata_never_claims_a_composer_family`（`loop_service/inference/tests.rs`）原先断言
   `metadata.feature_flags.is_empty()`，现已改为「Composer 家族位仍关，且 `userMessageTimestamps` /
   `disableBackgroundTaskFollowUp` / `useMinimalHarness` / `enableComposer2CustomUserRules` 绝不出现」；
   `prompt_model_metadata_advertises_the_run_ready_flags` 锁死 5 个形态中性 bool +
@@ -263,5 +263,5 @@ rg -o 'BASE_STATIC_NATIVE_TOOL_IDENTIFIERS=new Set\(\[[^]]*\]\)' "$D"
 rg -n '"feature_flags"' docs/up_sample.json docs/local_sample.json
 
 # 本仓库
-rg -n 'feature_flags' apps/desktop/src/loop_service/inference.rs
+rg -n 'feature_flags' apps/desktop/src/loop_service/inference/mod.rs
 ```

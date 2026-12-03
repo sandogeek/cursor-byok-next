@@ -19,7 +19,7 @@
 docs/protocol/
 ├── README.md                          本文件：术语、范围、写法、证据要求
 ├── agent-v1.md                        agent.v1：AgentService 方法表，RunSSE 帧结构
-├── aiserver-v1.md                     aiserver.v1：服务索引，BidiAppend / InferenceStream* 字段，RunReady 握手位（accepts_* / summarization 压缩策略）
+├── aiserver-v1.md                     aiserver.v1：服务索引，BidiAppend / InferenceStream* 字段，RunReady 握手位（accepts_* / config_fingerprint / summarization 压缩策略 / self_summary_flavor 与 include_transcript）
 ├── cursor-inference-service.md        InferenceService 服务级：方法表、传输降级、帧顺序、local loop 开关
 ├── cursor-agent-loop-routing.md       local loop 与 backend loop 的取舍：谁跑循环、何时落到哪条、降级方向
 ├── cursor-backend-loop-interception.md 设计草案：backend loop 的非官方模型 fail fast 与调用明细

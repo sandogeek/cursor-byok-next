@@ -167,7 +167,7 @@ Task 默认继承 / 参数继承 / resume 校验 都以它为准
 ## 4. 本仓库（BYOK local loop）的取值
 
 ```text
-apps/desktop/src/loop_service/inference.rs
+apps/desktop/src/loop_service/inference/mod.rs
 
 begin()                                    # 210 行起：解析 requested model → configured 模型
 ├── plugins.model(model_id)                # 命中插件模型 hash
@@ -198,8 +198,8 @@ subagent_model_config(parent_model, models, request)      # 905–962 行
 三条约定：
 
 1. **`parent_model` 是插件 hash**（`plugin:<plugin>/<provider>/<upstream>`，`model/id.rs:8-10`），不是 `display_name`。客户端拿它当 `modelsBySlug` 的键（§2.1），display name 会让「省略 model 的 Task」解析失败。对应 `docs/local_sample.json:196`。
-2. **父 slug 必须出现在 `models` 里**。插件模型列表与父模型来自同一份 `plugins.configured_models()`（`inference.rs:519-537`），所以天然成立；`selected_subagent_models` 里客户端显式选过的模型也会补进目录。
-3. **`force_policy` 固定 `none`，`force_model_id` 不设，`task_tool_omitted = false`**（`SUBAGENT_FORCE_POLICY_NONE`，`inference.rs:40`、`:943-959`）。`none` 表示「客户端自己解析」，目录与 override 才起作用；`parent_pin` 会把目录压成只剩父 slug（§2.2），`request_based_composer` 只对 Composer 有语义。
+2. **父 slug 必须出现在 `models` 里**。插件模型列表与父模型来自同一份 `plugins.configured_models()`（`inference/mod.rs:513-535`），所以天然成立；`selected_subagent_models` 里客户端显式选过的模型也会补进目录。
+3. **`force_policy` 固定 `none`，`force_model_id` 不设，`task_tool_omitted = false`**（`SUBAGENT_FORCE_POLICY_NONE`，`run_ready.rs:113`、`:118-178`）。`none` 表示「客户端自己解析」，目录与 override 才起作用；`parent_pin` 会把目录压成只剩父 slug（§2.2），`request_based_composer` 只对 Composer 有语义。
 
 与上游 `jsProject/cursor-byok/server/src/cursor/inference/service.rs:527-584` 是逐行同构（含 `parent_requested_model_name: parent_model`），差异只有类型（`ModelConfig` → `PluginModelDescriptor`）和 hash 来源（`model_hash` → `plugin:` id）。
 
@@ -214,11 +214,11 @@ subagent_model_config(parent_model, models, request)      # 905–962 行
 
 所以 `parent_requested_model_name` 在本地 loop 上决定的是「Task 调用如何解析模型、报什么错」，而不是「子代理用什么模型跑」。要让子代理真正执行，需要客户端走 `useClientSideSubagent=false` 的 server-side 路径（那是 backend loop 的事），或由本仓库提供 `getTaskToolConfig` 的等价能力——两者都超出 `RunInference` 握手字段的范围。
 
-`resolve_subagent_models`（`inference.rs:964-992`）是 §5 的解析入口：目录外名字返回 `resolved_slug = None`，让客户端保留自己的策略；目录内名字返回 hash，`policy` 留空（客户端按 `RUNNABLE_PIN` 处理，见 `121.js` 模块 80732 里 `(0,M.O)(e)` → `p()`：只把 `advertised` 的 slug 放进 `modelsBySlug`，并给出 `normalizeSlugAlias`）。
+`resolve_subagent_models`（`inference/mod.rs:910-938`）是 §5 的解析入口：目录外名字返回 `resolved_slug = None`，让客户端保留自己的策略；目录内名字返回 hash，`policy` 留空（客户端按 `RUNNABLE_PIN` 处理，见 `121.js` 模块 80732 里 `(0,M.O)(e)` → `p()`：只把 `advertised` 的 slug 放进 `modelsBySlug`，并给出 `normalizeSlugAlias`）。
 
 ## 5. 相邻字段：客户端自管子代理的 model pin
 
-如果客户端在 `run_ready` 里看到 `accepts_subagent_model_resolution = true`（本仓库 `inference.rs:778`），它会给自定义子代理定义里的 `model` pin 发一次 `RunInferenceClientMessage.resolve_subagent_models`（`daemon.cjs:26836`、帧构造 `:26832`），服务端以 `subagent_model_resolved`（§1 的 server 分支 5）回答。
+如果客户端在 `run_ready` 里看到 `accepts_subagent_model_resolution = true`（本仓库 `inference/mod.rs:784`），它会给自定义子代理定义里的 `model` pin 发一次 `RunInferenceClientMessage.resolve_subagent_models`（`daemon.cjs:26836`、帧构造 `:26832`），服务端以 `subagent_model_resolved`（§1 的 server 分支 5）回答。
 
 - 服务端只解析**已配置模型**；其余 `resolved_slug = None`，客户端 `policy ?? RUNNABLE_PIN` 原样保留，并在日志里说明「服务端不解析自定义子代理 pin，这些子代理跑父模型」（`daemon.cjs:26613`）。同一逻辑在 `121.js` 模块 80732 的 `F`（`127125`）里，用 `resolveCustomSubagentModels` 的 `prepare/normalize/pinPolicy` 三件套实现。
 - 本字段（field 7）与这条链路无关：一个决定 Task 默认模型，一个决定客户端自定义子代理定义的解析结果。两者都不影响 provider 请求，只影响客户端把哪个 slug 写进后续的 `RunRequest.requested_model`。
@@ -230,7 +230,7 @@ subagent_model_config(parent_model, models, request)      # 905–962 行
 | 父名必须是目录键 | upstream `service.rs:1035-1040`（`the parent slug must be part of the catalog so unnamed Task calls resolve`） | 成立（父模型来自同一份 configured_models），但**无测试** |
 | 目录只放 slug，不放 display name | `subagent_catalog_excludes_display_names_from_parent_lookup`（upstream `service.rs:1159-1174`） | 成立，但**无测试** |
 | 空目录也要下发 config，父名照写 | upstream `run_ready_still_advertises_an_empty_catalog_without_models`（`service.rs:1060-1082`） | 成立（`models` 为空仍设置 `parent_requested_model_name`），但**无测试** |
-| `"default"` 不进插件目录 | 本仓库 `inference.rs:921` | 成立，但**无测试** |
+| `"default"` 不进插件目录 | 本仓库 `run_ready.rs:134` | 成立，但**无测试** |
 
 本仓库现在能跑的相关测试只有 `loop_service::subagent_models` 的 3 个（hash 优先、display name 去后缀、未知值透传），覆盖的是**解析函数**，不是握手字段。补齐顺序建议：先加 `subagent_model_config` 的字段级单测（父名、目录成员、`"default"` 过滤、override 映射），再考虑 Task 端到端。
 
@@ -283,7 +283,7 @@ rg -n '"parent_requested_model_name"' docs/local_sample.json
 
 # 6) 本仓库
 rg -n 'subagent_model_config|parent_requested_model_name|selected_subagent_models' \
-   apps/desktop/src/loop_service/inference.rs
+   apps/desktop/src/loop_service/inference/mod.rs
 cargo test -p nsh-app-cursor-byok-next --lib subagent
 ```
 

@@ -7,11 +7,12 @@
 
 ## 判定标准
 
-三个问题全部为「是」才进对齐清单：
+四个问题全部为「是」才进对齐清单：
 
 1. **客户端真的读吗**：`run_ready` 里大量字段只被构造与拷贝、没有语义读取点（例：`resolved_model.built_in_model` 在 `121.js` 只出现在 `Ne`/`Oe`/`Ue` 的字段拷贝里，`7764.js` 零命中）。
 2. **upstream 有值吗**：`docs/up_sample.json:23-831` 里没有出现的字段，本地补了也只是猜测（`reasoning_effort` / `effort_level` / `post_tool_reminders` / `progress_reminder_threshold` / `long_reasoning_reminder` / `supports_assistant_message_prefill` 均属此类）。
-3. **本地有前提吗**：需要后端能力的字段（压缩解码、独立小模型、语义索引）必须先有实现，广告字段本身不产生能力。
+3. **本地有前提吗**：需要后端能力的字段（独立小模型、语义索引）必须先有实现，广告字段本身不产生能力。
+4. **在这条链路上有收益吗**：本地 loop 的写方向是 `BidiAppend` → `127.0.0.1`，客户端与服务端同机；只优化公网传输的字段（压缩、增量重发、断流续传）落地后不改变任何可观测结果，只多一条解析分支和 CPU。这类字段判为不对齐。
 
 证据版本：Cursor `3.32.10`，`extensions/cursor-agent-host/dist/{121.js,7764.js,main.js}` 与 `.../agent-host-daemon/dist/bin/daemon.cjs`。
 
@@ -23,12 +24,17 @@ protocols/cursor/run_inference.proto
 └── RunInferencePromptModelMetadata       :682-743   ← enable_line_numbers / use_sparse_read_line_numbers / loop_nudge 已写
 
 apps/desktop/src/loop_service/
-├── inference.rs
-│   ├── run_ready_defaults()              能力位
-│   ├── prompt_model_metadata()           prompt/工具形态与渲染选项（feature_flags 见 run_ready.rs）
-│   ├── single_response()                 ModelEvent → InferenceStreamResponse
-│   └── usage_responses()                 Usage → usage + extended_usage 两帧
-├── run_ready.rs                          prompt_feature_flags() / summarization_config() / subagent_model_config()（自 inference.rs 抽出，守 long-file）
+├── inference/
+│   ├── mod.rs
+│   │   ├── begin()                        Local/Upstream 路由
+│   │   ├── run_ready_defaults()           能力位
+│   │   ├── prompt_model_metadata()        prompt/工具形态与渲染选项（feature_flags 见 run_ready.rs）
+│   │   ├── model_responses()              一条事件 → 一个 wire 帧，并交给累加器
+│   │   ├── wire_response()                ModelEvent → InferenceStreamResponse（thinking 逐帧带 summarized）
+│   │   └── usage_responses()              Usage → usage + extended_usage 两帧
+│   └── tests.rs                           需 `run_setup` / `InferenceService` 的用例（与 mod.rs 分文件，守 long-file）
+├── response_info.rs                      canonical assistant 消息（content / tool_calls / reasoning_parts）
+├── run_ready.rs                          prompt_feature_flags() / summarization_config() / subagent_model_config()（自 inference 抽出，守 long-file）
 ├── handshake.rs                          agent_mode_configs（已对齐）
 └── model_vendor.rs                       vendor / prompt_version 折叠（不动）
 
@@ -40,7 +46,7 @@ apps/desktop/src/provider.rs               ModelEvent（thinking / signature / u
 
 ## A. 建议对齐
 
-> 状态：`feature_flags` 与 A1/A2/A3（`run_ready` 侧）已落地，A4/A5（proto + 输出编码）仍待补。已下发：5 个形态中性 bool + `dynamicToolProfile: "final"`（`prompt_feature_flags()`）、`enable_line_numbers=true` / `use_sparse_read_line_numbers=true`、`loop_nudge 2/10/true`、`summarization.background` 的绝对阈值 + `require_trigger_threshold_for_mid_loop_persist` + `discard_on_error`。`userMessageTimestamps` / `disableBackgroundTaskFollowUp` 仍不进对齐。
+> 状态：`feature_flags` 与 A1/A2/A3（`run_ready` 侧）已落地，A4（proto + 输出编码）仍待补，A5 已落地（thinking 块级「已摘要」+ canonical `response_info`）。已下发：5 个形态中性 bool + `dynamicToolProfile: "final"`（`prompt_feature_flags()`）、`enable_line_numbers=true` / `use_sparse_read_line_numbers=true`、`loop_nudge 2/10/true`、`summarization.background` 的绝对阈值 + `require_trigger_threshold_for_mid_loop_persist` + `discard_on_error`。`userMessageTimestamps` / `disableBackgroundTaskFollowUp` 仍不进对齐。
 
 | # | 字段 | upstream | 本地 | 客户端行为 | 改动面 |
 |---|---|---|---|---|---|
@@ -48,12 +54,12 @@ apps/desktop/src/provider.rs               ModelEvent（thinking / signature / u
 | A2 | `enable_line_numbers` (41) / `use_sparse_read_line_numbers` (42) | true / true | 已补 `true / true` | Read 与附件内容的行号渲染 | `prompt_model_metadata()` + 非空 feature_flags |
 | A3 | `loop_nudge` (37) | `2 / 10 / true` | 已补 `2 / 10 / true` | 重复消息提醒 middleware | `prompt_model_metadata()` |
 | A4 | `extended_usage.context_input_tokens` (7) | 客户端消费 | proto 未声明、未发 | 压缩阈值的「已用」分母 | proto + `usage_responses()` |
-| A5 | `response_info` + thinking 的 `is_already_summarized` / `signature` / `model_name` | 有 | 无 | 规范化消息与 reasoning 回放 | `single_response()` |
+| A5 | `response_info` + thinking 的 `is_already_summarized` / `signature` / `model_name` | 有 | 已补：块级 `summarized` + canonical 消息（`response_info.rs`） | 规范化消息与 reasoning 回放 | `wire_response()` / `response_info.rs` |
 
 ### A1 `summarization.background`
 
 ```text
-落地前（inference.rs，summarization_config()）
+落地前（loop_service/run_ready.rs，summarization_config()）
   unused_percent_tokens_threshold_to_start   = 0.1
   unused_percent_tokens_threshold_to_persist = 0.1
 
@@ -121,7 +127,7 @@ Read 工具 schema 里的 `include_line_numbers` 参数来自 `props.enableReadF
   适配器按 provider 区分：Anthropic input + cache_read（anthropic.rs:293-305）、
   Responses / Chat 的 input_tokens 直通
 
-usage_responses（inference.rs:1234-1268）只用它算 prompt_tokens，
+usage_responses（inference/mod.rs:1180-1214）只用它算 prompt_tokens，
   extended_usage 帧里没有这个位 —— 因为仓库 proto 没声明
 ```
 
@@ -132,34 +138,41 @@ usage_responses（inference.rs:1234-1268）只用它算 prompt_tokens，
 
 ### A5 `response_info` 与 thinking 语义
 
-`ModelEvent` 里已有 `ThinkingSignature` / `RedactedThinking` / `Usage`，`single_response()`（`inference.rs:1104-1180`）把它们映射成 thinking 帧，但：
-
-- `InferenceThinkingStreamPart.is_already_summarized` 未设 ⇒ 客户端把本地 reasoning 当「原始思维链」，upstream 当「已摘要推理」；客户端回放时只在「已摘要且有签名」时才替换成 `redacted-reasoning`。本地的 `project.rs:239-262` 目前无条件把带签名的 reasoning 重建为 Anthropic `thinking` block 回灌 provider，与客户端「已摘要」语义不一致；只有写对这位，两边对同一段 reasoning 的分类才相同。
-- `InferenceResponseInfo` 从未发送 ⇒ 客户端落 `resolveResponse({id:"",modelId:"",timestamp,new Date,messages:[]})`，用流缓冲合成 assistant 消息，丢掉 reasoning 签名与 `model_provider_message_id`。两轮以上的会话，本地历史因此在 replay 上弱于上游。
-
-这一条不改 `run_ready`，只改输出编码；语义与字段定义见 `docs/protocol/aiserver-v1.md`「`InferenceStreamResponse`」，落点是 `single_response()` 与 `usage_responses()` 旁的结束路径。
-
-## B. 先做能力，再开广告
-
-### B1 `request_compression` (19)
-
-upstream：`[ZSTD, GZIP]`、`max_decoded_bytes=16MiB`、`treatment_percent=100`；一次 `invoke_model` 从 81,682 → 34,052 bytes。
-
-本地现在**显式拒绝**压缩请求：
+原状：`single_response()` 把 thinking 帧全部映射成「未摘要」，且从不发 `response_info`。现已按来源落地：
 
 ```text
-inference.rs:677
-  if invoke.delta_base.is_some() || invoke.compressed_request.is_some() {
-      invocation_error(.., "RunInference delta or compressed requests are not supported")
+thinking 的「已摘要」是块级属性，不是常量
+  Anthropic  display: "summarized"（唯一请求形态）      → summarized=true
+  Responses  reasoning_summary_text.*（摘要）          → summarized=true
+             reasoning_text.*（原始推理）               → summarized=false
+  Chat       reasoning_content / reasoning（原始思维链）→ summarized=false
+  插件 SDK   thinking-start.summarized（缺省 false）     → 由插件自报
+
+每帧都按同一块带 `is_already_summarized`（delta / end / signature；start 是边界标记，
+  不发帧——上游也不发，空 thinking 帧会在客户端变成一段空 reasoning）
+  ⇒ 客户端 protoResponseToStreamParts → providerOptions.cursor.isAlreadySummarizedThinking
+  ⇒ 7764.js A$：已摘要 + 签名 + model_name 三者齐 ⇒ 回放 redacted-reasoning，否则保留原文
 ```
 
-所以顺序只能是「先实现 zstd/gzip 解码 → 再广告」，广告在先会让每一次被抽中 treatment 的调用直接失败。客户端分臂逻辑是 `sha256("run_inference_request_compression:" + requestId) % 100 < treatment_percent`，100% 时全部走压缩体。
+`response_info` 由 `loop_service/response_info.rs` 在同一事件流上累加，`invocation_end` 之前发出：助手消息带 `content`、`tool_calls`、`reasoning_parts`（`text`/`signature`/`redacted_data`/`model_name`），空回合（只有 usage 或出错）不发，避免顶掉客户端自己的错误处理。`model_provider_message_id` **留空**：本 loop 拿不到 provider 自己的消息 id，编一个会被当成真的回灌。
 
-### B2 `accepts_client_first_call_timings` (16 / 23)
+`is_already_summarized` 与 `response_info` 各自负责一段，不能互相替代：
+
+- **流内的 flag** 只在客户端用「流缓冲」重建历史时才生效（`A$` 把已摘要 + 签名 + modelName 的 reasoning 换成 `redacted-reasoning`），另外它让客户的推理循环检测跳过这段文本（`7764.js`：`!isAlreadySummarizedThinking` 才跑 detector）。canonical 消息里的 `reasoning_parts` 没有对应的「已摘要」位，proto 只有 `is_redacted`。
+- **`response_info`** 决定历史记录本身：客户端优先采用它给出的消息，签名、`model_name`、消息 id 只在这里才保得住；没有它，客户端退回 `{id:"",messages:[]}` 加流缓冲。
+- 两者都缺时，摘要段既没有签名可用、也进不了历史；只补 flag 时签名靠流缓冲拼，容易在工具调用/分段边界丢；只补 canonical 消息时一切正常，只是少了那两处客户端本地判定。所以 canonical 消息是必要的，flag 是让流内语义与上游一致的补充。
+
+`project.rs` 的回放不变：它按 `reasoning_parts.signature` 重建 Anthropic `thinking` block，与客户端「已摘要」的分类互不冲突——它们描述同一段 reasoning 的两种视图（provider 报文 / 客户端历史）。
+
+这一条不改 `run_ready`，只改输出编码；语义与字段定义见 `docs/protocol/aiserver-v1.md`「`InferenceStreamResponse`」。
+
+## B. 客户端行为开关（不产出能力，保持关闭）
+
+### B1 `accepts_client_first_call_timings` (16 / 23)
 
 upstream true/true。客户端只把它当埋点上报入口（`121.js` `clientFirstCallTimings`），两端 handler 都不读时序，开 23 还会每 5s 多带一条 26 字段的心跳帧。除非做 parity 对比，否则保持关闭（`docs/diff.md` §5 已记为「有意关闭」）。
 
-### B3 `accepts_agent_events` (8)
+### B2 `accepts_agent_events` (8)
 
 upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `agent_event`，模型输出不变；唯一副作用是 `caller_records_classifier_call` 保持 false，与本仓库不接管 `ClassifyAgentAutoReview` 自洽。可开以消 warn，无功能收益（详见 `docs/protocol/aiserver-v1.md`「field 8」）。
 
@@ -172,11 +185,12 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 | `prompt_model_metadata.vendor` / `prompt_version` / `self_identity_name` / `persona` | `cursor` / `cursor-0226` / `Auto` / `auto` | 一改就切到 Cursor 的 DSV3/Composer prompt、PascalCase MCP 工具名与 Matterhorn 规则（`docs/protocol/cursor-prompt-model-metadata.md` §9/§10）。本地按模型家族折叠，见 `LOCAL_LOOP.md` §36/§37 |
 | `feature_flags`（178 个） | 满配 | **已对齐 5 个形态中性 bool + `dynamicToolProfile:"final"`**（见 §A，`prompt_feature_flags()`）。`userMessageTimestamps` 仍会往每条 user 消息插时间戳，属产品形态、未开。其余分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
 | `estimated_cache_ttl_ms` | 3,600,000 | 只在 `disableBackgroundTaskFollowUp === false` 时被读；还必须与 `plugins/adapters/` 实际发的 `cache_control` 一致（当前 Anthropic 只发 `ephemeral`），填 1h 会说谎 |
-| `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | `xai-compact` 是 Grok 专属压缩 prompt（带 carrier segment 落盘）；`include_transcript` 还会读磁盘 transcript。插件模型走默认 `generic` |
+| `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | **有意不对齐**：`supports_self_summary`（field 2）决定「谁压缩」，这两位只决定「用哪套压缩模板、摘要消息里放不放 transcript 指针」。`xai-compact` 是 Grok 专属格式（九段模板 + `compaction/segment_NNN.md` carrier 落盘），只填 22 会得到「generic 模板 + transcript 指针」的混合形态，与上游布局不同；两位要动就得一起动，并引入新的落盘语义。插件模型走默认 `generic`，两位缺席时客户端静默。见 `docs/protocol/aiserver-v1.md`「`self_summary_flavor`（field 21）/ `self_summary_include_transcript`（field 22）」 |
 | `metric_labels` (12) | 13 项 | 只并进客户端自己的 metrics（`121.js` `fe.ct(f,{...metricLabels, transport_mode})`），不进 prompt、不改行为 |
-| `config_fingerprint` (17) | 32B | 只服务 speculative / delta 的配置比对；本地不做 delta，客户端只在 speculatively 回显时用 |
-| `thinking_notes` (20) | `gemini-3.5-flash-lite` | `purpose=THINKING_NOTE` 是一条独立 invocation；本地 `start_invocation` 不区分 purpose，开了只会多一条无人消费的调用 |
-| `accepts_delta_invocations` (18) | true | 需要 `delta_base` / seed / `prompt_cache_key` 整条链；与压缩请求一起在 `inference.rs:677` 被拒 |
+| `config_fingerprint` (17) | 32B | **有意不对齐**：它是 `run_ready` 的配置版本号，只给 speculative 预写用——客户端把上一轮的 `run_ready` 缓存住，下一轮带 `speculative_invocations=true` + `cached_config_fingerprint` 在握手前预写 `invoke_model`，真实 `run_ready` 回来后再用 `sameSpeculatedRunReady` 逐字节比对（两边指纹都非空时**只**比指纹），不一致即 `RunInferenceSpeculationMissError` → attempt 0 立即重试。预写分支要求缓存指纹非空，所以服务端不填 17 就等于关闭整条链：本地正是如此（不读 `run_request` 的 19/20，心跳回空 `RunInferenceHeartbeat`，不回 `accepts_speculative_invocations`），客户端静默退到 `await ready2` 全量路径。**收益测算**：它只能省「客户端写 `run_request` → 收到 `run_ready`」这一段，本机实测该间隔 ≈97 ms（首轮）/ ≈283 ms（次轮，含客户端自己组装 prompt）；而 provider TTFT 约 630 ms 一分不少。且 `run_ready` 里的 `non_file_rules`（读盘）/ `summarization`（随窗口）/ `routed_model_display_name`（随解析出的模型）任一变化都会让下一轮 miss，客户端对 attempt 0 的处置是 immediate retry ⇒ 可能净负。详见 `docs/protocol/aiserver-v1.md`「`config_fingerprint`（field 17）」的「补上能省多少」 |
+| `thinking_notes` (20) | `gemini-3.5-flash-lite` | **有意不对齐**：该字段只服务语音通话的「口播摘要」——`7764.js` `ThinkingNotes` 把 agent 的 sealed reasoning 攒到 ≥40 字符、每 5s 至多一次、`maxTokens=60`、3s 超时，用 `purpose=THINKING_NOTE` 发一条独立 invocation，结果截到 200 字符念给用户。本地没有语音通话消费端，`start_invocation` 也不读 `purpose`；广告后客户端会每 5s 发起一次真实 provider 调用（插件模型无 flash 档，按主模型计价），产出无人消费，且任一次失败即 `memory.stopped` 使整轮静默 |
+| `accepts_delta_invocations` (18) | true | **有意不对齐**：需要 `delta_base` / seed / `prompt_cache_key` 整条链，省的是「每轮重发前缀」的**上行字节**；本地写方向是 loopback，全量重发没有可观测代价。与压缩请求一起在 `inference/mod.rs:669-685` 被拒 |
+| `request_compression` (19) | `[ZSTD, GZIP]` / `max_decoded_bytes=16MiB` / `treatment_percent=100` | **有意不对齐**：压缩省的是**上行网络字节**（一次 `invoke_model` 81,682 → 34,052），而本地 loop 的写方向是 `BidiAppend` 打到 `127.0.0.1`，握手与 `invoke_model` 都在同机内存里，压缩只换来一次 encode + 一次 decode 的 CPU 与一条新的请求解析分支。客户端分臂 `sha256("run_inference_request_compression:" + requestId) % 100 < treatment_percent`，广告后 treatment 臂上每次调用都走压缩体，`inference/mod.rs:683` 会全部失败，所以「先解码器、再广告」是硬顺序，而解码器在这里没有收益。上游需要它是为了跨公网降低 RTT 与带宽 |
 | `accepts_tool_call_events` (15) | true | 已定稿保持 false：本地 handler 不读批次，开了只撑大帧体（`docs/protocol/aiserver-v1.md`「field 15」） |
 | `resolved_model.built_in_model` | true | 全 bundle 只出现构造与逐字段拷贝，无语义读取点 |
 | `prompt_cache_refill` (25) | 缺 | upstream 也没广告，不是差距 |
@@ -190,15 +204,17 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 ## 落地顺序
 
 ```text
-① summarization_config()          :866-880    仅 4 个布尔/阈值字段 + 1 个测试    ✓ 已落地
-② feature flag（1 个）+ prompt_model_metadata() :832-863                          ✓ 已落地
+① summarization_config()          run_ready.rs:78-102      仅 4 个布尔/阈值字段 + 1 个测试    ✓ 已落地
+② feature flag（1 个）+ prompt_model_metadata() inference/mod.rs:839-889                ✓ 已落地
                                               非空 feature_flags（6 键，含 `dynamicToolProfile:"final"`）+ line numbers ×2 + loop_nudge
-③ proto field 7 + usage_responses :194-201 / :1234-1268                          待补
-④ single_response() 的 thinking 语义 + response_info   （改输出编码，不碰握手）   待补
-⑤ request_compression：解码器 → 放行 :677 → 广告 field 19                          待补
+③ proto field 7 + usage_responses run_inference.proto:194-201 / inference/mod.rs:1180-1214   待补
+④ 输出编码：thinking 块级 summarized + response_info（不碰握手）                   ✓ 已落地
+   `wire_response()` + `loop_service/response_info.rs`；`ModelEvent::ThinkingStart { summarized }`
 ```
 
-①② 互不依赖，都只动 `run_ready`；③ 需要先改 proto（`build.rs` 从 `protocols/cursor/run_inference.proto` 编译，`aiserver_v1.proto` 不整包编译，所以改的是 run_inference 那份）。④ 影响历史回放，改动面最大，放在最后。⑤ 依赖外部压缩库与新的请求解析分支。
+不进落地顺序的四项（已定稿不对齐，§C 有完整理由）：`thinking_notes`（field 20，语音口播专用，本地无消费端）、`config_fingerprint`（field 17，speculative 预写专用，本地不启用预写）、`request_compression`（field 19，省的是上行字节，本地写方向是 loopback）、`self_summary_flavor` + `_include_transcript`（field 21/22，模板与带外记录形态，两位必须一起动且要引入 segment 落盘）。`accepts_delta_invocations`（field 18）同理：省的是每轮重发前缀的上行字节，同机无收益，且需要 `delta_base` / seed / `prompt_cache_key` 整条链。
+
+①② 互不依赖，都只动 `run_ready`；③ 需要先改 proto（`build.rs` 从 `protocols/cursor/run_inference.proto` 编译，`aiserver_v1.proto` 不整包编译，所以改的是 run_inference 那份）。④ 影响历史回放，改动面最大，放在最后。
 
 每步完成后同步更新 `docs/diff.md` §1 与 §5 的对应行，并把 `local_sample.json` 里被对齐的差异标为已对齐。
 
@@ -211,15 +227,22 @@ cargo test -p nsh-app-cursor-byok-next --lib summarization
 cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata
 cargo test -p nsh-app-cursor-byok-next --lib usage
 
+# 输出编码（A5）
+cargo test -p nsh-app-cursor-byok-next --lib thinking_frames
+cargo test -p nsh-app-cursor-byok-next --lib raw_reasoning
+cargo test -p nsh-app-cursor-byok-next --lib canonical
+
 # 抓包对照：同一轮 hello 的 run_ready 帧
 # ~/.cursor-byok-next/cursor-proxy-debugger.db，比较 summarization.background /
 # prompt_model_metadata.enable_line_numbers / extended_usage.context_input_tokens
+# 以及 invocation 末尾的 response_info 帧
 ```
 
-现有断言可用于锁定不回退：`summarization_uses_the_resolved_model_identity`、`prompt_model_metadata_never_claims_a_composer_family`、`prompt_model_metadata_advertises_the_run_ready_flags`、`agent_mode_configs_match_the_official_handshake`。
+现有断言可用于锁定不回退：`summarization_uses_the_resolved_model_identity`、`prompt_model_metadata_never_claims_a_composer_family`、`prompt_model_metadata_advertises_the_run_ready_flags`、`agent_mode_configs_match_the_official_handshake`、`run_ready_never_advertises_compression_delta_or_refill`（锁定 §C 的五项「有意不对齐」不被顺手补上；用例里带 `supports_delta_invocations` / `speculative_invocations` 也不广告 `request_compression` / `accepts_delta_invocations` / `prompt_cache_refill` / `config_fingerprint` / `thinking_notes`）。A5 的锁定项：`thinking_frames_carry_the_blocks_summarized_flag`（同一块的每一帧都带同一个值）、`raw_reasoning_is_not_marked_as_summarized`（Chat / `reasoning_text` 不得自称摘要）、`the_canonical_message_keeps_the_signed_reasoning_part`（签名与 `model_name` 进 canonical 消息）、`an_empty_invocation_sends_no_canonical_message`（空回合不发消息）、`canonical_tool_calls_keep_object_and_raw_arguments`（对象参数 → `Struct`，非对象保持原文）。
 
 ## 未确认
 
 - `enable_line_numbers` 对 `<user_rules>` / skill catalog 之类非文件段落是否也有影响，只验证了 Read 结果与 `<code_selection>` / `<attached_files>` 的渲染路径。
 - `loop_nudge` 注入的提醒文本与重复判定窗口（是否跨 tool result 计数）未逐行确认，只知道 middleware 只在 `minRepetitions` 命中时追加一条消息。
-- `response_info` 与流缓冲的取舍顺序以 `docs/diff.md` §3 的抓包结论为准；`121.js` 中最终消息选择点未定位到具体函数。
+- `response_info` 的消息选择点：`7764.js` 的 `b.messages.some(...) && !responseOmitsStreamedToolCall(...)` 分支已读通，但 `hasMeaningfulResponseMessageContent` 的判定细节未逐行确认；空回合不发消息是据此推得的保守取法。
+- `assistant_part_order` / `assistant_text_parts` 目前留空：客户端对空数组的结论是「不校验分段」并按整段文本处理，与逐块重建等价；若将来上游开始下发多段文本，这两位要同步补齐。

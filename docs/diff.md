@@ -3,13 +3,15 @@
 两份会话的**消息结构完全一致**（system + user(&lt;rules&gt;…) + user(parts+user_query) 三条），差异集中在 **`run_ready` 握手**：upstream 下发了一整套「能力声明 + 模型身份 + prompt/工具形态开关」，本地实现只回了 6 个字段。客户端（3.32.10 的 `daemon.cjs`）是**按 `run_ready` 决定 prompt 形态、工具广告方式、是否压缩请求、是否发时序/事件帧**的，所以下游出现了连锁差异：
 
 ```text
-run_ready 能力位少
+run_ready 能力位少（下列是待补的真差距）
   ├─ prompt_model_metadata.feature_flags 空 → 客户端用「完整 system prompt + 完整工具描述」
-  ├─ 无 request_compression            → invoke_model 走全量未压缩 proto
-  ├─ 无 delta_invocations/base_seeds   → 每轮全量重发
   ├─ 无 accepts_agent_events/tool_call_events → 客户端不上报 trackPromptTokens 等事件
   ├─ 无 first_output_timing / response_info → 客户端自己兜底合成 assistant 消息（丢签名/模型名）
-  └─ 无 metric_labels/config_fingerprint/thinking_notes/self_summary_flavor → 埋点、缓存、摘要语义缺失
+  └─ 无 metric_labels → 埋点缺失
+
+有意不对齐（不是待补项，见 §5）：
+  request_compression / delta_invocations+base_seeds / config_fingerprint / thinking_notes /
+  self_summary_flavor + include_transcript
 ```
 
 **数据来源说明**：仓库根 `local.json`、`up_bidi.json` 都是 0 字节（导出没写出来）。真实抓包在 `~/.cursor-byok-next/cursor-proxy-debugger.db`，我取了同一轮「hello」的两条 `RunInferenceSSE`：
@@ -35,11 +37,11 @@ run_ready 能力位少
 | `accepts_agent_events` / `accepts_tool_call_events` | true / true | 缺（false） |
 | `accepts_client_first_call_timings`(+on_heartbeat) | true / true | 缺 / 缺 |
 | `accepts_delta_invocations` | true | 缺（false） |
-| `request_compression` | `[ZSTD, GZIP], max_decoded_bytes=16MiB, treatment=100` | 缺 |
+| `request_compression` | `[ZSTD, GZIP], max_decoded_bytes=16MiB, treatment=100` | 缺（有意：本地链路是 loopback，见 §5） |
 | `metric_labels` | 13 项（`mcid=grok-4.5`, `agentMode`, `modelFamily`…） | 缺 |
-| `config_fingerprint` | 32B | 缺 |
-| `thinking_notes` | `gemini-3.5-flash-lite` | 缺 |
-| `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | 缺 / 缺 |
+| `config_fingerprint` | 32B | 缺（有意不对齐，见 §5：只服务 speculative 预写的配置比对，而预写分支要求缓存指纹非空；本地不读 `run_request` 的 19/20、心跳也不回 `accepts_speculative_invocations`，整条链关闭） |
+| `thinking_notes` | `gemini-3.5-flash-lite` | 缺（有意不对齐，见 §5：语音通话口播摘要专用 invocation，本地无消费端） |
+| `self_summary_flavor` / `_include_transcript` | `xai-compact` / true | 缺 / 缺（**有意不对齐**，见 §5：`xai-compact` 是 Grok 专属压缩模板 + carrier segment 落盘；只补 22 会得到「generic 模板 + transcript 指针」的混合形态，与上游布局不同） |
 | `enable_line_numbers` / `use_sparse_read_line_numbers` | true / true | 缺（false） |
 | `loop_nudge` | `min_repetitions=2, min_message_length=10, inject_reminder=true` | 缺 |
 | `smart_mode_classifier_*`、`cursor_router_setting` | 有（`mode=true / shadow=false / invoked_files=true`；`"unset"`） | 缺（见 `docs/protocol/cursor-smart-mode-and-semantic-search.md`） |
@@ -51,7 +53,7 @@ run_ready 能力位少
 | `prompt_model_metadata.estimated_cache_ttl_ms` | `3600000` | 缺（`Await` 描述走通用回退，见 `docs/protocol/cursor-prompt-model-metadata.md` §11） |
 | `prompt_cache_refill.idle_threshold_ms` | 缺 | 缺（空闲后不重放暖缓存） |
 
-对应代码：`apps/desktop/src/loop_service/inference.rs:766`（`run_ready_defaults`）、`:832`（`prompt_model_metadata`）、`:866`（`summarization_config`）。`vendor` 的取值与客户端消费路径见 `docs/protocol/cursor-prompt-model-metadata.md` §10；`summarization` 的字段语义与阈值合成见 `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady.summarization`」。
+对应代码：`apps/desktop/src/loop_service/inference/mod.rs:772`（`run_ready_defaults`）、`:839`（`prompt_model_metadata`）、`loop_service/run_ready.rs:78`（`summarization_config`）。`vendor` 的取值与客户端消费路径见 `docs/protocol/cursor-prompt-model-metadata.md` §10；`summarization` 的字段语义与阈值合成见 `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady.summarization`」。
 
 ---
 
@@ -61,7 +63,7 @@ run_ready 能力位少
 
 | 项 | upstream | local |
 |---|---|---|
-| 请求体 | `compressed_request`（`RUN_INFERENCE_REQUEST_ENCODING_ZSTD`，`decoded_size=81682`，wire 34,052） | `request`（全量，wire 46,681 gzip / proto 122,600） |
+| 请求体 | `compressed_request`（`RUN_INFERENCE_REQUEST_ENCODING_ZSTD`，`decoded_size=81682`，wire 34,052） | `request`（全量，wire 46,681 gzip / proto 122,600）。**本地有意不压缩**：写方向是 loopback，见 §5 |
 | `request_encoding_arm` | `TREATMENT` | 缺 |
 | `compaction_trigger` | `window_fraction=0.9` + `reserved_tokens=10000` | 只有 `window_fraction=0.9` |
 | messages | 3 条（同结构） | 3 条（同结构） |
@@ -91,16 +93,16 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 | 帧 | upstream | local | 影响 |
 |---|---|---|---|
 | `heartbeat` 起手 | index 0 有（先于 run_ready） | 无（有意让 run_ready 第一） | 无 |
-| thinking 增量 | `text` + `is_already_summarized=true` | 只有 `text` | 客户端把本地 reasoning 当「原始思维链」，upstream 当「已摘要推理」 |
-| thinking 签名 | 独立帧 `{signature}`，无 `model_name` | 无（依赖 provider 事件） | 下一轮回放：客户端 `sanitizeContentBufferForReplay` 只在「已摘要且有签名」时替换为 `redacted-reasoning`；本地会原样把 reasoning 回灌 provider |
+| thinking 增量 | `text` + `is_already_summarized=true` | `text` + 块级 `is_already_summarized`（**已对齐**：值与块来源一致） | 客户端 `7764.js` 的 `A$` 按块分类 reasoning；只置 true 而不发 canonical 消息会让摘要段被当原文回放，所以与 `response_info` 一起改 |
+| thinking 签名 | 独立帧 `{signature}`，无 `model_name` | 独立帧 `{signature}`（**已对齐**；`model_name` 由 canonical 消息补） | 客户端先按签名落到 reasoning 段，再在回放时按「已摘要 + 签名 + modelName」替换为 `redacted-reasoning` |
 | thinking 结束 | 无 `is_final` 帧 | `{is_final:true}` 两个（thinking、text） | 行为差异，但不是错误 |
 | `first_output_timing` | 有（`provider_ttft_ms/server_first_output_ms/server_dispatch_ms`） | 无 | 客户端 TTFT 埋点/首流观测走兜底 |
 | `invocation_id` | 靠后（usage 前） | 第一帧 | 无（客户端只 resolve promise） |
 | `usage` | prompt 20082 / completion 50 / cache_read 12416 / max 256000 | 31196 / 143 / 无 cache / max 356000 | 本地缺 cache 数（provider 未回）、缺 `context_input_tokens`（**proto 也还没有 field 7**） |
-| `response_info` | 有：`id、model、created_at、messages[assistant{content, reasoning_parts[{signature, model_name}], model_provider_message_id}]` | **完全没有** | 客户端 `if(!responseResolved) resolveResponse({id:"",modelId:"",timestamp:new Date,messages:[]})`，即退回用 `contentBuffer` 合成 assistant 消息 → 丢签名/模型名/规范化 |
+| `response_info` | 有：`id、model、created_at、messages[assistant{content, reasoning_parts[{signature, model_name}], model_provider_message_id}]` | **已对齐**（`loop_service/response_info.rs`）：同一事件流累加出 canonical 消息，`invocation_end` 前发出 | 未填 `reasoning_parts.is_redacted`（只在真 redacted 时置 true）；`model_provider_message_id` 留空，本 loop 拿不到 provider 自己的消息 id；空回合不发消息，保留客户端自己的错误处理 |
 | `invocation_end` / `end_stream` | 一致 | 一致 | — |
 
-`response_info` 缺失是最实质的一条：客户端优先使用服务端给出的规范化消息（`hasMeaningfulResponseMessageContent(response.messages) && !responseOmitsStreamedToolCall(...)`），只有拿不到才用流缓冲兜底。对于两轮以上的会话，本地的历史消息会缺 reasoning 签名与 `model_provider_message_id`。
+`response_info` 曾是这两侧最实质的差距：客户端优先使用服务端给出的规范化消息（`hasMeaningfulResponseMessageContent(response.messages) && !responseOmitsStreamedToolCall(...)`），只有拿不到才用流缓冲兜底，而那一路会丢 reasoning 签名与消息 id。现已发出 canonical 消息，两轮以上的会话与上游走同一条回放路径。
 
 ---
 
@@ -119,7 +121,7 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 
 这些是可选的（不启用则客户端走全量/非续传），但 `supports_delta_base_seeds`、`accepts_delta_base_seeds`、`prompt_cache_key`、`seq` 是 upstream 已经在用的路径，后面要接 delta/续传就绕不开。
 
-`invoke_model` 的 `compressed_request` 本地目前是显式拒绝的（`inference.rs:677`：`"RunInference delta or compressed requests are not supported"`）。这在今天是对的——因为本地没广告 `request_compression`——但一旦补齐握手就会直接命中这条错误。
+`invoke_model` 的 `compressed_request` 本地目前是显式拒绝的（`inference/mod.rs:683`：`"RunInference delta or compressed requests are not supported"`）。这条分支保留：本地不广告 `request_compression`，压缩体在本地链路上不可能出现；即便出现也不该被静默接受。取舍理由见 `apps/desktop/docs/RUN_READY_PARITY.md` §C。
 
 ---
 
@@ -127,21 +129,24 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 
 | 级别 | 差距 | 证据 | 落点 |
 |---|---|---|---|
-| P0 | `run_ready.prompt_model_metadata` 只有 8 个字段，`feature_flags` 全空 → 客户端全量 verbose prompt | 系统 prompt 9,834 vs 1,817 chars；工具 65.6KB vs 14.2KB；prompt tokens 31,196 vs 20,082 | `inference.rs:832` |
-| P0 | `response_info` 从未发送 | upstream frame 35；客户端兜底 `{id:"",messages:[]}` | `inference.rs:1104` 只做 `single_response` |
-| P0 | thinking 语义缺 `is_already_summarized` / `signature` / `model_name` | upstream frame 2–6 vs local 2–9 | 同上 |
+| P0 | `run_ready.prompt_model_metadata` 只有 8 个字段，`feature_flags` 全空 → 客户端全量 verbose prompt | 系统 prompt 9,834 vs 1,817 chars；工具 65.6KB vs 14.2KB；prompt tokens 31,196 vs 20,082 | `inference/mod.rs:839` |
+| ~~P0~~ | `response_info` 从未发送 | upstream frame 35；客户端兜底 `{id:"",messages:[]}` | **已对齐**（`loop_service/response_info.rs`，`invocation_end` 前发出；空回合不发） |
+| ~~P0~~ | thinking 语义缺 `is_already_summarized` / `signature` / `model_name` | upstream frame 2–6 vs local 2–9 | **已对齐**（`wire_response()` 逐帧带块级 `summarized`，canonical 消息补 `signature` / `model_name`） |
 | P0 | `non_file_rules` 为空（本地 rules 目录为空，客户端 user rules 也未进 prompt） | upstream `<user_rules>` 6 块；本地 0 块 | `knowledge.rs:264` 只读本地 `rules/` |
-| P1 | 未广告 `request_compression` → 每轮全量请求；广告后需实现 zstd 解码 | 81,682 → 34,052；本地 122,600 | `inference.rs:677` |
-| P1 | `summarization` 阈值不全（缺 `unused_tokens_threshold_*`、`require_trigger_threshold_for_mid_loop_persist`、`discard_on_error`），模型复用主模型 | upstream 6 字段 + 独立 flash 模型；本地 2 字段 | `inference.rs:866`；字段语义见 `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady.summarization`」 |
-| P1 | `reasoning_effort` / `effort_level` / `loop_nudge` / `post_tool_reminders` / `enable_semantic_search` / `smart_mode_classifier_*` 未设 → 模型身份位与 Auto 路由相关分支全关（后两组不是 prompt 分支：`enable_semantic_search` 往工具表追加 `SEMANTIC_SEARCH` 并调用未实现的 `RepositoryService`，`smart_mode_classifier_*` 决定工具预检；见 `docs/protocol/cursor-smart-mode-and-semantic-search.md`） | 见 §1 | `inference.rs:832` |
-| P2 | `prompt_model_metadata.estimated_cache_ttl_ms` 未设 → `Await` 工具不按 provider 缓存窗口分档；且本地 `feature_flags` 为空（`disableBackgroundTaskFollowUp` 非 `false`），客户端走 legacy `Await` 描述，不读 TTL。不影响 prompt 分支，缺省安全 | 见 `docs/protocol/cursor-prompt-model-metadata.md` §11 | `inference.rs` `prompt_model_metadata()` |
-| P2 | `run_ready.prompt_cache_refill`（`idle_threshold_ms`）未广告 → 空闲后不重放上一轮暖缓存 | `RunReady` field 25 | `inference.rs:766` |
-| P2 | `first_output_timing`、`metric_labels`、`config_fingerprint`、`thinking_notes`、`self_summary_flavor` 缺 | 见 §1 | `inference.rs:766` |
-| P2 | `accepts_agent_events` / `accepts_tool_call_events` / `accepts_delta_invocations` 未开 → 无 `trackPromptTokens` 等事件、无 delta | upstream BidiAppend 有 2 条 `agent_event` + `client_heartbeat`；本地只有 `invoke_model` + `finish_run` | `inference.rs:766` |
+| — | `request_compression`（field 19）**有意不对齐**（不是待补项）：upstream `[ZSTD, GZIP]` / `max_decoded_bytes=16MiB` / `treatment_percent=100`，一次 `invoke_model` 81,682 → 34,052 bytes | 压缩省的是公网上行字节；本地写方向是 `BidiAppend` → `127.0.0.1`，压缩只多一次 encode + 一次 decode 与一条请求解析分支。广告后 treatment 臂上每次调用都会命中 `inference/mod.rs:683` 的显式拒绝 | `apps/desktop/docs/RUN_READY_PARITY.md` §C |
+| P1 | `summarization` 阈值不全（缺 `unused_tokens_threshold_*`、`require_trigger_threshold_for_mid_loop_persist`、`discard_on_error`），模型复用主模型 | upstream 6 字段 + 独立 flash 模型；本地 2 字段 | `loop_service/run_ready.rs:78`；字段语义见 `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady.summarization`」 |
+| P1 | `reasoning_effort` / `effort_level` / `loop_nudge` / `post_tool_reminders` / `enable_semantic_search` / `smart_mode_classifier_*` 未设 → 模型身份位与 Auto 路由相关分支全关（后两组不是 prompt 分支：`enable_semantic_search` 往工具表追加 `SEMANTIC_SEARCH` 并调用未实现的 `RepositoryService`，`smart_mode_classifier_*` 决定工具预检；见 `docs/protocol/cursor-smart-mode-and-semantic-search.md`） | 见 §1 | `inference/mod.rs:839` |
+| P2 | `prompt_model_metadata.estimated_cache_ttl_ms` 未设 → `Await` 工具不按 provider 缓存窗口分档；且本地 `feature_flags` 为空（`disableBackgroundTaskFollowUp` 非 `false`），客户端走 legacy `Await` 描述，不读 TTL。不影响 prompt 分支，缺省安全 | 见 `docs/protocol/cursor-prompt-model-metadata.md` §11 | `inference/mod.rs` `prompt_model_metadata()` |
+| P2 | `run_ready.prompt_cache_refill`（`idle_threshold_ms`）未广告 → 空闲后不重放上一轮暖缓存 | `RunReady` field 25 | `inference/mod.rs:772` |
+| P2 | `first_output_timing`、`metric_labels` 缺 | 见 §1 | `inference/mod.rs:772` |
+| — | `self_summary_flavor`（21）/ `self_summary_include_transcript`（22）**有意不对齐**（不是待补项）：field 2 `supports_self_summary` 已发 true，压缩照常走 self-summary；这两位只选模板与是否插 transcript 指针 | `xai-compact` 是 Grok 专属格式（九段模板 + `compaction/segment_NNN.md` + `INDEX.md` 落盘），插件模型按默认 `generic` 走；只填 22 会得到「generic 模板 + transcript 指针」的混合形态，与上游布局不同，要动需两位一起动并引入新的落盘语义 | `docs/protocol/aiserver-v1.md`「`self_summary_flavor`（field 21）/ `self_summary_include_transcript`（field 22）」；`apps/desktop/docs/RUN_READY_PARITY.md` §C |
+| — | `config_fingerprint`（field 17）**有意不对齐**（不是待补项）：只服务 speculative 预写的配置比对（`RunReadySpeculation` 缓存上一轮 `run_ready`，用指纹作 `cached_config_fingerprint` 提前写 `invoke_model`，真实 `run_ready` 回来再做逐字节比对）。本地不读 `run_request.speculative_invocations` / `cached_config_fingerprint`，心跳也不回 `accepts_speculative_invocations`（`emit_heartbeat` 发空 `RunInferenceHeartbeat`），整条链路关闭；空指纹即关闭，客户端静默走全量。**收益**只覆盖「写 `run_request` → 收 `run_ready`」这段（本机实测 ≈97 ms / ≈283 ms，含客户端自身 prompt 组装；provider TTFT ≈630 ms 不受影响），且 `non_file_rules` / `summarization` / 路由名任一变化都会触发 attempt 0 的 immediate retry（见 `docs/protocol/aiserver-v1.md`「`config_fingerprint`（field 17）」） | `docs/protocol/aiserver-v1.md`「`config_fingerprint`（field 17）」；`apps/desktop/docs/RUN_READY_PARITY.md` §C |
+| — | `thinking_notes`（field 20）**有意不对齐**（不是待补项）：只服务语音通话的口播摘要，客户端把 sealed reasoning 攒到 ≥40 字符、每 5s 至多一次、`maxTokens=60`、3s 超时，用 `purpose=THINKING_NOTE` 发独立 invocation，结果截到 200 字符念给用户 | 本地无语音消费端且 `start_invocation` 不读 `purpose`；广告后每 5s 一次真实 provider 调用（插件模型按主模型计价）、产出无人消费，任一次失败即整轮静默 | `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady`」；`apps/desktop/docs/RUN_READY_PARITY.md` §C |
+| P2 | `accepts_agent_events` / `accepts_tool_call_events` 未开 → 无 `trackPromptTokens` 等事件（`accepts_delta_invocations` 已按 §C 定为有意不对齐，不再是差距） | upstream BidiAppend 有 2 条 `agent_event` + `client_heartbeat`；本地只有 `invoke_model` + `finish_run` | `inference/mod.rs:772` |
 | — | `accepts_tool_call_events` **有意保持关闭**（不是待补项）：批次只在服务端统计用，本地 handler 不读，开了每次 `invoke_model` / `finish_run` 只多带明文批次字节 | 关掉完全静默，无 warn、无错误码 | `docs/protocol/aiserver-v1.md`「`accepts_tool_call_events`（field 15）」 |
 | — | `accepts_client_first_call_timings` / `_on_heartbeat` **有意保持关闭**（不是待补项）：两端 handler 都不读时序；开 23 还会多一条带 26 字段时序的心跳帧（不受 field 7 控制） | 关掉完全静默；本仓库不返回 `x-cursor-agent-transport-mode`，所以 http1 不会自动挡住 16 | `docs/protocol/aiserver-v1.md`「`accepts_client_first_call_timings`（field 16 / 23）」 |
 | P2 | proto 落后客户端一版（§4） | daemon `static $()` | `protocols/cursor/run_inference.proto`；对齐取舍见 `apps/desktop/docs/RUN_READY_PARITY.md` |
-| ~~P3~~ | `agent_mode_configs[0].switch_mode_tool_config.target_modes`：本地 `["agent","chat","plan","debug","multitask"]`，upstream `["plan","agent"]` | 见 §1 | **已对齐**（`inference.rs` `agent_mode_configs()`，见 `docs/protocol/cursor-prompt-model-metadata.md` §8） |
+| ~~P3~~ | `agent_mode_configs[0].switch_mode_tool_config.target_modes`：本地 `["agent","chat","plan","debug","multitask"]`，upstream `["plan","agent"]` | 见 §1 | **已对齐**（`loop_service/handshake.rs` `agent_mode_configs()`，见 `docs/protocol/cursor-prompt-model-metadata.md` §8） |
 
 ---
 

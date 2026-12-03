@@ -127,7 +127,12 @@ pub fn model_event(value: &serde_json::Value) -> Result<ModelEvent> {
         "text-start" => ModelEvent::TextStart,
         "text-delta" => ModelEvent::TextDelta(required_str(value, "text", MODEL_EVENT)?.to_owned()),
         "text-end" => ModelEvent::TextEnd,
-        "thinking-start" => ModelEvent::ThinkingStart,
+        "thinking-start" => ModelEvent::ThinkingStart {
+            summarized: value
+                .get("summarized")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+        },
         "thinking-delta" => {
             ModelEvent::ThinkingDelta(required_str(value, "text", MODEL_EVENT)?.to_owned())
         }

@@ -205,17 +205,17 @@ agent-host daemon（数据面）
 | 规则 | 证据 | 违反后果 |
 | --- | --- | --- |
 | 非 speculative 路径下，`run_ready` 解析完才进入 invocation 写循环 | `daemon.cjs:25613-25614`（`await ready2` → `runReady`） | 提前写会与握手状态冲突 |
-| speculative 路径：客户端在 `RunInferenceRunRequest` 带 `speculative_invocations=true` + `cached_config_fingerprint`，可在 `run_ready` 之前预写 `invoke_model`；放行条件是 server heartbeat 的 `accepts_speculative_invocations` | `daemon.cjs:25602-25603` / `25609` / `25613` | 不接受 speculative 时服务端就不能回该位，否则帧会在握手完成前到达 |
+| speculative 路径：客户端在 `RunInferenceRunRequest` 带 `speculative_invocations=true` + `cached_config_fingerprint`，可在 `run_ready` 之前预写 `invoke_model`；放行条件是 server heartbeat 的 `accepts_speculative_invocations` | `daemon.cjs:25602-25603` / `25609` / `25613`（当前 3.32.10 已合进 `daemon.cjs:26811-26831`，整链语义见 `aiserver-v1.md`「`config_fingerprint`（field 17）」） | 不接受 speculative 时服务端就不能回该位，否则帧会在握手完成前到达 |
 | `run_ready.resolved_model` 必须存在 | `daemon.cjs:25614`，缺失即 `Internal: did not produce a resolved model` | 整条 attempt 失败 |
 | `accepts_client_heartbeat` 决定是否每 5s 发 `client_heartbeat` | `daemon.cjs:25614-25615`、`25628` | 不发不影响结果，长回合可能被服务端判死 |
-| `accepts_delta_invocations` / `accepts_delta_base_seeds` 决定是否启用 delta 与 seed | `daemon.cjs:25610 / 25619 / 25626` | false 时发全量，结果正确但更慢 |
+| `accepts_delta_invocations` / `accepts_delta_base_seeds` 决定是否启用 delta 与 seed | `daemon.cjs:25610 / 25619 / 25626` | false 时发全量，结果正确但更慢；本地是 loopback 写方向，两位与实际耗时无关，定为本仓库有意不对齐（`apps/desktop/docs/RUN_READY_PARITY.md` §C） |
 | `accepts_agent_events` / `accepts_tool_call_events` 决定回传哪些帧 | `daemon.cjs:26833 / 26836` | 只是少发埋点（前者每轮一条 warn，后者静默），不影响调用结果；逐位语义见 `aiserver-v1.md` 的两个字段小节 |
 | `accepts_client_first_call_timings` 且 transportMode 非 `http1_sse/poll` 时才发 timings；field 23（on_heartbeat）优先于它。逐位语义见 `aiserver-v1.md`「`accepts_client_first_call_timings`（field 16 / 23）」 | `daemon.cjs:15845`；`26827` 的 `sendFirstCallTimings` | 只影响埋点；关掉静默 |
 | `invocation_end.error.refusal === CONFIG_MISMATCH` 触发整条 attempt 失败 | `daemon.cjs:25611` | 不要返回该码，除非真要客户端整轮重试 |
 
 `run_ready.accepts_*` **全为 false 是安全的最小实现**：客户端会退到全量请求、不发心跳/事件、不做 delta（每个 `if` 都是按 true 才启用）。BYOK 本地实现应保持这个默认，逐位开启前先对齐客户端行为。
 
-`RunInferenceServerMessage.heartbeat` 的 `accepts_speculative_invocations` 只在 speculative 场景有意义（`daemon.cjs:25609`）；普通本地实现可返回空 heartbeat 或直接不发。
+`RunInferenceServerMessage.heartbeat` 的 `accepts_speculative_invocations` 只在 speculative 场景有意义（`daemon.cjs:25609 / 26818`）；普通本地实现可返回空 heartbeat 或直接不发。本仓库正是后者（`inference/mod.rs:1249-1257` 的 `emit_heartbeat`），因此 `run_ready.config_fingerprint` 也无须填：客户端没有上一轮指纹就不会进入预写分支，永远走 `await ready2` 的全量路径。
 
 ## 5. 证据位置
 
