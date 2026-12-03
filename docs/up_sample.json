@@ -1,1537 +1,1632 @@
 [
-    {
-      "index": 0,
-      "kind": "heartbeat",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 2,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "heartbeat": {}
-      }
-    },
-    {
-      "index": 1,
-      "kind": "run_ready",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x01",
-      "length": 3766,
-      "compressed": true,
-      "endStream": false,
-      "message": {
-        "run_ready": {
-          "resolved_model": {
-            "model_id": "cursor-grok-4.5-high",
+  {
+    "index": 0,
+    "kind": "heartbeat",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 2,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "heartbeat": {}
+    }
+  },
+  {
+    "index": 1,
+    "kind": "run_ready",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x01",
+    "length": 3752,
+    "compressed": true,
+    "endStream": false,
+    "message": {
+      "run_ready": {
+        "resolved_model": {
+          "model_id": "cursor-grok-4.5-high",
+          "parameters": [
+            {
+              "id": "effort",
+              "value": "high"
+            },
+            {
+              "id": "speed",
+              "value": "default"
+            }
+          ],
+          "built_in_model": true
+        },
+        "supports_self_summary": true,
+        "prompt_model_metadata": {
+          "vendor": "cursor",
+          "prompt_version": "cursor-0226",
+          "is_composer_matterhorn": true,
+          "is_grok45_product_prompt": true,
+          "use_dsv3_harness": true,
+          "agent_token_limit": 256000,
+          "estimated_cache_ttl_ms": 3600000,
+          "persona": "auto",
+          "feature_flags": {
+            "enableTrackedGitRepoState": {
+              "bool_value": false
+            },
+            "enablePromptMessageReadCache": {
+              "bool_value": true
+            },
+            "useMinimalHarness": {
+              "bool_value": false
+            },
+            "enableDsv30226CommunicationV2": {
+              "bool_value": false
+            },
+            "enableProactiveBugbotReviewSubagent": {
+              "bool_value": false
+            },
+            "useClientSideSubagent": {
+              "bool_value": true
+            },
+            "generalizedEnvSetup": {
+              "bool_value": true
+            },
+            "enableVoiceSendToCallTool": {
+              "bool_value": true
+            },
+            "enableShellBlockUntilMsComposer": {
+              "bool_value": false
+            },
+            "disableAbandonedStepAbort": {
+              "bool_value": false
+            },
+            "enableAffirmativePlanLanguage": {
+              "bool_value": false
+            },
+            "steerPreemptToolCallWriteGraceMs": {
+              "number_value": 5000
+            },
+            "mcpSteerReleaseReadOnlyTools": {
+              "bool_value": true
+            },
+            "newConversationalSummary": {
+              "bool_value": false
+            },
+            "babysitV2Prompt": {
+              "bool_value": true
+            },
+            "enableEmptyResponseRetry": {
+              "bool_value": true
+            },
+            "promptContextUsageTree": {
+              "bool_value": true
+            },
+            "dropCustomPromptContext": {
+              "bool_value": false
+            },
+            "readBoundedDecodeDisabled": {
+              "bool_value": false
+            },
+            "enableCoAuthoredByTrailer": {
+              "bool_value": true
+            },
+            "dynamicToolsDirectToolRecovery": {
+              "bool_value": true
+            },
+            "slackFirstPostAtFirstToken": {
+              "bool_value": true
+            },
+            "enableSecurityReviewSubagent": {
+              "bool_value": true
+            },
+            "inlineSubagentStateSummaries": {
+              "bool_value": true
+            },
+            "replaceRe2js": {
+              "bool_value": true
+            },
+            "projectSendMessageReplyTo": {
+              "bool_value": false
+            },
+            "disableTerminalOutputUiStreaming": {
+              "bool_value": false
+            },
+            "hasRestrictedEgress": {
+              "bool_value": false
+            },
+            "enableMultitaskMode": {
+              "bool_value": true
+            },
+            "agentPreviewCardXmllint": {
+              "bool_value": false
+            },
+            "aliasSkillCatalogPathPrefixes": {
+              "bool_value": true
+            },
+            "closeStdin": {
+              "bool_value": true
+            },
+            "cloudSubagentTargeting": {
+              "bool_value": false
+            },
+            "slackEmptyStepAfterPostEndsTurn": {
+              "bool_value": true
+            },
+            "enableCloudAsyncSubagents": {
+              "bool_value": false
+            },
+            "nameAttachedCommandFiles": {
+              "bool_value": false
+            },
+            "agentTreeEgressNotice": {
+              "bool_value": true
+            },
+            "enableBrowserSubagentGating": {
+              "bool_value": true
+            },
+            "allowResumeSelfFork": {
+              "bool_value": true
+            },
+            "allowInteractiveMcpAuth": {
+              "bool_value": false
+            },
+            "askQuestionPromptMarkdown": {
+              "bool_value": false
+            },
+            "enablePastConversationExplorerSubagent": {
+              "bool_value": false
+            },
+            "slackConciseReplies": {
+              "bool_value": true
+            },
+            "agentStorePathsAdvertisedInPrompt": {
+              "bool_value": true
+            },
+            "cloudAgentTmuxShellGuidance": {
+              "bool_value": true
+            },
+            "enableCliReflectGeneralTool": {
+              "bool_value": false
+            },
+            "enableSlackVideoAttachments": {
+              "bool_value": false
+            },
+            "agentPreviewCard": {
+              "bool_value": false
+            },
+            "agentStateRestoreBlobFetchConcurrency": {
+              "number_value": 2000
+            },
+            "enableCiInvestigatorSubagent": {
+              "bool_value": true
+            },
+            "durableRunStateRead": {
+              "bool_value": false
+            },
+            "cloudAgentAsyncInstallStatusPromptFix": {
+              "bool_value": true
+            },
+            "backgroundComposerMultiPrs": {
+              "bool_value": true
+            },
+            "enableNestedSubagents": {
+              "bool_value": true
+            },
+            "boostSemanticSearch": {
+              "bool_value": false
+            },
+            "geminiVideoAttachmentInlineMaxBytes": {
+              "number_value": 15728640
+            },
+            "sharedTerminalEnvSetup": {
+              "bool_value": false
+            },
+            "steerPreemptIdleSampleGraceMs": {
+              "number_value": 0
+            },
+            "protectLoopSkillDescription": {
+              "bool_value": true
+            },
+            "subagentAttachmentFailFast": {
+              "bool_value": true
+            },
+            "enableSharedVideoSubagent": {
+              "bool_value": false
+            },
+            "rerenderUserInfoOnRequestContextRecovery": {
+              "bool_value": true
+            },
+            "semanticSearchReminderMinPatterns": {
+              "number_value": 5
+            },
+            "updateCurrentStepOnAllSubagents": {
+              "bool_value": true
+            },
+            "refuseMcpAuthForMissingServer": {
+              "bool_value": false
+            },
+            "enableGrindSwarmSubagent": {
+              "bool_value": false
+            },
+            "geminiNotificationAckTool": {
+              "bool_value": true
+            },
+            "promptPrefixObservation": {
+              "bool_value": false
+            },
+            "enableMatterhornPromptTweaks": {
+              "bool_value": false
+            },
+            "compactShellDescription": {
+              "bool_value": true
+            },
+            "computerUseV2SelfDrive": {
+              "bool_value": false
+            },
+            "cloudAgentSelfHostedMachine": {
+              "bool_value": false
+            },
+            "gemini38ToolEfficiencyPrompt": {
+              "bool_value": false
+            },
+            "lazyRuleRepoCopyDedup": {
+              "bool_value": true
+            },
+            "enableReadFileExplicitOffsetLimitDescription": {
+              "bool_value": false
+            },
+            "enableBackgroundTaskProgress": {
+              "bool_value": true
+            },
+            "enableBrowserSubagent": {
+              "bool_value": true
+            },
+            "enableMCPFileSystem": {
+              "bool_value": true
+            },
+            "cloudAgentEgressAllowlistButtons": {
+              "bool_value": false
+            },
+            "enableShellSubagent": {
+              "bool_value": false
+            },
+            "projectRootCoordinatorPrompt": {
+              "bool_value": false
+            },
+            "askQuestionSystemPromptGuidance": {
+              "bool_value": true
+            },
+            "userMessageTimestamps": {
+              "bool_value": true
+            },
+            "hideAsyncSubagentTaskNotifications": {
+              "bool_value": true
+            },
+            "stripCredentialedUrls": {
+              "bool_value": true
+            },
+            "summarizationGrowthGuard": {
+              "bool_value": true
+            },
+            "refuseWatchedShellWaits": {
+              "bool_value": false
+            },
+            "environmentParamForSubagent": {
+              "bool_value": true
+            },
+            "enableMessageReactions": {
+              "bool_value": false
+            },
+            "slackAskInThread": {
+              "bool_value": true
+            },
+            "longRunningJobs": {
+              "bool_value": true
+            },
+            "enableTahomaPlanCommitment": {
+              "bool_value": true
+            },
+            "computerUseV2StaleFrameCheck": {
+              "bool_value": true
+            },
+            "nalToolCardAtName": {
+              "bool_value": false
+            },
+            "writeUnreadChangeGuardDisabled": {
+              "bool_value": false
+            },
+            "enableHookAdditionalContext": {
+              "bool_value": true
+            },
+            "enableAntiAskQuestionUserRule": {
+              "bool_value": false
+            },
+            "frameSteeredUserTurns": {
+              "bool_value": false
+            },
+            "enableReadonlyShell": {
+              "bool_value": true
+            },
+            "enableTahomaUserRuleIntervention": {
+              "bool_value": true
+            },
+            "serializeSubagentStatesAsBlobRefs": {
+              "bool_value": true
+            },
+            "dynamicToolProfile": {
+              "string_value": "final"
+            },
+            "computerUseV2HelperRecordingLines": {
+              "bool_value": false
+            },
+            "enableSandboxSharedBuildCache": {
+              "bool_value": true
+            },
+            "enableSetActiveBranch": {
+              "bool_value": false
+            },
+            "omitEditBeforeAfterFileStates": {
+              "bool_value": false
+            },
+            "cloudAgentStartScriptStatusPrompt": {
+              "bool_value": true
+            },
+            "prCreationForgeGuidance": {
+              "bool_value": false
+            },
+            "deferUserInfoTimeZoneRerender": {
+              "bool_value": false
+            },
+            "disableBackgroundTaskFollowUp": {
+              "bool_value": false
+            },
+            "compactToolResultRecord": {
+              "bool_value": false
+            },
+            "enableReviewAgentNaturalLanguageDescription": {
+              "bool_value": true
+            },
+            "cloudAgentProactiveSelfSummarization": {
+              "bool_value": true
+            },
+            "enableVegaFrontendUserRuleIntervention": {
+              "bool_value": true
+            },
+            "deferExecuteTool": {
+              "bool_value": false
+            },
+            "overlapPreTurnStateSnapshot": {
+              "bool_value": true
+            },
+            "localAgentMarkdownImages": {
+              "bool_value": true
+            },
+            "enableBoundedSubagentAwait": {
+              "bool_value": true
+            },
+            "mcpToolSearchDescriptions": {
+              "bool_value": true
+            },
+            "enableDebugSubagent": {
+              "bool_value": false
+            },
+            "appsPublishPill": {
+              "bool_value": false
+            },
+            "mcpSymbolicToolCalls": {
+              "bool_value": true
+            },
+            "subagentExperimentGroup": {
+              "string_value": "control"
+            },
+            "collectModelUxStats": {
+              "bool_value": true
+            },
+            "nalLoopDetection": {
+              "bool_value": true
+            },
+            "projectCoordinatorWorkerFileLinks": {
+              "bool_value": true
+            },
+            "shiftDsv3McpFilesInstructionsToUserMsg": {
+              "bool_value": true
+            },
+            "cloudAgentWindowsGuest": {
+              "bool_value": false
+            },
+            "enableAwaitForSubagents": {
+              "bool_value": false
+            },
+            "appsPublishNeedsClientUpdate": {
+              "bool_value": false
+            },
+            "enableComposer2CustomUserRules": {
+              "bool_value": false
+            },
+            "enableWatchVideoInIdeSubagent": {
+              "bool_value": false
+            },
+            "webFetchSpilledMarkdownTrimDisabled": {
+              "bool_value": false
+            },
+            "enableGenerateVideo": {
+              "bool_value": true
+            },
+            "enableComposer2CustomPlanModeFollowup": {
+              "bool_value": true
+            },
+            "enableGoalTools": {
+              "bool_value": true
+            },
+            "requestedEnvironmentBuildParamForSubagent": {
+              "bool_value": false
+            },
+            "enableConnectScm": {
+              "bool_value": false
+            },
+            "enableSubagentTaskDepthLimit": {
+              "bool_value": true
+            },
+            "cloudAgentProactiveTokenLimitError": {
+              "bool_value": true
+            },
+            "mcpConnectorTextFormatting": {
+              "bool_value": true
+            },
+            "enableReadToolNegativeOffset": {
+              "bool_value": true
+            },
+            "cloudAgentEnvCommandsAtAgentRoot": {
+              "bool_value": false
+            },
+            "browserToolsPromptTrim": {
+              "bool_value": false
+            },
+            "projectReplyThreads": {
+              "bool_value": false
+            },
+            "cloudAgentOriginCliStacking": {
+              "bool_value": true
+            },
+            "workspaceFolderAdditions": {
+              "bool_value": true
+            },
+            "computerUseV2LinuxNativeHandoff": {
+              "bool_value": false
+            },
+            "deferSubagentStateRefLoads": {
+              "bool_value": true
+            },
+            "cloudAgentHeadlessBrowserDefault": {
+              "bool_value": false
+            },
+            "useGrok46CommunicationV2": {
+              "bool_value": false
+            },
+            "omitTestingInstructions": {
+              "bool_value": false
+            },
+            "enhancedBranchChangeReminder": {
+              "bool_value": false
+            },
+            "rerenderUserInfoOnSummarization": {
+              "bool_value": true
+            },
+            "videoReviewUnavailable": {
+              "bool_value": false
+            },
+            "enableAgentStoreConflictNotices": {
+              "bool_value": true
+            },
+            "outputNotificationLimit": {
+              "number_value": 1000
+            },
+            "defaultSubagentsRunInBackground": {
+              "bool_value": false
+            },
+            "enableExploreSubagent": {
+              "bool_value": true
+            },
+            "disableDurableRunStateWrite": {
+              "bool_value": false
+            },
+            "enableAgentChatLinks": {
+              "bool_value": true
+            },
+            "enableCloudAgentVideoAttachments": {
+              "bool_value": true
+            },
+            "fixClaudeSubagentAwait": {
+              "bool_value": false
+            },
+            "enableProjectChatFilesToStore": {
+              "bool_value": true
+            },
+            "cloudAgentGhCliReadWrite": {
+              "bool_value": false
+            },
+            "summaryArchiveFromSummarizedList": {
+              "bool_value": false
+            },
+            "enableAntiAskQuestionSysReminder": {
+              "bool_value": false
+            },
+            "cloudAgentSelfHostedMyMachine": {
+              "bool_value": false
+            },
+            "enableBugbotSubagent": {
+              "bool_value": true
+            },
+            "geminiVideoAttachmentSignedUrlMaxBytes": {
+              "number_value": 15728640
+            },
+            "sendMessagePrivateAssistantText": {
+              "bool_value": true
+            },
+            "cloudAgentContinualLearning": {
+              "bool_value": false
+            },
+            "subagentSupportInterrupt": {
+              "bool_value": true
+            },
+            "enableAntiAskQuestionToolDescription": {
+              "bool_value": false
+            },
+            "computerUseV2HandoffSubagent": {
+              "bool_value": false
+            },
+            "cloudAgentMemoryBalloonPrompt": {
+              "bool_value": true
+            }
+          },
+          "loop_nudge": {
+            "min_repetitions": 2,
+            "min_message_length": 10,
+            "inject_reminder": true
+          },
+          "enable_line_numbers": true,
+          "use_sparse_read_line_numbers": true,
+          "self_identity_name": "Auto",
+          "dsv3_is_thinking": false,
+          "agent_mode_configs": [
+            {
+              "mode_id": "agent",
+              "switch_mode_tool_config": {
+                "target_modes": [
+                  "plan",
+                  "agent"
+                ]
+              }
+            },
+            {
+              "mode_id": "chat"
+            },
+            {
+              "mode_id": "plan",
+              "switch_mode_tool_config": {
+                "target_modes": [
+                  "plan",
+                  "agent"
+                ]
+              }
+            },
+            {
+              "mode_id": "debug"
+            },
+            {
+              "mode_id": "triage"
+            },
+            {
+              "mode_id": "multitask"
+            }
+          ],
+          "use_new_plan_mode_prompts": false,
+          "ask_question_config": {
+            "tool_name": "AskQuestion"
+          },
+          "subagent_model_config": {
+            "force_policy": "none",
+            "models": [
+              {
+                "slug": "composer-2.5-fast",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.067729
+              },
+              {
+                "slug": "grok-4.7-high",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.053302
+              },
+              {
+                "slug": "cursor-grok-4.6-high",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.053302,
+                "legacy_aliases": [
+                  "grok-4.6-high"
+                ]
+              },
+              {
+                "slug": "composer-2.5",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.0175751
+              },
+              {
+                "slug": "claude-opus-5-5-medium",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.0651576
+              },
+              {
+                "slug": "gemini-4-neon-high",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.0488682
+              },
+              {
+                "slug": "gpt-6.2-sol-medium",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.0325788
+              },
+              {
+                "slug": "gpt-5.6-sol-medium",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.09595899999999999
+              },
+              {
+                "slug": "claude-fable-5-2-high",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.1195376
+              },
+              {
+                "slug": "gpt-6.2-astra-medium",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.1303152
+              },
+              {
+                "slug": "claude-sonnet-5-5-high",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.0325788
+              },
+              {
+                "slug": "muse-wonder-1.0-high",
+                "advertised": true,
+                "valid": true,
+                "representative_cost_dollars": 0.0651576
+              },
+              {
+                "slug": "default",
+                "valid": true
+              },
+              {
+                "slug": "cursor-grok-4.5-high",
+                "valid": true,
+                "representative_cost_dollars": 0.053302,
+                "turned_off_by_user": true
+              },
+              {
+                "slug": "cursor-grok-4.5-high-fast",
+                "valid": true,
+                "representative_cost_dollars": 0.107852,
+                "turned_off_by_user": true
+              },
+              {
+                "slug": "claude-sonnet-5-thinking-high",
+                "valid": true,
+                "representative_cost_dollars": 0.0379676,
+                "turned_off_by_user": true
+              },
+              {
+                "slug": "claude-4.6-sonnet-high-thinking",
+                "valid": true,
+                "representative_cost_dollars": 0.0569514,
+                "turned_off_by_user": true
+              },
+              {
+                "slug": "gemini-3.1-pro",
+                "valid": true,
+                "representative_cost_dollars": 0.0383836,
+                "turned_off_by_user": true
+              },
+              {
+                "slug": "gemini-3-flash",
+                "valid": true,
+                "representative_cost_dollars": 0.0095959,
+                "turned_off_by_user": true
+              },
+              {
+                "slug": "gemini-2.5-flash",
+                "valid": true,
+                "representative_cost_dollars": 0.005903139999999999,
+                "turned_off_by_user": true
+              },
+              {
+                "slug": "claude-4.5-opus-high",
+                "valid": true,
+                "representative_cost_dollars": 0.09491899999999999,
+                "turned_off_by_user": true
+              }
+            ],
+            "parent_requested_model_name": "default"
+          },
+          "enable_semantic_search": false,
+          "smart_mode_classifier_mode": true,
+          "smart_mode_classifier_shadow_mode": false,
+          "cursor_router_setting": "unset"
+        },
+        "summarization": {
+          "model": {
+            "model_id": "gemini-3.7-flash-low",
             "parameters": [
               {
                 "id": "effort",
-                "value": "high"
-              },
-              {
-                "id": "speed",
-                "value": "default"
+                "value": "low"
               }
             ],
             "built_in_model": true
           },
-          "supports_self_summary": true,
-          "prompt_model_metadata": {
-            "vendor": "cursor",
-            "prompt_version": "cursor-0226",
-            "is_composer_matterhorn": true,
-            "is_grok45_product_prompt": true,
-            "use_dsv3_harness": true,
-            "agent_token_limit": 256000,
-            "estimated_cache_ttl_ms": 3600000,
-            "persona": "auto",
-            "feature_flags": {
-              "promptContextUsageTree": {
-                "bool_value": true
-              },
-              "agentStateRestoreBlobFetchConcurrency": {
-                "number_value": 2000
-              },
-              "shiftDsv3McpFilesInstructionsToUserMsg": {
-                "bool_value": true
-              },
-              "cloudAgentHeadlessBrowserDefault": {
-                "bool_value": false
-              },
-              "nalLoopDetection": {
-                "bool_value": true
-              },
-              "useMinimalHarness": {
-                "bool_value": false
-              },
-              "updateCurrentStepOnAllSubagents": {
-                "bool_value": true
-              },
-              "enableReviewAgentNaturalLanguageDescription": {
-                "bool_value": true
-              },
-              "agentTreeEgressNotice": {
-                "bool_value": true
-              },
-              "hasRestrictedEgress": {
-                "bool_value": false
-              },
-              "subagentAttachmentFailFast": {
-                "bool_value": true
-              },
-              "geminiNotificationAckTool": {
-                "bool_value": true
-              },
-              "defaultSubagentsRunInBackground": {
-                "bool_value": false
-              },
-              "mcpConnectorTextFormatting": {
-                "bool_value": true
-              },
-              "agentPreviewCard": {
-                "bool_value": false
-              },
-              "mcpToolSearchDescriptions": {
-                "bool_value": true
-              },
-              "babysitV2Prompt": {
-                "bool_value": true
-              },
-              "collectModelUxStats": {
-                "bool_value": true
-              },
-              "fixClaudeSubagentAwait": {
-                "bool_value": false
-              },
-              "enableTahomaUserRuleIntervention": {
-                "bool_value": true
-              },
-              "frameSteeredUserTurns": {
-                "bool_value": false
-              },
-              "overlapPreTurnStateSnapshot": {
-                "bool_value": true
-              },
-              "enableExploreSubagent": {
-                "bool_value": true
-              },
-              "computerUseV2HandoffSubagent": {
-                "bool_value": false
-              },
-              "cloudAgentTmuxShellGuidance": {
-                "bool_value": true
-              },
-              "enableAffirmativePlanLanguage": {
-                "bool_value": false
-              },
-              "enableBugbotSubagent": {
-                "bool_value": true
-              },
-              "askQuestionPromptMarkdown": {
-                "bool_value": false
-              },
-              "enableReadFileExplicitOffsetLimitDescription": {
-                "bool_value": false
-              },
-              "enableVegaFrontendUserRuleIntervention": {
-                "bool_value": true
-              },
-              "cloudAgentMemoryBalloonPrompt": {
-                "bool_value": true
-              },
-              "steerPreemptToolCallWriteGraceMs": {
-                "number_value": 5000
-              },
-              "geminiVideoAttachmentInlineMaxBytes": {
-                "number_value": 15728640
-              },
-              "sharedTerminalEnvSetup": {
-                "bool_value": false
-              },
-              "browserToolsPromptTrim": {
-                "bool_value": false
-              },
-              "enableSetActiveBranch": {
-                "bool_value": false
-              },
-              "subagentExperimentGroup": {
-                "string_value": "control"
-              },
-              "computerUseV2SelfDrive": {
-                "bool_value": false
-              },
-              "longRunningJobs": {
-                "bool_value": true
-              },
-              "rerenderUserInfoOnSummarization": {
-                "bool_value": true
-              },
-              "lazyRuleRepoCopyDedup": {
-                "bool_value": true
-              },
-              "enhancedBranchChangeReminder": {
-                "bool_value": false
-              },
-              "slackFirstPostAtFirstToken": {
-                "bool_value": true
-              },
-              "userMessageTimestamps": {
-                "bool_value": true
-              },
-              "dynamicToolsDirectToolRecovery": {
-                "bool_value": true
-              },
-              "enableConnectScm": {
-                "bool_value": false
-              },
-              "semanticSearchReminderMinPatterns": {
-                "number_value": 5
-              },
-              "disableDurableRunStateWrite": {
-                "bool_value": false
-              },
-              "agentEditFindInclWhitespace": {
-                "bool_value": false
-              },
-              "appsPublishNeedsClientUpdate": {
-                "bool_value": false
-              },
-              "gemini38ToolEfficiencyPrompt": {
-                "bool_value": false
-              },
-              "enableShellBlockUntilMsComposer": {
-                "bool_value": false
-              },
-              "disableTerminalOutputUiStreaming": {
-                "bool_value": false
-              },
-              "omitTestingInstructions": {
-                "bool_value": false
-              },
-              "enableTahomaPlanCommitment": {
-                "bool_value": true
-              },
-              "enableReadToolNegativeOffset": {
-                "bool_value": true
-              },
-              "steerPreemptIdleSampleGraceMs": {
-                "number_value": 0
-              },
-              "enableHookAdditionalContext": {
-                "bool_value": true
-              },
-              "projectRootCoordinatorPrompt": {
-                "bool_value": false
-              },
-              "enableGenerateVideo": {
-                "bool_value": true
-              },
-              "durableRunStateRead": {
-                "bool_value": false
-              },
-              "dynamicToolProfile": {
-                "string_value": "final"
-              },
-              "cloudAgentEnvCommandsAtAgentRoot": {
-                "bool_value": false
-              },
-              "replaceRe2js": {
-                "bool_value": true
-              },
-              "enableProjectChatFilesToStore": {
-                "bool_value": true
-              },
-              "refuseWatchedShellWaits": {
-                "bool_value": false
-              },
-              "requestedEnvironmentBuildParamForSubagent": {
-                "bool_value": false
-              },
-              "compactShellDescription": {
-                "bool_value": true
-              },
-              "disableBackgroundTaskFollowUp": {
-                "bool_value": false
-              },
-              "projectReplyThreads": {
-                "bool_value": false
-              },
-              "rerenderUserInfoOnRequestContextRecovery": {
-                "bool_value": true
-              },
-              "enableCiInvestigatorSubagent": {
-                "bool_value": true
-              },
-              "enableGoalTools": {
-                "bool_value": true
-              },
-              "environmentParamForSubagent": {
-                "bool_value": true
-              },
-              "enablePromptMessageReadCache": {
-                "bool_value": true
-              },
-              "cloudSubagentTargeting": {
-                "bool_value": false
-              },
-              "newConversationalSummary": {
-                "bool_value": false
-              },
-              "allowInteractiveMcpAuth": {
-                "bool_value": false
-              },
-              "enableTrackedGitRepoState": {
-                "bool_value": false
-              },
-              "enableWatchVideoInIdeSubagent": {
-                "bool_value": false
-              },
-              "mcpSymbolicToolCalls": {
-                "bool_value": true
-              },
-              "cloudAgentProactiveTokenLimitError": {
-                "bool_value": true
-              },
-              "readBoundedDecodeDisabled": {
-                "bool_value": false
-              },
-              "enableSlackVideoAttachments": {
-                "bool_value": false
-              },
-              "enableCloudAsyncSubagents": {
-                "bool_value": false
-              },
-              "projectSendMessageReplyTo": {
-                "bool_value": false
-              },
-              "omitEditBeforeAfterFileStates": {
-                "bool_value": false
-              },
-              "enableSharedVideoSubagent": {
-                "bool_value": false
-              },
-              "agentEditFindInclWhitespaceDual": {
-                "bool_value": false
-              },
-              "enableShellSubagent": {
-                "bool_value": false
-              },
-              "agentStorePathsAdvertisedInPrompt": {
-                "bool_value": true
-              },
-              "enableSubagentTaskDepthLimit": {
-                "bool_value": true
-              },
-              "deferUserInfoTimeZoneRerender": {
-                "bool_value": false
-              },
-              "enableAntiAskQuestionUserRule": {
-                "bool_value": false
-              },
-              "enableVoiceSendToCallTool": {
-                "bool_value": true
-              },
-              "enableProactiveBugbotReviewSubagent": {
-                "bool_value": false
-              },
-              "allowResumeSelfFork": {
-                "bool_value": true
-              },
-              "enableCliReflectGeneralTool": {
-                "bool_value": false
-              },
-              "webFetchSpilledMarkdownTrimDisabled": {
-                "bool_value": false
-              },
-              "protectLoopSkillDescription": {
-                "bool_value": true
-              },
-              "computerUseV2StaleFrameCheck": {
-                "bool_value": false
-              },
-              "useGrok46CommunicationV2": {
-                "bool_value": false
-              },
-              "enablePastConversationExplorerSubagent": {
-                "bool_value": false
-              },
-              "enableMultitaskMode": {
-                "bool_value": true
-              },
-              "sendMessagePrivateAssistantText": {
-                "bool_value": true
-              },
-              "cloudAgentEgressAllowlistButtons": {
-                "bool_value": false
-              },
-              "generalizedEnvSetup": {
-                "bool_value": true
-              },
-              "slackAskInThread": {
-                "bool_value": true
-              },
-              "nalToolCardAtName": {
-                "bool_value": false
-              },
-              "enableMessageReactions": {
-                "bool_value": false
-              },
-              "enableDebugSubagent": {
-                "bool_value": false
-              },
-              "enableSandboxSharedBuildCache": {
-                "bool_value": true
-              },
-              "cloudAgentStartScriptStatusPrompt": {
-                "bool_value": true
-              },
-              "dropCustomPromptContext": {
-                "bool_value": false
-              },
-              "deferExecuteTool": {
-                "bool_value": false
-              },
-              "enableComposer2CustomUserRules": {
-                "bool_value": false
-              },
-              "mcpSteerReleaseReadOnlyTools": {
-                "bool_value": true
-              },
-              "cloudAgentWindowsGuest": {
-                "bool_value": false
-              },
-              "inlineSubagentStateSummaries": {
-                "bool_value": true
-              },
-              "writeUnreadChangeGuardDisabled": {
-                "bool_value": false
-              },
-              "cloudAgentAsyncInstallStatusPromptFix": {
-                "bool_value": true
-              },
-              "compactToolResultRecord": {
-                "bool_value": false
-              },
-              "cloudAgentSelfHostedMyMachine": {
-                "bool_value": false
-              },
-              "slackConciseReplies": {
-                "bool_value": true
-              },
-              "enableAntiAskQuestionToolDescription": {
-                "bool_value": false
-              },
-              "serializeSubagentStatesAsBlobRefs": {
-                "bool_value": true
-              },
-              "enableCoAuthoredByTrailer": {
-                "bool_value": true
-              },
-              "backgroundComposerMultiPrs": {
-                "bool_value": true
-              },
-              "appsPublishPill": {
-                "bool_value": false
-              },
-              "enableBackgroundTaskProgress": {
-                "bool_value": true
-              },
-              "cloudAgentProactiveSelfSummarization": {
-                "bool_value": true
-              },
-              "nameAttachedCommandFiles": {
-                "bool_value": false
-              },
-              "disableAbandonedStepAbort": {
-                "bool_value": false
-              },
-              "enableAwaitForSubagents": {
-                "bool_value": false
-              },
-              "workspaceFolderAdditions": {
-                "bool_value": true
-              },
-              "enableReadonlyShell": {
-                "bool_value": true
-              },
-              "enableMatterhornPromptTweaks": {
-                "bool_value": false
-              },
-              "enableGrindSwarmSubagent": {
-                "bool_value": false
-              },
-              "enableNestedSubagents": {
-                "bool_value": true
-              },
-              "projectCoordinatorWorkerFileLinks": {
-                "bool_value": true
-              },
-              "boostSemanticSearch": {
-                "bool_value": false
-              },
-              "aliasSkillCatalogPathPrefixes": {
-                "bool_value": true
-              },
-              "enableAgentStoreConflictNotices": {
-                "bool_value": true
-              },
-              "enableCloudAgentVideoAttachments": {
-                "bool_value": true
-              },
-              "localAgentMarkdownImages": {
-                "bool_value": true
-              },
-              "deferSubagentStateRefLoads": {
-                "bool_value": true
-              },
-              "computerUseV2LinuxNativeHandoff": {
-                "bool_value": false
-              },
-              "cloudAgentContinualLearning": {
-                "bool_value": false
-              },
-              "enableAgentChatLinks": {
-                "bool_value": true
-              },
-              "enableEmptyResponseRetry": {
-                "bool_value": true
-              },
-              "useClientSideSubagent": {
-                "bool_value": true
-              },
-              "summaryArchiveFromSummarizedList": {
-                "bool_value": false
-              },
-              "cloudAgentGhCliReadWrite": {
-                "bool_value": false
-              },
-              "enableComposer2CustomPlanModeFollowup": {
-                "bool_value": true
-              },
-              "outputNotificationLimit": {
-                "number_value": 1000
-              },
-              "enableSecurityReviewSubagent": {
-                "bool_value": true
-              },
-              "prCreationForgeGuidance": {
-                "bool_value": false
-              },
-              "computerUseV2HelperRecordingLines": {
-                "bool_value": false
-              },
-              "enableBrowserSubagentGating": {
-                "bool_value": true
-              },
-              "enableMCPFileSystem": {
-                "bool_value": true
-              },
-              "hideAsyncSubagentTaskNotifications": {
-                "bool_value": true
-              },
-              "stripCredentialedUrls": {
-                "bool_value": true
-              },
-              "cloudAgentOriginCliStacking": {
-                "bool_value": true
-              },
-              "askQuestionSystemPromptGuidance": {
-                "bool_value": true
-              },
-              "enableDsv30226CommunicationV2": {
-                "bool_value": false
-              },
-              "agentPreviewCardXmllint": {
-                "bool_value": false
-              },
-              "geminiVideoAttachmentSignedUrlMaxBytes": {
-                "number_value": 15728640
-              },
-              "subagentSupportInterrupt": {
-                "bool_value": true
-              },
-              "promptPrefixObservation": {
-                "bool_value": false
-              },
-              "refuseMcpAuthForMissingServer": {
-                "bool_value": false
-              },
-              "summarizationGrowthGuard": {
-                "bool_value": true
-              },
-              "enableAntiAskQuestionSysReminder": {
-                "bool_value": false
-              },
-              "cloudAgentSelfHostedMachine": {
-                "bool_value": false
-              },
-              "closeStdin": {
-                "bool_value": true
-              },
-              "slackEmptyStepAfterPostEndsTurn": {
-                "bool_value": true
-              },
-              "enableBoundedSubagentAwait": {
-                "bool_value": true
-              },
-              "videoReviewUnavailable": {
-                "bool_value": false
-              },
-              "enableBrowserSubagent": {
-                "bool_value": true
-              }
-            },
-            "loop_nudge": {
-              "min_repetitions": 2,
-              "min_message_length": 10,
-              "inject_reminder": true
-            },
-            "enable_line_numbers": true,
-            "use_sparse_read_line_numbers": true,
-            "self_identity_name": "Auto",
-            "dsv3_is_thinking": false,
-            "agent_mode_configs": [
-              {
-                "mode_id": "agent",
-                "switch_mode_tool_config": {
-                  "target_modes": [
-                    "plan",
-                    "agent"
-                  ]
-                }
-              },
-              {
-                "mode_id": "chat"
-              },
-              {
-                "mode_id": "plan",
-                "switch_mode_tool_config": {
-                  "target_modes": [
-                    "plan",
-                    "agent"
-                  ]
-                }
-              },
-              {
-                "mode_id": "debug"
-              },
-              {
-                "mode_id": "triage"
-              },
-              {
-                "mode_id": "multitask"
-              }
-            ],
-            "use_new_plan_mode_prompts": false,
-            "ask_question_config": {
-              "tool_name": "AskQuestion"
-            },
-            "subagent_model_config": {
-              "force_policy": "none",
-              "models": [
-                {
-                  "slug": "composer-2.5-fast",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.067729
-                },
-                {
-                  "slug": "grok-4.7-high",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.053302
-                },
-                {
-                  "slug": "cursor-grok-4.6-high",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.053302,
-                  "legacy_aliases": [
-                    "grok-4.6-high"
-                  ]
-                },
-                {
-                  "slug": "composer-2.5",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.0175751
-                },
-                {
-                  "slug": "claude-opus-5-5-medium",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.0651576
-                },
-                {
-                  "slug": "gemini-4-neon-high",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.0488682
-                },
-                {
-                  "slug": "gemini-4-carbon-medium",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.0651576
-                },
-                {
-                  "slug": "muse-wonder-1.0-high",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.0651576
-                },
-                {
-                  "slug": "gpt-5.6-sol-medium",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.09595899999999999
-                },
-                {
-                  "slug": "claude-fable-5-2-high",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.1195376
-                },
-                {
-                  "slug": "claude-sonnet-5-5-high",
-                  "advertised": true,
-                  "valid": true,
-                  "representative_cost_dollars": 0.0325788
-                },
-                {
-                  "slug": "default",
-                  "valid": true
-                },
-                {
-                  "slug": "cursor-grok-4.5-high",
-                  "valid": true,
-                  "representative_cost_dollars": 0.053302,
-                  "turned_off_by_user": true
-                },
-                {
-                  "slug": "cursor-grok-4.5-high-fast",
-                  "valid": true,
-                  "representative_cost_dollars": 0.107852,
-                  "turned_off_by_user": true
-                },
-                {
-                  "slug": "claude-sonnet-5-thinking-high",
-                  "valid": true,
-                  "representative_cost_dollars": 0.0379676,
-                  "turned_off_by_user": true
-                },
-                {
-                  "slug": "claude-4.6-sonnet-high-thinking",
-                  "valid": true,
-                  "representative_cost_dollars": 0.0569514,
-                  "turned_off_by_user": true
-                },
-                {
-                  "slug": "gemini-3.1-pro",
-                  "valid": true,
-                  "representative_cost_dollars": 0.0383836,
-                  "turned_off_by_user": true
-                },
-                {
-                  "slug": "gemini-3-flash",
-                  "valid": true,
-                  "representative_cost_dollars": 0.0095959,
-                  "turned_off_by_user": true
-                },
-                {
-                  "slug": "gemini-2.5-flash",
-                  "valid": true,
-                  "representative_cost_dollars": 0.005903139999999999,
-                  "turned_off_by_user": true
-                },
-                {
-                  "slug": "claude-4.5-opus-high",
-                  "valid": true,
-                  "representative_cost_dollars": 0.09491899999999999,
-                  "turned_off_by_user": true
-                }
-              ],
-              "parent_requested_model_name": "default"
-            },
-            "enable_semantic_search": false,
-            "smart_mode_classifier_mode": true,
-            "smart_mode_classifier_shadow_mode": false,
-            "smart_mode_classifier_invoked_files": true,
-            "cursor_router_setting": "unset"
-          },
-          "summarization": {
-            "model": {
-              "model_id": "gemini-3.7-flash-low",
-              "parameters": [
-                {
-                  "id": "effort",
-                  "value": "low"
-                }
-              ],
-              "built_in_model": true
-            },
-            "max_prompt_chars": 2800000,
-            "background": {
-              "unused_tokens_threshold_to_start": 10000,
-              "unused_percent_tokens_threshold_to_start": 0.1,
-              "unused_tokens_threshold_to_persist": 10000,
-              "unused_percent_tokens_threshold_to_persist": 0.1,
-              "require_trigger_threshold_for_mid_loop_persist": true,
-              "discard_on_error": true
-            }
-          },
-          "non_file_rules": [
-            {
-              "name": "18841085",
-              "description": "使用中文输出结果",
-              "body": "\n\u0000",
-              "is_from_glob": true
-            }
+          "max_prompt_chars": 2800000,
+          "background": {
+            "unused_tokens_threshold_to_start": 10000,
+            "unused_percent_tokens_threshold_to_start": 0.1,
+            "unused_tokens_threshold_to_persist": 10000,
+            "unused_percent_tokens_threshold_to_persist": 0.1,
+            "require_trigger_threshold_for_mid_loop_persist": true,
+            "discard_on_error": true
+          }
+        },
+        "non_file_rules": [
+          {
+            "name": "18841085",
+            "description": "使用中文输出结果",
+            "body": "\n\u0000",
+            "is_from_glob": true
+          }
+        ],
+        "accepts_client_heartbeat": true,
+        "accepts_agent_events": true,
+        "metric_labels": {
+          "modelProvider": "anyserve",
+          "mcid": "grok-4.5",
+          "modelParamEffort": "high",
+          "modelConfigIsDefaultNonMax": "false",
+          "modelParamFast": "false",
+          "modelVendor": "anysphere",
+          "model": "cursor-grok-4.5-high",
+          "modelFamily": "cursor-big",
+          "modelConfigIsDefaultMax": "false",
+          "modelConfigEffort": "high",
+          "agentMode": "agent",
+          "modelConfigRole": "other",
+          "canonicalModelName": "vega"
+        },
+        "accepts_aborted_finish": true,
+        "accepts_subagent_model_resolution": true,
+        "accepts_tool_call_events": true,
+        "accepts_client_first_call_timings": true,
+        "config_fingerprint": "MeGmASIpysD3CG5V1x8Dhu2HPTVDHa54nK0vGDkWepQ=",
+        "accepts_delta_invocations": true,
+        "request_compression": {
+          "encodings": [
+            "RUN_INFERENCE_REQUEST_ENCODING_ZSTD",
+            "RUN_INFERENCE_REQUEST_ENCODING_GZIP"
           ],
-          "accepts_client_heartbeat": true,
-          "accepts_agent_events": true,
-          "metric_labels": {
-            "canonicalModelName": "vega",
-            "modelConfigIsDefaultNonMax": "false",
-            "mcid": "grok-4.5",
-            "modelParamFast": "false",
-            "modelConfigEffort": "high",
-            "agentMode": "agent",
-            "model": "cursor-grok-4.5-high",
-            "modelVendor": "anysphere",
-            "modelProvider": "anyserve",
-            "modelConfigIsDefaultMax": "false",
-            "modelConfigRole": "other",
-            "modelParamEffort": "high",
-            "modelFamily": "cursor-big"
-          },
-          "accepts_aborted_finish": true,
-          "accepts_subagent_model_resolution": true,
-          "accepts_tool_call_events": true,
-          "accepts_client_first_call_timings": true,
-          "config_fingerprint": "c6ZR/sOPrVP6FKSZIhMb84lBm83g986PN70PZYhw0jY=",
-          "accepts_delta_invocations": true,
-          "request_compression": {
-            "encodings": [
-              "RUN_INFERENCE_REQUEST_ENCODING_ZSTD",
-              "RUN_INFERENCE_REQUEST_ENCODING_GZIP"
-            ],
-            "max_decoded_bytes": 16777216,
-            "treatment_percent": 100
-          },
-          "thinking_notes": {
-            "model": {
-              "model_id": "gemini-3.5-flash-lite",
-              "built_in_model": true
-            }
-          },
-          "self_summary_flavor": "xai-compact",
-          "self_summary_include_transcript": true,
-          "accepts_client_first_call_timings_on_heartbeat": true
-        }
-      }
-    },
-    {
-      "index": 2,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 87,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "thinking_part": {
-              "text": "The",
-              "is_already_summarized": true
-            },
-            "first_output_timing": {
-              "provider_ttft_ms": 629.9244269998744,
-              "server_first_output_ms": 644.1912579999771,
-              "server_dispatch_ms": 12.999201999977231
-            }
+          "max_decoded_bytes": 16777216,
+          "treatment_percent": 100
+        },
+        "thinking_notes": {
+          "model": {
+            "model_id": "gemini-3.5-flash-lite",
+            "built_in_model": true
           }
-        }
+        },
+        "self_summary_flavor": "xai-compact",
+        "self_summary_include_transcript": true,
+        "accepts_client_first_call_timings_on_heartbeat": true
       }
-    },
-    {
-      "index": 3,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 60,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "thinking_part": {
-              "text": " user",
-              "is_already_summarized": true
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 4,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 60,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "thinking_part": {
-              "text": " just",
-              "is_already_summarized": true
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 5,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 89,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "thinking_part": {
-              "text": " said \"hello\" - a simple greeting.",
-              "is_already_summarized": true
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 6,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 695,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "thinking_part": {
-              "signature": "uvhHm62_4871IHBg5BYfUjJ0wNCsZygZTsg6l9drNejkpHOlu0niLLGMym6WD1xFkTca0Q14xKt1qJX9WtpRnL_wVk9fRdQt7E6TNZ4JwadGhMuxbRY4NYmjX40RdRsW3KWgPH7ndHYyIqV3zxsOmM6dRmvrkzrdbIeg9vgPYKTRFy1V1Op4pB8qRFyPOxeXVFW_kskIUAPyin-WJaZOrn0hZcIC7sDCawSpr9L6gV92xUObHCoW-vvVFLx87BI79SIQTxj7kAO3DC6mqZzLsOg3RUMoR3hSTPou54xm0ykG-jGKvVvKvvg-YQ1ptQS7FuJlabSu8nB7PKe0CsLPBlldrSZw3X1_yI_g32ZgfwaXwKsfJKGWBX07mgJ4OJ0pqEtlo9T9C04G-JOLOFuyaG-lKfc4y2DhAci_7KOnZwfig94j55XYPalQZ7sSsOm7lSIAp7G-_6LC43YvVFPIBGvuv4ughTZxVMc3NKRo1oFwrLMAwHqTtnQyIM6LeybgYHyFKFLwDtWIWbdfO1DOb4GxcqWjzyFcTrWtMdxKYc0QOA9f5kyfd2_S0Afr54mpzTtqERK7e0LHZx1uh9jdzLcETFJVvg8QXiThEcZMV-wGS_YQJU6Nj0nqR1BnDw"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 7,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "你好"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 8,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "。"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 9,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "需要"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 10,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "我"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 11,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "帮"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 12,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "你"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 13,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 62,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "做什么"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 14,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "？"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 15,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "可以"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 16,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "继续"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 17,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "看"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 18,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 55,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": " `"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 19,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 62,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "inference"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 20,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": ".rs"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 21,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 54,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "`"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 22,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 55,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": " /"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 23,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": " local"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 24,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 58,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": " loop"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 25,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "，"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 26,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "或"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 27,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "处理"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 28,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "别"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 29,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "的"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 30,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 59,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "问题"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 31,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 56,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "text_part": {
-              "text": "。"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 32,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 61,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "usage": {
-              "prompt_tokens": 20082,
-              "completion_tokens": 50,
-              "total_tokens": 20132
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 33,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 66,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "extended_usage": {
-              "input_tokens": 20082,
-              "output_tokens": 50,
-              "cache_read_tokens": 12416,
-              "max_tokens": 256000,
-              "reasoning_tokens": 25
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 34,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 96,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "invocation_id": {
-              "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc"
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 35,
-      "kind": "invocation_response",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 953,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_response": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc",
-          "response": {
-            "response_info": {
-              "id": "1",
-              "model": "cursor-grok-4.5-high",
-              "created_at": "1796180959064",
-              "messages": [
-                {
-                  "id": "msg_5915c8a7-22d6-41ad-ae21-4fa3d6eb9e99",
-                  "role": "INFERENCE_MESSAGE_ROLE_ASSISTANT",
-                  "content": "你好。需要我帮你做什么？可以继续看 `inference.rs` / local loop，或处理别的问题。",
-                  "reasoning_parts": [
-                    {
-                      "signature": "uvhHm62_4871IHBg5BYfUjJ0wNCsZygZTsg6l9drNejkpHOlu0niLLGMym6WD1xFkTca0Q14xKt1qJX9WtpRnL_wVk9fRdQt7E6TNZ4JwadGhMuxbRY4NYmjX40RdRsW3KWgPH7ndHYyIqV3zxsOmM6dRmvrkzrdbIeg9vgPYKTRFy1V1Op4pB8qRFyPOxeXVFW_kskIUAPyin-WJaZOrn0hZcIC7sDCawSpr9L6gV92xUObHCoW-vvVFLx87BI79SIQTxj7kAO3DC6mqZzLsOg3RUMoR3hSTPou54xm0ykG-jGKvVvKvvg-YQ1ptQS7FuJlabSu8nB7PKe0CsLPBlldrSZw3X1_yI_g32ZgfwaXwKsfJKGWBX07mgJ4OJ0pqEtlo9T9C04G-JOLOFuyaG-lKfc4y2DhAci_7KOnZwfig94j55XYPalQZ7sSsOm7lSIAp7G-_6LC43YvVFPIBGvuv4ughTZxVMc3NKRo1oFwrLMAwHqTtnQyIM6LeybgYHyFKFLwDtWIWbdfO1DOb4GxcqWjzyFcTrWtMdxKYc0QOA9f5kyfd2_S0Afr54mpzTtqERK7e0LHZx1uh9jdzLcETFJVvg8QXiThEcZMV-wGS_YQJU6Nj0nqR1BnDw",
-                      "model_name": "cursor-grok-4.5-high"
-                    }
-                  ],
-                  "model_provider_message_id": "msg_5915c8a7-22d6-41ad-ae21-4fa3d6eb9e99"
-                }
-              ],
-              "inference_extra_data": {},
-              "supports_self_summary": true
-            }
-          }
-        }
-      }
-    },
-    {
-      "index": 36,
-      "kind": "invocation_end",
-      "messageType": "aiserver.v1.RunInferenceServerMessage",
-      "flags": "0x00",
-      "length": 47,
-      "compressed": false,
-      "endStream": false,
-      "message": {
-        "invocation_end": {
-          "invocation_id": "e791e426-d540-4977-a497-59a41d207762-0-84uc"
-        }
-      }
-    },
-    {
-      "index": 37,
-      "kind": "end_stream",
-      "messageType": "connect.error.v1.EndStreamResponse",
-      "flags": "0x02",
-      "length": 2,
-      "compressed": false,
-      "endStream": true,
-      "message": {}
     }
-  ]
+  },
+  {
+    "index": 2,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 87,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "thinking_part": {
+            "text": "The",
+            "is_already_summarized": true
+          },
+          "first_output_timing": {
+            "provider_ttft_ms": 1182.2411359997932,
+            "server_first_output_ms": 1197.5136070000008,
+            "server_dispatch_ms": 14.086429000133649
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 3,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 60,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "thinking_part": {
+            "text": " user",
+            "is_already_summarized": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 4,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 60,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "thinking_part": {
+            "text": " just",
+            "is_already_summarized": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 5,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 60,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "thinking_part": {
+            "text": " said",
+            "is_already_summarized": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 6,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 91,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "thinking_part": {
+            "text": " \"hello\". This is a simple greeting.",
+            "is_already_summarized": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 7,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 737,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "thinking_part": {
+            "signature": "H9Vs72jzK73NoAy8fuTE1I9k43tJGUmKIHx5L7_ZLNzamv7nx322fbJy7sQUcWRAJZKnkho5G8bNM_Njkmh-rFg5s4SUMTHJrxNwZhaxyEDjXpxvYdpO_TNwr-lY5lbcDvU0jq7Qh62aI8UEwjYF2gbwKAUycHFovjRAyimnHUuRqAJFlVXknGkziL0mS0qtC0hJanSgfU2iKuzEwDNSNPH0Al5-EyZvaOl-1SZTRZUp4SKPQ1sG-iqDCki1UwHg4U0aaW6apAd80irTlXv7o87k_CjRoPYItxtPA4knxlGxRnRGyfmfTPOfshRTFU--zkd7E4eGb_VUSbgGEyRJ6FGLtDu0Nvk_7y_AlIfLOwLVNFjibmzEcYidX_ccDkRcE5QT1Z6qnRSCdidwK6qEpVX47g3iHnLkrrEY_On8yWaNfWPsHJSf8Y__bsxdIp9NIvpROfDpzM5ccOZu6f74fEMJpTOaiHN9VxkwtJUm34Bn3tCQqRBO5Z-Td1zzDfmFvS7la_2Ksx0B_ymjfOEL7sCEcPqKKv3IfUJ-1avGWGhmYFV2dpE2B8l9v0fbiFKuwRqq-2biughZvYwte9am86p3p7EZvamq-Vtdwg99O5Gab_k9TJgidodnazRcvfd9wUUwHt1XmDzyq803s41Y76lH576eLkVSv6Bkf0N8"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 8,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "你好"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 9,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "。"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 10,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "需要"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 11,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "我"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 12,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "帮"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 13,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "你"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 14,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 62,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "做什么"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 15,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "？"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 16,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "可以"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 17,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "是"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 18,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 55,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": " `"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 19,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "cursor"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 20,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 54,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "-"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 21,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 55,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "by"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 22,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 55,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "ok"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 23,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 54,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "-"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 24,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 54,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "n"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 25,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 55,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "sh"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 26,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 54,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "`"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 27,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 54,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": " "
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 28,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "移植"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 29,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "、"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 30,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "文档"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 31,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "，"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 32,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "或"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 33,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "具体"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 34,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "代码"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 35,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 59,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "问题"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 36,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 56,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "text_part": {
+            "text": "。"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 37,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 61,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "usage": {
+            "prompt_tokens": 17915,
+            "completion_tokens": 58,
+            "total_tokens": 17973
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 38,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 66,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "extended_usage": {
+            "input_tokens": 17915,
+            "output_tokens": 58,
+            "cache_read_tokens": 4224,
+            "max_tokens": 256000,
+            "reasoning_tokens": 29
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 39,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 96,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "invocation_id": {
+            "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj"
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 40,
+    "kind": "invocation_response",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 995,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_response": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj",
+        "response": {
+          "response_info": {
+            "id": "1",
+            "model": "cursor-grok-4.5-high",
+            "created_at": "1796284541236",
+            "messages": [
+              {
+                "id": "msg_373a7687-6e0d-4b1a-ad13-156de3ec9813",
+                "role": "INFERENCE_MESSAGE_ROLE_ASSISTANT",
+                "content": "你好。需要我帮你做什么？可以是 `cursor-byok-nsh` 移植、文档，或具体代码问题。",
+                "reasoning_parts": [
+                  {
+                    "signature": "H9Vs72jzK73NoAy8fuTE1I9k43tJGUmKIHx5L7_ZLNzamv7nx322fbJy7sQUcWRAJZKnkho5G8bNM_Njkmh-rFg5s4SUMTHJrxNwZhaxyEDjXpxvYdpO_TNwr-lY5lbcDvU0jq7Qh62aI8UEwjYF2gbwKAUycHFovjRAyimnHUuRqAJFlVXknGkziL0mS0qtC0hJanSgfU2iKuzEwDNSNPH0Al5-EyZvaOl-1SZTRZUp4SKPQ1sG-iqDCki1UwHg4U0aaW6apAd80irTlXv7o87k_CjRoPYItxtPA4knxlGxRnRGyfmfTPOfshRTFU--zkd7E4eGb_VUSbgGEyRJ6FGLtDu0Nvk_7y_AlIfLOwLVNFjibmzEcYidX_ccDkRcE5QT1Z6qnRSCdidwK6qEpVX47g3iHnLkrrEY_On8yWaNfWPsHJSf8Y__bsxdIp9NIvpROfDpzM5ccOZu6f74fEMJpTOaiHN9VxkwtJUm34Bn3tCQqRBO5Z-Td1zzDfmFvS7la_2Ksx0B_ymjfOEL7sCEcPqKKv3IfUJ-1avGWGhmYFV2dpE2B8l9v0fbiFKuwRqq-2biughZvYwte9am86p3p7EZvamq-Vtdwg99O5Gab_k9TJgidodnazRcvfd9wUUwHt1XmDzyq803s41Y76lH576eLkVSv6Bkf0N8",
+                    "model_name": "cursor-grok-4.5-high"
+                  }
+                ],
+                "model_provider_message_id": "msg_373a7687-6e0d-4b1a-ad13-156de3ec9813"
+              }
+            ],
+            "inference_extra_data": {},
+            "supports_self_summary": true
+          }
+        }
+      }
+    }
+  },
+  {
+    "index": 41,
+    "kind": "invocation_end",
+    "messageType": "aiserver.v1.RunInferenceServerMessage",
+    "flags": "0x00",
+    "length": 47,
+    "compressed": false,
+    "endStream": false,
+    "message": {
+      "invocation_end": {
+        "invocation_id": "6fa0988d-d9fa-42a9-9765-bb1433da9a8d-0-wafj"
+      }
+    }
+  },
+  {
+    "index": 42,
+    "kind": "end_stream",
+    "messageType": "connect.error.v1.EndStreamResponse",
+    "flags": "0x02",
+    "length": 2,
+    "compressed": false,
+    "endStream": true,
+    "message": {}
+  }
+]

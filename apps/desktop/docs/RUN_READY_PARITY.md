@@ -43,7 +43,7 @@ apps/desktop/src/provider.rs               ModelEvent（thinking / signature / u
 
 ## A. 建议对齐
 
-> 状态：`feature_flags` 与 A1/A2/A3（`run_ready` 侧）已落地，A4（proto + 输出编码）仍待补，A5 已落地（thinking 块级「已摘要」+ canonical `response_info`），`self_summary_flavor` / `self_summary_include_transcript` 已落地（`model_vendor::self_summary_flavor` + `run_ready_defaults`）。已下发：5 个形态中性 bool + `dynamicToolProfile: "final"`（`prompt_feature_flags()`）、`enable_line_numbers=true` / `use_sparse_read_line_numbers=true`、`loop_nudge 2/10/true`、`summarization.background` 的绝对阈值 + `require_trigger_threshold_for_mid_loop_persist` + `discard_on_error`、`self_summary_flavor` + `self_summary_include_transcript=true`。`userMessageTimestamps` / `disableBackgroundTaskFollowUp` 仍不进对齐。
+> 状态：`feature_flags` 与 A1/A2/A3（`run_ready` 侧）已落地，A4（proto + 输出编码）仍待补，A5 已落地（thinking 块级「已摘要」+ canonical `response_info`），A6 已落地（`feature_flags` 25 键兜底基线），A7 已落地（细分代际位按稳定模型名派生），`self_summary_flavor` / `self_summary_include_transcript` 已落地。`userMessageTimestamps` / `useMinimalHarness` 仍不进对齐。`disableBackgroundTaskFollowUp` 必须显式 `false`（见 A6）。`reasoning_effort` / `estimated_cache_ttl_ms` 仍留空（见 A7 / §D / §C）。
 
 | # | 字段 | upstream | 本地 | 客户端行为 | 改动面 |
 |---|---|---|---|---|---|
@@ -52,6 +52,8 @@ apps/desktop/src/provider.rs               ModelEvent（thinking / signature / u
 | A3 | `loop_nudge` (37) | `2 / 10 / true` | 已补 `2 / 10 / true` | 重复消息提醒 middleware | `prompt_model_metadata()` |
 | A4 | `extended_usage.context_input_tokens` (7) | 客户端消费 | proto 未声明、未发 | 压缩阈值的「已用」分母 | proto + `response_info::usage_responses()` |
 | A5 | `response_info` + thinking 的 `is_already_summarized` / `signature` / `model_name` | 有 | 已补：块级 `summarized` + canonical 消息（`response_info.rs`） | 规范化消息与 reasoning 回放 | `response_info.rs` (`ResponseEncoder`) |
+| A6 | `feature_flags` 补回客户端兜底基线 | 178 键 | 已补 25 键（`J` 15 键 + 形态中性 + 5 个安全 flag + `final`） | 非空 map 不再合并兜底表；缺键则 Await/Task/重试消失 | `prompt_feature_flags()` |
+| A7 | 细分代际位（`is_opus5`/`is_opus55`/`is_sonnet45`/`is_opus45/46/48`/`is_gemini3`/`is_gpt51/52/56`） | 随模型 | 已按稳定模型名派生 | 客户端纯拷贝、不从名字反推；缺位则专属 prompt 段不出现 | `model_vendor::identity()` |
 
 ### A1 `summarization.background`
 
@@ -117,6 +119,34 @@ Read 工具 schema 里的 `include_line_numbers` 参数来自 `props.enableReadF
 
 `progress_reminder_threshold` / `post_tool_reminders` / `long_reasoning_reminder` 同属这层 middleware 家族，但 upstream 没下发对应值，**不进本次对齐**（判定标准第 2 条）。
 
+### A6 `feature_flags` 必须显式下发客户端兜底基线
+
+客户端读取是替换不是合并：`daemon.cjs:26659` / `121.js` 的 `J` 走 `metadata.featureFlags ?? MANAGED_LOCAL_FEATURE_FLAGS`。`feature_flags` 为空时 15 键兜底表生效；一旦下发非空 map，除已写入的键外其余全部变成 `undefined`。A2 为了打开 `promptConfig` 先下发了 6 个形态中性键，等于把兜底表里另外 14 个键（`enableReadToolNegativeOffset` 已在那 6 个里）一起关掉，于是：
+
+- `longRunningJobs` 缺失 → `Await` 工具不挂载
+- `useClientSideSubagent` 缺失 → `Task` 工具整体不广告（即使同时下了 `subagent_model_config`）
+- `enableEmptyResponseRetry` / `nalLoopDetection` 缺失 → 空响应重试与单条重复 `retry_once` 关掉
+- `closeStdin` / `enableBackgroundTaskProgress` / `enableSandboxSharedBuildCache` / `outputNotificationLimit` 缺失 → 后台 Shell 关 stdin、进度通知、沙箱共享构建缓存关掉
+- `disableBackgroundTaskFollowUp` 缺失（不是 `false`）→ job completion 通知关掉，`Await` 走 legacy 描述
+
+所以这一步不是「多抄几个 flag」，而是把空 map 时代客户端本来就有的行为补回来。取值照 `MANAGED_LOCAL_FEATURE_FLAGS`（`121.js` `J`），**不是** grok 抓包：官方 `enableDebugSubagent` / `enableAwaitForSubagents` 对 grok-4.5 是 `false`，兜底表是 `true`，本地跟兜底表。额外只加 5 个客户端本地、upstream 为 `true` 的安全位（`enableReadonlyShell` / `stripCredentialedUrls` / `enableHookAdditionalContext` / `rerenderUserInfoOnSummarization` / `rerenderUserInfoOnRequestContextRecovery`）。`userMessageTimestamps` / `useMinimalHarness` / `enableBrowserSubagent` / `enableShellSubagent` 仍不开。完整键表见 `docs/protocol/cursor-feature-flags.md` §4。
+
+### A7 细分代际位（`prompt_model_metadata`）
+
+客户端 `promptModelInfoFromWire` 只做字段拷贝，不从模型名反推。以前 `identity()` 只设粗粒度家族位（`is_claude_4x` / `is_sonnet4` / `is_gpt5`），Opus 5.5 的沟通段、Sonnet 4.5 / 各代 Opus 专属段、Gemini 3 禁用 `EditNotebook`、GPT-5.x markdown/汇报段全部不会出现。
+
+现已按稳定模型 id / 显示名做 **token 序列匹配**（`opus-5.5` / `opus-5-5` / `Opus 5.5` 都是 `["opus","5","5"]`），并跟折叠后的 `vendor` 做门控：
+
+| 位 | 条件 |
+|---|---|
+| `is_opus55` + `is_opus5` | `vendor=anthropic` 且名称含 opus 5.5（5.5 必须两位同开，见 `cursor-prompt-model-metadata.md` §3.4） |
+| `is_opus5`（不含 5.5） | `vendor=anthropic` 且名称含 opus 5 |
+| `is_opus45` / `is_opus46` / `is_opus48` / `is_sonnet45` | `vendor=anthropic` 且名称含对应代际 |
+| `is_gemini3` | `vendor=google` 且名称含 gemini 3 |
+| `is_gpt51` / `is_gpt52` / `is_gpt56` | `vendor≠anthropic` 且名称含 gpt 5.1 / 5.2 / 5.6（同时点亮已有的 `is_gpt5`） |
+
+`gpt-5-codex` 只点 `is_gpt5`，不会误点 `is_gpt51`。`reasoning_effort`（field 30）与 `estimated_cache_ttl_ms` 仍留空：前者不在 upstream 抓包里、且会随 effort 滑杆改写 prefix；后者没有与适配器 `cache_control` 一致的稳定窗口。
+
 ### A4 `extended_usage.context_input_tokens`
 
 ```text
@@ -180,7 +210,7 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 | `summarization.model` | `gemini-3.7-flash-low` | 本地没有独立总结模型；`is_fallback_to_main_model` 的三处派生已覆盖 |
 | `summarization.max_prompt_chars` | 2,800,000 显式 | 本地按窗口缩放，同一公式在 356k/256k 更收敛；官方是显式覆盖，不是必须照抄 |
 | `prompt_model_metadata.vendor` / `prompt_version` / `self_identity_name` / `persona` | `cursor` / `cursor-0226` / `Auto` / `auto` | 一改就切到 Cursor 的 DSV3/Composer prompt、PascalCase MCP 工具名与 Matterhorn 规则（`docs/protocol/cursor-prompt-model-metadata.md` §9/§10）。本地按模型家族折叠，见 `LOCAL_LOOP.md` §36/§37 |
-| `feature_flags`（178 个） | 满配 | **已对齐 5 个形态中性 bool + `dynamicToolProfile:"final"`**（见 §A，`prompt_feature_flags()`）。`userMessageTimestamps` 仍会往每条 user 消息插时间戳，属产品形态、未开。其余分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
+| `feature_flags`（178 个） | 满配 | **已对齐 25 键**（`MANAGED_LOCAL_FEATURE_FLAGS` 兜底基线 + 形态中性 bool + 5 个客户端本地安全 flag + `dynamicToolProfile:"final"`，见 §A6 / `prompt_feature_flags()`）。`userMessageTimestamps` 仍会往每条 user 消息插时间戳，属产品形态、未开。其余分级与证据见 `docs/protocol/cursor-feature-flags.md`、`docs/diff.md` §6 |
 | `estimated_cache_ttl_ms` | 3,600,000 | 只在 `disableBackgroundTaskFollowUp === false` 时被读；还必须与 `plugins/adapters/` 实际发的 `cache_control` 一致（当前 Anthropic 只发 `ephemeral`），填 1h 会说谎 |
 | `metric_labels` (12) | 13 项 | 只并进客户端自己的 metrics（`121.js` `fe.ct(f,{...metricLabels, transport_mode})`），不进 prompt、不改行为 |
 | `config_fingerprint` (17) | 32B | **有意不对齐**：它是 `run_ready` 的配置版本号，只给 speculative 预写用——客户端把上一轮的 `run_ready` 缓存住，下一轮带 `speculative_invocations=true` + `cached_config_fingerprint` 在握手前预写 `invoke_model`，真实 `run_ready` 回来后再用 `sameSpeculatedRunReady` 逐字节比对（两边指纹都非空时**只**比指纹），不一致即 `RunInferenceSpeculationMissError` → attempt 0 立即重试。预写分支要求缓存指纹非空，所以服务端不填 17 就等于关闭整条链：本地正是如此（不读 `run_request` 的 19/20，心跳回空 `RunInferenceHeartbeat`，不回 `accepts_speculative_invocations`），客户端静默退到 `await ready2` 全量路径。**收益测算**：它只能省「客户端写 `run_request` → 收到 `run_ready`」这一段，本机实测该间隔 ≈97 ms（首轮）/ ≈283 ms（次轮，含客户端自己组装 prompt）；而 provider TTFT 约 630 ms 一分不少。且 `run_ready` 里的 `non_file_rules`（读盘）/ `summarization`（随窗口）/ `routed_model_display_name`（随解析出的模型）任一变化都会让下一轮 miss，客户端对 attempt 0 的处置是 immediate retry ⇒ 可能净负。详见 `docs/protocol/aiserver-v1.md`「`config_fingerprint`（field 17）」的「补上能省多少」 |
@@ -193,19 +223,18 @@ upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `ag
 
 ## D. 上游没给值、本地也缺的一组
 
-`reasoning_effort` (30) / `effort_level` (39) / `progress_reminder_threshold` (38) / `post_tool_reminders` (51) / `long_reasoning_reminder` (53) / `supports_assistant_message_prefill` (40) 只被 `docs/diff.md` §5 与 `loop_nudge` 列在一起，但 `docs/up_sample.json` 里没有对应值。其中 `effort_level` 会装一层 middleware 改写每轮请求（`7764.js` `effort-level-middleware`），`long_reasoning_reminder` 需要 `arm` / `threshold_tokens` / `reminder_text` 三件套。
+`reasoning_effort` (30) / `effort_level` (39) / `progress_reminder_threshold` (38) / `post_tool_reminders` (51) / `long_reasoning_reminder` (53) / `supports_assistant_message_prefill` (40) 只被 `docs/diff.md` §5 与 `loop_nudge` 列在一起，但 `docs/up_sample.json` 里没有对应值。其中 `effort_level` 会装一层 middleware 改写每轮请求（`7764.js` `effort-level-middleware`），`long_reasoning_reminder` 需要 `arm` / `threshold_tokens` / `reminder_text` 三件套。A7 派生了 `is_opus48` 等代际位，但 **不** 顺手填 `reasoning_effort`：它只被 `is_opus48` / `is_fable5` / `is_fruitcake` 的 `AutonomyGuidanceSection` 消费，从请求参数透传会让 effort 滑杆改写 prompt 前缀。
 
 这组不是 parity 项，是「本仓库要不要引入该产品行为」。要动必须先确定文案与阈值，再单独成文。
 
 ## 落地顺序
 
 ```text
-① summarization_config()          run_ready.rs:78-102      仅 4 个布尔/阈值字段 + 1 个测试    ✓ 已落地
-② feature flag（1 个）+ prompt_model_metadata() inference/mod.rs:839-889                ✓ 已落地
-                                              非空 feature_flags（6 键，含 `dynamicToolProfile:"final"`）+ line numbers ×2 + loop_nudge
-③ proto field 7 + usage_responses run_inference.proto:194-201 / response_info.rs               待补
-④ 输出编码：thinking 块级 summarized + response_info（不碰握手）                   ✓ 已落地
-   `loop_service/response_info.rs` (`ResponseEncoder`)；`ModelEvent::ThinkingStart { summarized }`
+① summarization_config()          run_ready.rs      仅 4 个布尔/阈值字段 + 1 个测试    ✓ 已落地
+② feature flag + prompt_model_metadata()            ✓ 已落地（A2/A3/A6）
+③ proto field 7 + usage_responses                   待补（A4）
+④ 输出编码：thinking 块级 summarized + response_info ✓ 已落地（A5）
+⑤ 细分代际位 model_vendor::identity()               ✓ 已落地（A7）
 ```
 
 不进落地顺序的三项（已定稿不对齐，§C 有完整理由）：`thinking_notes`（field 20，语音口播专用，本地无消费端）、`config_fingerprint`（field 17，speculative 预写专用，本地不启用预写）、`request_compression`（field 19，省的是上行字节，本地写方向是 loopback）。`accepts_delta_invocations`（field 18）同理：省的是每轮重发前缀的上行字节，同机无收益，且需要 `delta_base` / seed / `prompt_cache_key` 整条链。`self_summary_flavor` + `self_summary_include_transcript`（field 21/22）已由 `model_vendor::self_summary_flavor` 与 `run_ready_defaults` 对齐（segment 写盘在客户端本地执行，见 `docs/protocol/aiserver-v1.md`）。
@@ -221,6 +250,7 @@ cd apps/desktop
 nsh check && nsh test
 cargo test -p nsh-app-cursor-byok-next --lib summarization
 cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata
+cargo test -p nsh-app-cursor-byok-next --lib generation_bits
 cargo test -p nsh-app-cursor-byok-next --lib usage
 
 # 输出编码（A5）
@@ -234,7 +264,7 @@ cargo test -p nsh-app-cursor-byok-next --lib canonical
 # 以及 invocation 末尾的 response_info 帧
 ```
 
-现有断言可用于锁定不回退：`summarization_uses_the_resolved_model_identity`、`prompt_model_metadata_never_claims_a_composer_family`、`prompt_model_metadata_advertises_the_run_ready_flags`、`agent_mode_configs_match_the_official_handshake`、`run_ready_never_advertises_compression_delta_or_refill`（锁定 §C 的五项「有意不对齐」不被顺手补上；用例里带 `supports_delta_invocations` / `speculative_invocations` 也不广告 `request_compression` / `accepts_delta_invocations` / `prompt_cache_refill` / `config_fingerprint` / `thinking_notes`）、`self_summary_flavors_follow_the_client_compaction_handlers` 与 `run_ready_advertises_allowlisted_self_summary_flavor_and_transcript`（锁定 `self_summary_flavor` + `self_summary_include_transcript`）。A5 的锁定项：`thinking_frames_carry_the_blocks_summarized_flag`（同一块的每一帧都带同一个值）、`raw_reasoning_is_not_marked_as_summarized`（Chat / `reasoning_text` 不得自称摘要）、`the_canonical_message_keeps_the_signed_reasoning_part`（签名与 `model_name` 进 canonical 消息）、`an_empty_invocation_sends_no_canonical_message`（空回合不发消息）、`canonical_tool_calls_keep_object_and_raw_arguments`（对象参数 → `Struct`，非对象保持原文）。
+现有断言可用于锁定不回退：`summarization_uses_the_resolved_model_identity`、`prompt_model_metadata_never_claims_a_composer_family`、`prompt_feature_flags_are_the_advertised_set` / `prompt_model_metadata_advertises_the_run_ready_flags`（锁定 25 键兜底基线）、`generation_bits_follow_the_stable_model_name` / `prompt_model_metadata_advertises_generation_bits`（锁定 A7 代际位：Opus 5.5 两位同开、邻代不串、`reasoning_effort` 留空）、`agent_mode_configs_match_the_official_handshake`、`run_ready_never_advertises_compression_delta_or_refill`、`self_summary_flavors_follow_the_client_compaction_handlers` 与 `run_ready_advertises_allowlisted_self_summary_flavor_and_transcript`。A5 的锁定项：`thinking_frames_carry_the_blocks_summarized_flag`、`raw_reasoning_is_not_marked_as_summarized`、`the_canonical_message_keeps_the_signed_reasoning_part`、`an_empty_invocation_sends_no_canonical_message`、`canonical_tool_calls_keep_object_and_raw_arguments`。
 
 ## 未确认
 

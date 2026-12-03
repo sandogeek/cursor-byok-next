@@ -28,6 +28,79 @@ fn prompt_model_metadata_family_bits_follow_the_folded_vendor() {
     }
 }
 
+/// Generation bits are a pure wire copy on the client, so the handshake
+/// has to send the pair the prompt paragraphs actually gate on (Opus 5.5
+/// needs both `is_opus5` and `is_opus55`) and must not light a neighbouring
+/// generation. See `docs/protocol/cursor-prompt-model-metadata.md` §3 / §6.
+#[test]
+fn prompt_model_metadata_advertises_generation_bits() {
+    let cases = [
+        (
+            "claude-sonnet-4.5",
+            "Sonnet 4.5",
+            [true, false, false, false, false, false, false, false, false],
+        ),
+        (
+            "claude-opus-4-6",
+            "Opus 4.6",
+            [false, false, true, false, false, false, false, false, false],
+        ),
+        (
+            "claude-opus-5-5",
+            "Opus 5.5",
+            [false, false, false, false, true, true, false, false, false],
+        ),
+        (
+            "gemini-3-pro",
+            "Gemini 3 Pro",
+            [false, false, false, false, false, false, true, false, false],
+        ),
+        (
+            "gpt-5.1",
+            "GPT-5.1",
+            [false, false, false, false, false, false, false, true, false],
+        ),
+        (
+            "gpt-5.6",
+            "GPT-5.6",
+            [false, false, false, false, false, false, false, false, true],
+        ),
+        (
+            "gpt-5-codex",
+            "GPT-5 Codex",
+            [
+                false, false, false, false, false, false, false, false, false,
+            ],
+        ),
+    ];
+    for (model_id, display_name, expected) in cases {
+        let local = LocalModel {
+            display_name: display_name.into(),
+            model_id: model_id.into(),
+            provider_type: "magpie".into(),
+        };
+        let metadata = run_setup(Some(&local), &[])
+            .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
+        let got = [
+            metadata.is_sonnet45,
+            metadata.is_opus45,
+            metadata.is_opus46,
+            metadata.is_opus48,
+            metadata.is_opus5,
+            metadata.is_opus55,
+            metadata.is_gemini3,
+            metadata.is_gpt51,
+            metadata.is_gpt56,
+        ];
+        assert_eq!(got, expected, "{display_name}");
+        assert!(!metadata.is_composer_matterhorn, "{display_name}");
+        assert!(
+            metadata.reasoning_effort.is_none(),
+            "{display_name}: effort stays unset"
+        );
+    }
+}
+
 /// The client fails the whole run when `vendor` is not one it knows, so
 /// every plugin model must fold into an allowlisted label. The family is
 /// read from the provider type, the plugin's model id and the display name;
@@ -469,11 +542,11 @@ fn prompt_model_metadata_never_claims_a_composer_family() {
         // Remaining shape-changing flags must never ride along on a
         // Composer-named model: they would rewrite the prompt prefix or
         // swap to a different harness. `dynamicToolProfile` is advertised
-        // on purpose (`final`); it is pinned in
+        // on purpose (`final`); `disableBackgroundTaskFollowUp` is the
+        // managed-local fallback (`false`), pinned in
         // `prompt_model_metadata_advertises_the_run_ready_flags`.
         for key in [
             "userMessageTimestamps",
-            "disableBackgroundTaskFollowUp",
             "useMinimalHarness",
             "enableComposer2CustomUserRules",
         ] {
@@ -482,6 +555,11 @@ fn prompt_model_metadata_never_claims_a_composer_family() {
                 "{display_name}: {key} decides tool and prompt shape too"
             );
         }
+        assert_eq!(
+            metadata.feature_flags["disableBackgroundTaskFollowUp"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(false)),
+            "{display_name}: fallback is explicit false, not omitted"
+        );
         // The handshake still names the served model, so this stays a
         // metadata-bit decision rather than a downgraded run.
         let ready = setup.run_ready_defaults(&request);
@@ -491,9 +569,11 @@ fn prompt_model_metadata_never_claims_a_composer_family() {
 
 /// The advertised `feature_flags` map is what turns `promptConfig` on for
 /// the client (an empty map makes it skip `promptConfig` and render the
-/// verbose prompt). Pin the exact set: the shape-neutral bools plus
-/// `dynamicToolProfile: "final"`. See
-/// `docs/protocol/cursor-feature-flags.md` §3.
+/// verbose prompt). The exact key set is pinned in
+/// `run_ready::tests::prompt_feature_flags_are_the_advertised_set`; this
+/// test only checks the handshake actually wires that map through, plus
+/// the line-number / loop-nudge bits that only take effect once
+/// `promptConfig` exists. See `docs/protocol/cursor-feature-flags.md` §3.
 #[test]
 fn prompt_model_metadata_advertises_the_run_ready_flags() {
     let local = LocalModel {
@@ -505,38 +585,7 @@ fn prompt_model_metadata_advertises_the_run_ready_flags() {
     let request = pb::RunInferenceRunRequest::default();
     let metadata = setup.prompt_model_metadata(&request, Some(200_000));
 
-    let mut flags: Vec<&str> = metadata.feature_flags.keys().map(String::as_str).collect();
-    flags.sort_unstable();
-    assert_eq!(
-        flags,
-        [
-            "compactShellDescription",
-            "dynamicToolProfile",
-            "enableReadToolNegativeOffset",
-            "localAgentMarkdownImages",
-            "promptContextUsageTree",
-            "summarizationGrowthGuard",
-        ]
-    );
-    for key in [
-        "compactShellDescription",
-        "enableReadToolNegativeOffset",
-        "localAgentMarkdownImages",
-        "promptContextUsageTree",
-        "summarizationGrowthGuard",
-    ] {
-        assert_eq!(
-            metadata.feature_flags[key].value,
-            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
-            "{key} must be an explicit true"
-        );
-    }
-    assert_eq!(
-        metadata.feature_flags["dynamicToolProfile"].value,
-        Some(pb::run_inference_flag_value::Value::StringValue(
-            "final".into()
-        )),
-    );
+    assert_eq!(metadata.feature_flags, run_ready::prompt_feature_flags());
 
     // `promptConfig` now exists, so the client reads these instead of its
     // `true / false` fallback. Pin them so a flag-less regression can't

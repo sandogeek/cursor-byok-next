@@ -4,7 +4,7 @@
 
 ```text
 run_ready 能力位少（下列是待补的真差距）
-  ├─ prompt_model_metadata.feature_flags 空 → 客户端用「完整 system prompt + 完整工具描述」
+  ├─ prompt_model_metadata.feature_flags 非空但缺兜底键 → Await / Task / 空响应重试消失（A6 已补 `J` 基线）
   ├─ 无 accepts_agent_events/tool_call_events → 客户端不上报 trackPromptTokens 等事件
   ├─ 无 first_output_timing / response_info → 客户端自己兜底合成 assistant 消息（丢签名/模型名）
   └─ 无 metric_labels → 埋点缺失
@@ -128,14 +128,14 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 
 | 级别 | 差距 | 证据 | 落点 |
 |---|---|---|---|
-| P0 | `run_ready.prompt_model_metadata` 只有 8 个字段，`feature_flags` 全空 → 客户端全量 verbose prompt | 系统 prompt 9,834 vs 1,817 chars；工具 65.6KB vs 14.2KB；prompt tokens 31,196 vs 20,082 | `inference/mod.rs:839` |
+| P0 | `run_ready.prompt_model_metadata` 只有 8 个字段，`feature_flags` 全空 → 客户端全量 verbose prompt | 系统 prompt 9,834 vs 1,817 chars；工具 65.6KB vs 14.2KB；prompt tokens 31,196 vs 20,082 | **已对齐形态中性键 + A6 兜底基线**（`prompt_feature_flags()` 25 键；`docs/local_sample.json` 是对齐前抓包） |
 | ~~P0~~ | `response_info` 从未发送 | upstream frame 35；客户端兜底 `{id:"",messages:[]}` | **已对齐**（`loop_service/response_info.rs`，`invocation_end` 前发出；空回合不发） |
 | ~~P0~~ | thinking 语义缺 `is_already_summarized` / `signature` / `model_name` | upstream frame 2–6 vs local 2–9 | **已对齐**（`ResponseEncoder` 逐帧带块级 `summarized`，canonical 消息补 `signature` / `model_name`） |
 | P0 | `non_file_rules` 为空（本地 rules 目录为空，客户端 user rules 也未进 prompt） | upstream `<user_rules>` 6 块；本地 0 块 | `knowledge.rs:264` 只读本地 `rules/` |
 | — | `request_compression`（field 19）**有意不对齐**（不是待补项）：upstream `[ZSTD, GZIP]` / `max_decoded_bytes=16MiB` / `treatment_percent=100`，一次 `invoke_model` 81,682 → 34,052 bytes | 压缩省的是公网上行字节；本地写方向是 `BidiAppend` → `127.0.0.1`，压缩只多一次 encode + 一次 decode 与一条请求解析分支。广告后 treatment 臂上每次调用都会命中 `inference/mod.rs:683` 的显式拒绝 | `apps/desktop/docs/RUN_READY_PARITY.md` §C |
 | P1 | `summarization` 阈值不全（缺 `unused_tokens_threshold_*`、`require_trigger_threshold_for_mid_loop_persist`、`discard_on_error`），模型复用主模型 | upstream 6 字段 + 独立 flash 模型；本地 2 字段 | `loop_service/run_ready.rs:78`；字段语义见 `docs/protocol/aiserver-v1.md`「`RunInferenceRunReady.summarization`」 |
-| P1 | `reasoning_effort` / `effort_level` / `loop_nudge` / `post_tool_reminders` / `enable_semantic_search` / `smart_mode_classifier_*` 未设 → 模型身份位与 Auto 路由相关分支全关（后两组不是 prompt 分支：`enable_semantic_search` 往工具表追加 `SEMANTIC_SEARCH` 并调用未实现的 `RepositoryService`，`smart_mode_classifier_*` 决定工具预检；见 `docs/protocol/cursor-smart-mode-and-semantic-search.md`） | 见 §1 | `inference/mod.rs:839` |
-| P2 | `prompt_model_metadata.estimated_cache_ttl_ms` 未设 → `Await` 工具不按 provider 缓存窗口分档；且本地 `feature_flags` 为空（`disableBackgroundTaskFollowUp` 非 `false`），客户端走 legacy `Await` 描述，不读 TTL。不影响 prompt 分支，缺省安全 | 见 `docs/protocol/cursor-prompt-model-metadata.md` §11 | `inference/mod.rs` `prompt_model_metadata()` |
+| P1 | `reasoning_effort` / `effort_level` / `loop_nudge` / `post_tool_reminders` / `enable_semantic_search` / `smart_mode_classifier_*` 未设 → 模型身份位与 Auto 路由相关分支全关（后两组不是 prompt 分支：`enable_semantic_search` 往工具表追加 `SEMANTIC_SEARCH` 并调用未实现的 `RepositoryService`，`smart_mode_classifier_*` 决定工具预检；见 `docs/protocol/cursor-smart-mode-and-semantic-search.md`）。**代际位已对齐**（A7：`is_opus55` 等按稳定模型名派生）；`loop_nudge` 已对齐（A3）；`reasoning_effort` 有意留空 | 见 §1 | `model_vendor.rs` `identity()` |
+| P2 | `prompt_model_metadata.estimated_cache_ttl_ms` 未设 → `Await` 工具不按 provider 缓存窗口分档。A6 已把 `disableBackgroundTaskFollowUp` 置成显式 `false`，门控打开，但 TTL 仍留空，走 notify-first 描述的通用 `60–270s` 切片。不影响 prompt 分支，缺省安全 | 见 `docs/protocol/cursor-prompt-model-metadata.md` §11 | `inference/mod.rs` `prompt_model_metadata()` |
 | P2 | `run_ready.prompt_cache_refill`（`idle_threshold_ms`）未广告 → 空闲后不重放上一轮暖缓存 | `RunReady` field 25 | `inference/mod.rs:772` |
 | P2 | `first_output_timing`、`metric_labels` 缺 | 见 §1 | `inference/mod.rs:772` |
 | ~~—~~ | `self_summary_flavor`（21）/ `self_summary_include_transcript`（22） | 客户端四套 handler 与 `xai-compact` 本地 segment 写盘都在 `daemon.cjs` 内执行；**已对齐**：`model_vendor::self_summary_flavor` 按家族发白名单 flavor（Anthropic → `anthropic-explicit`、xAI → `xai-compact`、显式 OpenAI/GPT/o1/o3/o4/Codex → `openai-compact`、其余 → `generic`），并设 `self_summary_include_transcript = true` | `apps/desktop/src/loop_service/model_vendor.rs`、`apps/desktop/src/loop_service/inference/mod.rs`、`docs/protocol/aiserver-v1.md` |
@@ -153,7 +153,7 @@ user 消息里 upstream 多出的块：`<user_rules>`（6 条，含 `使用中�
 
 逐字段的「补 / 不补」清单与落地顺序见 `apps/desktop/docs/RUN_READY_PARITY.md`；本节只留两项全局约束。
 
-1. **`feature_flags` 是「产品形态」开关，不是越多越好**。`compactShellDescription` 只对 IDE/CLI 本地 agent 生效。`dynamicToolProfile: "final"` **已开**：客户端把 MCP 从静态工具改成 `<dynamic_tools>` + `CallDynamicTool`（执行在客户端，本 loop 只广告该位）。`userMessageTimestamps` 会往每条 user 消息插 `<timestamp>`，仍未开。其余不能整包抄 upstream 的 grok 配置。注意它同时是 `promptConfig` 的开关：`feature_flags` 为空时客户端不构造 `promptConfig`，`enable_line_numbers` / `use_sparse_read_line_numbers` / `loop_nudge` 写了也不生效。
+1. **`feature_flags` 是「产品形态」开关，不是越多越好**。`compactShellDescription` 只对 IDE/CLI 本地 agent 生效。`dynamicToolProfile: "final"` **已开**：客户端把 MCP 从静态工具改成 `<dynamic_tools>` + `CallDynamicTool`（执行在客户端，本 loop 只广告该位）。A6 已把 `MANAGED_LOCAL_FEATURE_FLAGS` 兜底基线显式下发：非空 map 不与 `J` 合并，缺键会让 Await / Task / 空响应重试静默消失。`userMessageTimestamps` 会往每条 user 消息插 `<timestamp>`，仍未开。其余不能整包抄 upstream 的 grok 配置。注意它同时是 `promptConfig` 的开关：`feature_flags` 为空时客户端不构造 `promptConfig`，`enable_line_numbers` / `use_sparse_read_line_numbers` / `loop_nudge` 写了也不生效。
 2. **这些字段都在 prompt 前缀里**，`docs/protocol/cursor-prompt-model-metadata.md` 已经写明派生规则只能依赖稳定的模型配置，不能按请求/回合变化，否则 prefix cache 失效；本地目前 `run_ready` 每 run 一次、天然稳定，补字段时保持这个性质。
 
 如果需要，我可以把这份对照（附解码脚本与帧级证据）整理进 `docs/protocol/` 的对应文件，再按 P0→P1 拆成可执行的改动。

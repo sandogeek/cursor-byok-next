@@ -4,13 +4,13 @@
     "kind": "run_ready",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 2820,
+    "length": 2759,
     "compressed": false,
     "endStream": false,
     "message": {
       "run_ready": {
         "resolved_model": {
-          "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017",
+          "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.6",
           "parameters": [
             {
               "id": "context",
@@ -27,14 +27,20 @@
           ]
         },
         "supports_self_summary": true,
-        "routed_model_display_name": "DeepSeek-V4.1-Flash-1017 · CodeArts",
+        "routed_model_display_name": "Grok 4.6 · Grok",
         "prompt_model_metadata": {
-          "vendor": "openai",
-          "prompt_version": "latest",
+          "vendor": "xai",
+          "prompt_version": "cursor-0226",
           "agent_token_limit": 356000,
           "persona": "auto",
           "feature_flags": {
             "enableReadToolNegativeOffset": {
+              "bool_value": true
+            },
+            "compactShellDescription": {
+              "bool_value": true
+            },
+            "summarizationGrowthGuard": {
               "bool_value": true
             },
             "promptContextUsageTree": {
@@ -42,12 +48,6 @@
             },
             "dynamicToolProfile": {
               "string_value": "final"
-            },
-            "compactShellDescription": {
-              "bool_value": true
-            },
-            "summarizationGrowthGuard": {
-              "bool_value": true
             },
             "localAgentMarkdownImages": {
               "bool_value": true
@@ -228,12 +228,12 @@
                 "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/dumate/deepseek-v41-flash"
               }
             ],
-            "parent_requested_model_name": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017"
+            "parent_requested_model_name": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.6"
           }
         },
         "summarization": {
           "model": {
-            "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/codearts/deepseek-v4.1-flash-1017",
+            "model_id": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.6",
             "parameters": [
               {
                 "id": "context",
@@ -269,7 +269,9 @@
         ],
         "accepts_client_heartbeat": true,
         "accepts_aborted_finish": true,
-        "accepts_subagent_model_resolution": true
+        "accepts_subagent_model_resolution": true,
+        "self_summary_flavor": "xai-compact",
+        "self_summary_include_transcript": true
       }
     }
   },
@@ -283,10 +285,10 @@
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "invocation_id": {
-            "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h"
+            "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es"
           }
         }
       }
@@ -297,15 +299,16 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 56,
+    "length": 80,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "thinking_part": {
-            "text": "The"
+            "text": "The user sent a greeting.",
+            "is_already_summarized": true
           }
         }
       }
@@ -316,15 +319,16 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 63,
+    "length": 55,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "thinking_part": {
-            "text": " user just"
+            "is_final": true,
+            "is_already_summarized": true
           }
         }
       }
@@ -335,15 +339,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 74,
+    "length": 59,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " said \"hello\". Simple"
+          "text_part": {
+            "text": "你好"
           }
         }
       }
@@ -354,15 +358,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 62,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " greeting"
+          "text_part": {
+            "text": "。"
           }
         }
       }
@@ -373,15 +377,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 62,
+    "length": 59,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": ". Respond"
+          "text_part": {
+            "text": "需要"
           }
         }
       }
@@ -392,15 +396,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 68,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " in Chinese per"
+          "text_part": {
+            "text": "我"
           }
         }
       }
@@ -411,15 +415,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 58,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " user"
+          "text_part": {
+            "text": "帮"
           }
         }
       }
@@ -430,15 +434,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 73,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " rule. Keep it brief"
+          "text_part": {
+            "text": "你"
           }
         }
       }
@@ -449,15 +453,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 68,
+    "length": 62,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": ", maybe mention"
+          "text_part": {
+            "text": "做什么"
           }
         }
       }
@@ -468,15 +472,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 64,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " what I can"
+          "text_part": {
+            "text": "？"
           }
         }
       }
@@ -487,15 +491,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 58,
+    "length": 59,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " help"
+          "text_part": {
+            "text": "可以"
           }
         }
       }
@@ -506,15 +510,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 73,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": " with given the repo"
+          "text_part": {
+            "text": "是"
           }
         }
       }
@@ -525,15 +529,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 54,
+    "length": 60,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "text": "."
+          "text_part": {
+            "text": " Cursor"
           }
         }
       }
@@ -544,15 +548,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 53,
+    "length": 54,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "thinking_part": {
-            "is_final": true
+          "text_part": {
+            "text": "-"
           }
         }
       }
@@ -563,15 +567,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 59,
+    "length": 55,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "你好"
+            "text": "BY"
           }
         }
       }
@@ -582,15 +586,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 54,
+    "length": 55,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": " "
+            "text": "OK"
           }
         }
       }
@@ -601,15 +605,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 67,
+    "length": 54,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "👋\n\n我在 `"
+            "text": "-"
           }
         }
       }
@@ -620,15 +624,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 62,
+    "length": 57,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "cursor-by"
+            "text": "Next"
           }
         }
       }
@@ -639,15 +643,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 69,
+    "length": 54,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "ok-nsh`（Cursor"
+            "text": " "
           }
         }
       }
@@ -658,15 +662,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 58,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "-BYOK"
+            "text": "的"
           }
         }
       }
@@ -682,10 +686,10 @@
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "-Next "
+            "text": "移植"
           }
         }
       }
@@ -696,15 +700,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 65,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "移植仓库"
+            "text": "、"
           }
         }
       }
@@ -715,15 +719,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 62,
+    "length": 59,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "）里待"
+            "text": "代码"
           }
         }
       }
@@ -734,15 +738,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 71,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "命。当前打开"
+            "text": "、"
           }
         }
       }
@@ -758,10 +762,10 @@
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "的是"
+            "text": "文档"
           }
         }
       }
@@ -777,10 +781,10 @@
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": " `."
+            "text": "，"
           }
         }
       }
@@ -791,15 +795,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 80,
+    "length": 62,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "github/scripts/package-with"
+            "text": "或其他"
           }
         }
       }
@@ -810,15 +814,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 71,
+    "length": 59,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "-capture.mjs`。\n\n"
+            "text": "问题"
           }
         }
       }
@@ -829,15 +833,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 59,
+    "length": 56,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "需要"
+            "text": "。"
           }
         }
       }
@@ -848,15 +852,15 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 79,
+    "length": 53,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
           "text_part": {
-            "text": "我做什么？比如：\n\n"
+            "is_final": true
           }
         }
       }
@@ -867,15 +871,17 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 67,
+    "length": 61,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "text_part": {
-            "text": "- 继续推进"
+          "usage": {
+            "prompt_tokens": 17541,
+            "completion_tokens": 66,
+            "total_tokens": 17607
           }
         }
       }
@@ -886,15 +892,19 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 55,
+    "length": 66,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "text_part": {
-            "text": " `"
+          "extended_usage": {
+            "input_tokens": 17541,
+            "output_tokens": 66,
+            "cache_read_tokens": 1152,
+            "max_tokens": 356000,
+            "reasoning_tokens": 39
           }
         }
       }
@@ -905,15 +915,32 @@
     "kind": "invocation_response",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
-    "length": 70,
+    "length": 1062,
     "compressed": false,
     "endStream": false,
     "message": {
       "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es",
         "response": {
-          "text_part": {
-            "text": "AGENTS.md` 进度"
+          "response_info": {
+            "id": "msg_ead1bbb4-37cc-48d8-88ae-83dea93dfe91",
+            "model": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.6",
+            "created_at": "1796284554062",
+            "messages": [
+              {
+                "id": "msg_ead1bbb4-37cc-48d8-88ae-83dea93dfe91",
+                "role": "INFERENCE_MESSAGE_ROLE_ASSISTANT",
+                "content": "你好。需要我帮你做什么？可以是 Cursor-BYOK-Next 的移植、代码、文档，或其他问题。",
+                "reasoning_parts": [
+                  {
+                    "text": "The user sent a greeting.",
+                    "model_name": "plugin:dev.cursorbyoknext.plugins.magpie/magpie/4e7aa77d-34fc-4613-b186-4432c93b3242/grok/grok-4.6"
+                  }
+                ],
+                "anthropic_native_content": "{\"provider_kind\":\"openai_responses\",\"value\":{\"items\":[{\"encrypted_content\":\"HTMJAYDwgcUCQHoJPTmB4Qe+Pq/T+FxFBylYM1cSRGYpcAWBFmwDF4tNB7YhHPSPQCQ8qmN81J+kk3hjaP8765TaJqQ6HUwcGyY+sVhontAsJtdhEg8qJ69M3Q2Z6nTy+8N9KGXjmdjtVryoI0V8Eu1UJEFNi7GaMApUwDMr+zLfttTtcYgImLAJscNuq3rVaQ96+F4aPzM5stR1kjOIQOxMU20xOXK2+oQCE3GI0hBnp4tb9KaSOodbC/sWLvLqx7Tpc5KpC7RWeGY20UhJWKSVmq3FKBZvUGWbF/1pgFQHMlgEPNUVWuh/eqAsG66tvtleKQ\",\"id\":\"rs_d449c1e1-24b7-937c-ba04-f4d24958aa3d\",\"status\":\"completed\",\"summary\":[{\"text\":\"The user sent a greeting.\",\"type\":\"summary_text\"}],\"type\":\"reasoning\"}]}}"
+              }
+            ],
+            "supports_self_summary": true
           }
         }
       }
@@ -921,598 +948,6 @@
   },
   {
     "index": 35,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 68,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "里未完成项"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 36,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 70,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "（`docs/protocol"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 37,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 62,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "/` 字段"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 38,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 71,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "分析）\n- 检查"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 39,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 60,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "/修改"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 40,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 59,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "打包"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 41,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 64,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "脚本、CI"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 42,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 63,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": " 发布线"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 43,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 62,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "\n- 代码"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 44,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 59,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "审查"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 45,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 62,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "、跑 `n"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 46,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 67,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "sh check` / `c"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 47,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 60,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "argo cl"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 48,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 65,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "ippy` / `des"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 49,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 67,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "lop-please`\n- "
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 50,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 59,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "讨论"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 51,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 56,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "某"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 52,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 56,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "块"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 53,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 59,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "架构"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 54,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 57,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "（`"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 55,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 66,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "harness/`、`"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 56,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 64,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "plugins/vm`"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 57,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 66,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "、`view_host"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 58,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 62,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "`）\n\n说"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 59,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 62,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "具体点"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 60,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 59,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "我就"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 61,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 68,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "text": "直接开工。"
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 62,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 51,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {}
-        }
-      }
-    }
-  },
-  {
-    "index": 63,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 53,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "text_part": {
-            "is_final": true
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 64,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 60,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "usage": {
-            "prompt_tokens": 14632,
-            "completion_tokens": 179,
-            "total_tokens": 14811
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 65,
-    "kind": "invocation_response",
-    "messageType": "aiserver.v1.RunInferenceServerMessage",
-    "flags": "0x00",
-    "length": 63,
-    "compressed": false,
-    "endStream": false,
-    "message": {
-      "invocation_response": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h",
-        "response": {
-          "extended_usage": {
-            "input_tokens": 14632,
-            "output_tokens": 179,
-            "max_tokens": 356000,
-            "reasoning_tokens": 33
-          }
-        }
-      }
-    }
-  },
-  {
-    "index": 66,
     "kind": "invocation_end",
     "messageType": "aiserver.v1.RunInferenceServerMessage",
     "flags": "0x00",
@@ -1521,12 +956,12 @@
     "endStream": false,
     "message": {
       "invocation_end": {
-        "invocation_id": "d984946f-1e8a-4ef9-bbbd-5e7790365aff-0-2d8h"
+        "invocation_id": "157e9e0a-bdf7-48a0-afdc-8007dc360573-0-49es"
       }
     }
   },
   {
-    "index": 67,
+    "index": 36,
     "kind": "end_stream",
     "messageType": "connect.error.v1.EndStreamResponse",
     "flags": "0x02",

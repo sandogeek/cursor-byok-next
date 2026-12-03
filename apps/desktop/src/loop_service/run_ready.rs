@@ -17,6 +17,9 @@ use crate::saturating;
 /// into `<dynamic_tools>` + `CallDynamicTool`. See
 /// `docs/protocol/cursor-feature-flags.md` §3.3.
 const DYNAMIC_TOOL_PROFILE: &str = "final";
+/// Client `MANAGED_LOCAL_FEATURE_FLAGS.outputNotificationLimit`. Caps
+/// background-job completion notifications; a number, not a bool.
+const OUTPUT_NOTIFICATION_LIMIT: f64 = 1000.0;
 /// Advertised on both `RunReady` and `InferenceResponseInfo` so the client's
 /// handshake capability and per-invocation response agree.
 pub(super) const SUPPORTS_SELF_SUMMARY: bool = true;
@@ -28,54 +31,99 @@ const SUMMARY_UNUSED_TOKENS: u64 = 10_000;
 const DEFAULT_SUMMARY_PROMPT_CHARS: u64 = 2_800_000;
 const SUMMARY_PROMPT_SCALE_WINDOW: u64 = 1_000_000;
 
-/// The `feature_flags` map is the client's 0/1 gate for prompt/tool shape:
-/// when it is empty the client skips `promptConfig` entirely and renders the
-/// full verbose system prompt with the all-static tool layout. Advertising it
-/// non-empty is therefore a precondition for `enable_line_numbers` /
-/// `loop_nudge` to take effect *and* the switch that trims the prompt.
+/// Bool keys advertised as `true`. The map is the client's 0/1 gate for
+/// prompt/tool shape: empty ⇒ no `promptConfig` and the verbose all-static
+/// layout; non-empty ⇒ the client **replaces** (does not merge) its pinned
+/// fallback `MANAGED_LOCAL_FEATURE_FLAGS` / `121.js` `J`. Every key that
+/// fallback used to supply therefore has to be sent explicitly, plus the
+/// shape-neutral bits that are not in `J` and a handful of extra
+/// client-local-safe flags that upstream also sends as `true`.
 ///
-/// Shape-neutral bools plus the chosen tool-layout profile. See
-/// `docs/protocol/cursor-feature-flags.md`:
-///
-/// - `compactShellDescription`: reduced system prompt (this loop's prompt drops
-///   from ~9.8KB to ~1.8KB) and, being non-empty, the reason `promptConfig`
-///   exists at all.
-/// - `enableReadToolNegativeOffset`: the Read tool accepts a negative offset.
-/// - `localAgentMarkdownImages`: one extra prompt bullet, images render inline.
-/// - `promptContextUsageTree`: builds the prompt-context usage tree for the
-///   UI/telemetry; never enters the provider request.
-/// - `summarizationGrowthGuard`: background-summarization growth guard, paired
-///   with the `summarization` thresholds in [`summarization_config`].
-/// - `dynamicToolProfile`: `"final"` — MCP / generated tools leave the static
-///   set and become `<dynamic_tools>` + `CallDynamicTool`. The client owns
-///   that layout and execution; this loop only advertises the profile.
-///
-/// Remaining shape-changing flags (`userMessageTimestamps`,
-/// `disableBackgroundTaskFollowUp`) stay off: they rewrite the prompt prefix
-/// or background follow-up copy. `nalLoopDetection` is deferred to the
-/// `loop_nudge` work (A3), not enabled here.
-pub(super) fn prompt_feature_flags() -> HashMap<String, pb::RunInferenceFlagValue> {
-    fn on() -> pb::RunInferenceFlagValue {
-        pb::RunInferenceFlagValue {
-            value: Some(pb::run_inference_flag_value::Value::BoolValue(true)),
-        }
-    }
+/// See `docs/protocol/cursor-feature-flags.md`. `userMessageTimestamps` and
+/// `useMinimalHarness` stay off: they rewrite the prompt prefix / tool set.
+const TRUE_FEATURE_FLAGS: &[&str] = &[
+    // Not in `J`; they trim the prompt, keep `promptConfig` alive, and pair
+    // with the A1 summarization thresholds / A2 line-number bits.
+    "compactShellDescription",
+    "enableReadToolNegativeOffset",
+    "localAgentMarkdownImages",
+    "promptContextUsageTree",
+    "summarizationGrowthGuard",
+    // `MANAGED_LOCAL_FEATURE_FLAGS` bools that are `true` (`enableReadToolNegativeOffset`
+    // is already listed above). `disableBackgroundTaskFollowUp` is `false`
+    // and `outputNotificationLimit` is a number, so they are inserted
+    // separately in [`prompt_feature_flags`].
+    "closeStdin",
+    "enableAwaitForSubagents",
+    "enableBackgroundTaskProgress",
+    "enableBoundedSubagentAwait",
+    "enableDebugSubagent",
+    "enableEmptyResponseRetry",
+    "enableExploreSubagent",
+    "enableSandboxSharedBuildCache",
+    "longRunningJobs",
+    "nalLoopDetection",
+    "subagentSupportInterrupt",
+    "useClientSideSubagent",
+    // Extra client-local-safe flags (upstream `true`): Ask-mode readonly
+    // Shell, WebFetch credential stripping, hook `additionalContext`, and
+    // re-rendering `<user_info>` after summarization / context recovery.
+    "enableHookAdditionalContext",
+    "enableReadonlyShell",
+    "rerenderUserInfoOnRequestContextRecovery",
+    "rerenderUserInfoOnSummarization",
+    "stripCredentialedUrls",
+];
 
-    HashMap::from([
-        ("compactShellDescription".into(), on()),
-        ("enableReadToolNegativeOffset".into(), on()),
-        ("localAgentMarkdownImages".into(), on()),
-        ("promptContextUsageTree".into(), on()),
-        ("summarizationGrowthGuard".into(), on()),
-        (
-            "dynamicToolProfile".into(),
-            pb::RunInferenceFlagValue {
-                value: Some(pb::run_inference_flag_value::Value::StringValue(
-                    DYNAMIC_TOOL_PROFILE.into(),
-                )),
-            },
-        ),
-    ])
+/// The advertised `feature_flags` map. Non-empty on purpose: that is what
+/// turns `promptConfig` on (and therefore `enable_line_numbers` / `loop_nudge`).
+/// Because the client does `metadata.featureFlags ?? MANAGED_LOCAL_FEATURE_FLAGS`
+/// with no merge, this map has to include the fallback baseline or those
+/// tools and retries silently disappear.
+pub(super) fn prompt_feature_flags() -> HashMap<String, pb::RunInferenceFlagValue> {
+    let mut flags = HashMap::with_capacity(TRUE_FEATURE_FLAGS.len() + 3);
+    for key in TRUE_FEATURE_FLAGS {
+        flags.insert((*key).into(), flag_true());
+    }
+    // Explicit `false` restores the fallback: omitting the key after a
+    // non-empty map is sent would leave it `undefined` and disable job
+    // completion notifications / the notify-first Await description.
+    flags.insert("disableBackgroundTaskFollowUp".into(), flag_false());
+    flags.insert(
+        "outputNotificationLimit".into(),
+        number_flag(OUTPUT_NOTIFICATION_LIMIT),
+    );
+    flags.insert(
+        "dynamicToolProfile".into(),
+        string_flag(DYNAMIC_TOOL_PROFILE),
+    );
+    flags
+}
+
+fn flag_true() -> pb::RunInferenceFlagValue {
+    pb::RunInferenceFlagValue {
+        value: Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+    }
+}
+
+fn flag_false() -> pb::RunInferenceFlagValue {
+    pb::RunInferenceFlagValue {
+        value: Some(pb::run_inference_flag_value::Value::BoolValue(false)),
+    }
+}
+
+fn number_flag(value: f64) -> pb::RunInferenceFlagValue {
+    pb::RunInferenceFlagValue {
+        value: Some(pb::run_inference_flag_value::Value::NumberValue(value)),
+    }
+}
+
+fn string_flag(value: &str) -> pb::RunInferenceFlagValue {
+    pb::RunInferenceFlagValue {
+        value: Some(pb::run_inference_flag_value::Value::StringValue(
+            value.into(),
+        )),
+    }
 }
 
 pub(super) fn summarization_config(
@@ -221,8 +269,10 @@ mod tests {
 
     /// The advertised `feature_flags` map is what turns `promptConfig` on for
     /// the client (an empty map makes it skip `promptConfig` and render the
-    /// verbose prompt). Pin the exact set: the shape-neutral bools plus the
-    /// chosen tool-layout profile.
+    /// verbose prompt). Pin the exact set: the managed-local fallback
+    /// baseline, the extra client-local-safe flags, and the tool-layout
+    /// profile. Omitting a fallback key after the map is non-empty would
+    /// silently drop Await / Task / empty-response retry.
     #[test]
     fn prompt_feature_flags_are_the_advertised_set() {
         let flags = prompt_feature_flags();
@@ -231,32 +281,67 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "closeStdin",
                 "compactShellDescription",
+                "disableBackgroundTaskFollowUp",
                 "dynamicToolProfile",
+                "enableAwaitForSubagents",
+                "enableBackgroundTaskProgress",
+                "enableBoundedSubagentAwait",
+                "enableDebugSubagent",
+                "enableEmptyResponseRetry",
+                "enableExploreSubagent",
+                "enableHookAdditionalContext",
                 "enableReadToolNegativeOffset",
+                "enableReadonlyShell",
+                "enableSandboxSharedBuildCache",
                 "localAgentMarkdownImages",
+                "longRunningJobs",
+                "nalLoopDetection",
+                "outputNotificationLimit",
                 "promptContextUsageTree",
+                "rerenderUserInfoOnRequestContextRecovery",
+                "rerenderUserInfoOnSummarization",
+                "stripCredentialedUrls",
+                "subagentSupportInterrupt",
                 "summarizationGrowthGuard",
+                "useClientSideSubagent",
             ]
         );
-        for key in [
-            "compactShellDescription",
-            "enableReadToolNegativeOffset",
-            "localAgentMarkdownImages",
-            "promptContextUsageTree",
-            "summarizationGrowthGuard",
-        ] {
+        for key in TRUE_FEATURE_FLAGS {
             assert_eq!(
-                flags[key].value,
+                flags[*key].value,
                 Some(pb::run_inference_flag_value::Value::BoolValue(true)),
                 "{key} must be an explicit true"
             );
         }
+        assert_eq!(
+            flags["disableBackgroundTaskFollowUp"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(false)),
+        );
+        assert_eq!(
+            flags["outputNotificationLimit"].value,
+            Some(pb::run_inference_flag_value::Value::NumberValue(
+                OUTPUT_NOTIFICATION_LIMIT
+            )),
+        );
         assert_eq!(
             flags["dynamicToolProfile"].value,
             Some(pb::run_inference_flag_value::Value::StringValue(
                 DYNAMIC_TOOL_PROFILE.into()
             )),
         );
+        for key in [
+            "userMessageTimestamps",
+            "useMinimalHarness",
+            "enableComposer2CustomUserRules",
+            "enableBrowserSubagent",
+            "enableShellSubagent",
+        ] {
+            assert!(
+                !flags.contains_key(key),
+                "{key} stays off: it is not in the managed-local fallback"
+            );
+        }
     }
 }

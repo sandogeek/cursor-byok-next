@@ -824,14 +824,22 @@ impl RunSetup<'_> {
     /// handling at once. See `docs/protocol/cursor-prompt-model-metadata.md`
     /// §9 for the full switch set and why it cannot be enabled per field.
     ///
+    /// Generation bits (`is_opus55`, `is_sonnet45`, `is_gemini3`, `is_gpt51`,
+    /// …) are derived from the same stable model name as `vendor`. The client
+    /// copies them from the wire and never reverse-engineers the id, so a
+    /// Claude Opus 5.5 that only set `is_claude_4x` would skip the Opus 5.5
+    /// prompt paragraphs. `reasoning_effort` stays unset: it is not in the
+    /// upstream capture, only `is_opus48` / `is_fable5` / `is_fruitcake`
+    /// consume it, and filling it from a request parameter would move the
+    /// prefix when the effort slider changes. See §D / §6.
+    ///
     /// `estimated_cache_ttl_ms` stays unset: it only rewrites the `Await` tool
     /// description's wait-slice advice, and a wrong value would claim a
     /// provider cache window this loop cannot guarantee (the window comes from
-    /// the gateway, not the plugin's `LocalModel`). Unset falls back to the
-    /// generic `60–270s` guidance. The client reads it only when
-    /// `disableBackgroundTaskFollowUp` is explicitly `false`; that flag is not
-    /// among the ones advertised (see `prompt_feature_flags`), so it keeps the
-    /// legacy description. See §11.
+    /// the gateway, not the plugin's `LocalModel`). `disableBackgroundTaskFollowUp`
+    /// is advertised as `false` (the managed-local fallback), so the client
+    /// uses the notify-first Await description; without a TTL it still falls
+    /// back to the generic `60–270s` slices. See §11.
     ///
     /// `persona` and `self_identity_name` are constants. With
     /// `use_dsv3_harness` off the client takes its unified config, which reads
@@ -850,8 +858,18 @@ impl RunSetup<'_> {
             prompt_version: identity.prompt_version.into(),
             is_claude_4x: identity.claude,
             is_sonnet4: identity.sonnet,
+            is_sonnet45: identity.sonnet45,
+            is_opus45: identity.opus45,
+            is_opus46: identity.opus46,
+            is_opus48: identity.opus48,
+            is_opus5: identity.opus5,
+            is_opus55: identity.opus55,
+            is_gemini3: identity.gemini3,
             is_gpt5_family: identity.gpt5,
             is_gpt5: identity.gpt5,
+            is_gpt51: identity.gpt51,
+            is_gpt52: identity.gpt52,
+            is_gpt56: identity.gpt56,
             // Dead field on this path: `use_dsv3_harness` is false, so the
             // client's unified config never reads it. See §12.
             persona: "auto".into(),

@@ -101,15 +101,15 @@ run_ready.prompt_model_metadata.subagent_model_config
 `useClientSideSubagent` 是 Task 工具的门，而 `subagent_model_config` 只在门打开后才被读取。
 
 - upstream 抓包显式下发 `useClientSideSubagent = true`（`docs/up_sample.json:499`），同一份 `feature_flags` 里还有 `enableExploreSubagent = true`（`:115`）、`enableBrowserSubagent = true`、`enableShellSubagent = false`（`:316`）、`enableGrindSwarmSubagent = false`。
-- 本地 `feature_flags` 为空。两端都会先把「空 map」折成 `undefined`，再落各自兜底表：
+- 本地此前 `feature_flags` 为空，两端都会先把「空 map」折成 `undefined`，再落各自兜底表。A2 下发非空 map 后兜底表不再合并，A6 已把 `J` 里的子代理位显式写进 `prompt_feature_flags()`：
   - `daemon.cjs:26623` 的 `hasEvaluatedFlags` 判定为空后警告 `run_ready carried no evaluated feature flags; the config paths keep their pinned fallback flags…` 并令 `featureFlags = undefined`；
   - `121.js` 的 `runReadyToLocalMetadata`（模块 26814 的 `f()`，`141714`）同样 `Object.keys(e.featureFlags).length>0` 判空，非空才 `flagsFromWire`，否则 `featureFlags: undefined`。
-- 兜底表两份内容一致：`121.js` 模块 80732 的 `J`（`120666`）与 `daemon.cjs:26650` 的 `MANAGED_LOCAL_FEATURE_FLAGS`，都含 `useClientSideSubagent: true`、`enableExploreSubagent: true`、`enableDebugSubagent: true`、`subagentSupportInterrupt: true`，**都不含** `enableShellSubagent` / `enableBrowserSubagent`。
+- 兜底表两份内容一致：`121.js` 模块 80732 的 `J`（`120666`）与 `daemon.cjs:26650` 的 `MANAGED_LOCAL_FEATURE_FLAGS`，都含 `useClientSideSubagent: true`、`enableExploreSubagent: true`、`enableDebugSubagent: true`、`subagentSupportInterrupt: true`，**都不含** `enableShellSubagent` / `enableBrowserSubagent`。本地现已显式下发这些 `J` 键，不再依赖「空 map → 兜底」。
 - 传递链也确认无遮蔽：`le()`（`121.js` 模块 80732，`125857`）里 `const O = {..._.featureFlags ?? J, …}`（`126395`）是最终 flag，随后以 `(e,_,A,t,n,i,O,P,q,U,F,L)`（`133305`）调用统一配置构造器，其形参 `a` 正是 `O`；Task props `R({ parentModelId, modelInfo, featureFlags: a, … })`（`135057`/`135111`）读到的就是合并结果。因此本地 loop 的真实取值是：
   - Task 工具**照常广告**，`parent_requested_model_name` 生效；
-  - `enableExploreSubagent` / `enableDebugSubagent` **为 true**（与官方一致）；
+  - `enableExploreSubagent` / `enableDebugSubagent` **为 true**（与官方一致；debug 位 grok 抓包是 `false`，本地跟 `J`）；
   - `enableShellSubagent` / `enableBrowserSubagent` **为 false**（`?? false`），而官方抓包里 `enableBrowserSubagent=true`——这是本地相对官方的**真实差异**。
-- 若要让 Task 子代理面完全对齐官方，应直接在 `feature_flags` 里声明这些位（`useClientSideSubagent`、`enableExploreSubagent`、`enableBrowserSubagent`…），而不是继续依赖客户端兜底表：兜底表是「服务端没给 flag」的降级路径，Cursor 改版本就可能变。
+- 若要让 Task 子代理面完全对齐官方，应再声明 `enableBrowserSubagent` 等不在 `J` 里的位。兜底表是「服务端没给 flag」的降级路径，Cursor 改版本就可能变，所以 A6 改成显式下发。
 
 ### 2.1 `parentModelId` 在解析里的六个落点
 
@@ -207,7 +207,7 @@ subagent_model_config(parent_model, models, request)      # 905–962 行
 
 | 环节 | 本地 loop 行为 |
 |---|---|
-| Task 工具是否广告 | 是（`useClientSideSubagent` 由客户端兜底表给 `true`） |
+| Task 工具是否广告 | 是（`useClientSideSubagent` 由 `prompt_feature_flags()` 显式下发 `true`） |
 | Task 描述里的模型列表 | 是（`advertised` 的目录 slug） |
 | Task `model` 参数解析与校验 | 是（`resolveSubagentModel` 完整执行） |
 | 子代理真正启动 | **否**：`getTaskToolRuntimeConfig`（`daemon.cjs:22659`）捕获并重抛，日志 `Failed to get Task tool config` |
@@ -240,7 +240,7 @@ subagent_model_config(parent_model, models, request)      # 905–962 行
 |---|---|---|---|
 | 父名 | 插件模型 hash（`model_hash`） | 插件模型 hash（`plugin:` id） | 无；两者都必须与各自目录同键 |
 | Task 子代理执行 | 同样只做 `RunInference`，未提供 in-process child `AgentConfig` | 同 | 两侧 Task 都会在启动阶段抛 `managed local loop does not build in-process child AgentConfig`；`parent_requested_model_name` 只影响解析与报错，见 §4 |
-| `feature_flags` | 空（`docs/diff.md` §1） | 空 | 两端都由客户端兜底表补 `useClientSideSubagent: true`，Task 工具仍广告；兜底表含 `enableExploreSubagent` / `enableDebugSubagent`，但不含 `enableShellSubagent` / `enableBrowserSubagent`。相对官方抓包（`enableBrowserSubagent=true`）少 browser 子代理，见 §2 |
+| `feature_flags` | 空（`docs/diff.md` §1） | 显式下发 `J` 兜底基线（`useClientSideSubagent` 等） | 两端 Task 工具都广告；`J` 含 `enableExploreSubagent` / `enableDebugSubagent`，不含 `enableShellSubagent` / `enableBrowserSubagent`。相对官方抓包（`enableBrowserSubagent=true`）少 browser 子代理，见 §2 |
 | Task 模型列表的呈现 | —— | `project.rs:271-305` 在 Task 工具 description 末尾**自己**追加一段 “Additional available subagent models (BYOK)” | 客户端会在自己的 Task description 里渲染 `run_ready` 目录的 slug 列表（`buildAvailableModelsDescription`，`daemon.cjs:22445`，只渲染 `advertised`）。小目录时两段并存 ⇒ Task 描述里模型清单出现两次、措辞不同（客户端那段是权威「只能用这些」，本地那段是提示）。这是**已知冗余**；收敛方向是删 `project.rs` 那段、只依赖握手目录，但本地任务实际是否话语境需要先抓一份带 Task 的 `run_ready` + `invoke_model` 来确认，属未确认项 |
 | `turned_off_by_user` / `blocked` / `requires_max_mode` | 由真实策略计算 | 恒 `false` | 本地没有「按用户关闭」「团队 block」概念，等价于全部可用；一旦引入需要同步这三项，否则目录与策略不一致 |
 | `representative_cost_dollars` | 真实单次成本 | `0.0` | 客户端只在 `compareModelCosts`（explore 继承、default 排序）里用；全 0 意味着按目录顺序取默认，不会因为「更贵」跳过 |

@@ -167,62 +167,62 @@ client 名字启发式（bLe）,仅用于非 prompt 场景
 ## 5. BYOK 现状
 
 ```text
-server/src/cursor/inference/service.rs:445
-    prompt_model_metadata: Some(pb::RunInferencePromptModelMetadata {
-        vendor: if anthropic { "anthropic" } else { "openai" }.into(),   # 白名单内, OK
-        prompt_version: "latest".into(),                                  # 白名单内, OK
-        is_claude_4x: claude,                                             # display_name 含 "claude"
-        is_sonnet4: claude && name.contains("sonnet"),
-        is_gpt5_family: gpt5,                                             # name.starts_with("gpt-5")
-        is_gpt5: gpt5,
-        persona: "auto".into(),
-        self_identity_name: "Cursor".into(),
-        agent_token_limit: ...,
-        agent_mode_configs: agent_mode_configs(),
-        ask_question_config: ...,
-        subagent_model_config: ...,      # Task 目录与 parent_requested_model_name；见 cursor-subagent-model-config.md
-        ..Default::default()          # ← is_opus5 / is_opus55 / is_sonnet45 / is_fable* 全为 false
-    }),
+apps/desktop/src/loop_service/inference/mod.rs
+└── prompt_model_metadata()
+      identity = model_vendor::identity(self.model)
+      is_claude_4x / is_sonnet4 / is_gpt5* / is_opus* / is_sonnet45 / is_gemini3
+        ← identity 按稳定模型名派生（A7）
+      ..Default::default()   ← Composer 家族位 / reasoning_effort / estimated_cache_ttl_ms 仍关
 ```
 
 推论：
 
 | 配置的模型 | 客户端行为 | 与官方差异 |
 | --- | --- | --- |
-| Claude Opus 5.5 | `is_opus5 = false`, `is_opus55 = false` | 三段全无：可能把 `computer` 当原生 toolset、长旁白落进 reasoning、逐字内容被折叠 |
-| Claude Sonnet | `is_claude_4x = true`, `is_sonnet4 = true` | 只命中这两位的分支，`is_sonnet45 = false` |
-| GPT-5.x | `is_gpt5 = true`、`is_gpt5_family = true` | `is_gpt51/52/54/55/56`、`is_codex_family` 全 false，GPT 细分分支不出现 |
+| Claude Opus 5.5 | `is_opus5 = true`, `is_opus55 = true` | 三段 prompt 与官方一致（沟通段要求两位同开，见 §3.4） |
+| Claude Sonnet 4.5 | `is_claude_4x` / `is_sonnet4` / `is_sonnet45` 全 true | Sonnet 4.5 专属段出现 |
+| Claude Sonnet 5.5 | `is_claude_4x` / `is_sonnet4` true，`is_sonnet45` false | 只走粗粒度 Sonnet 分支，不套 4.5 段 |
+| Gemini 3 | `vendor=google`，`is_gemini3 = true` | 禁用 `EditNotebook`、Gemini 3 工具并行指令 |
+| GPT-5.1 / 5.2 / 5.6 | `is_gpt5` + 对应代际位 | GPT-5.x markdown/汇报段；`is_gpt56` 给 Shell 加命令替换警告 |
+| GPT-5 Codex | `is_gpt5 = true`，细分位全 false | 不套 5.1/5.2/5.6 段 |
 
-即：当前 BYOK 只声明“粗粒度家族”，所有**代际细分位**均为 false。`vendor` 的完整消费路径见 §10。
+即：粗粒度家族位仍在，代际细分位由 `model_vendor::identity()` 按稳定模型名派生。`vendor` 的完整消费路径见 §10。
 
 ---
 
-## 6. 若要让 BYOK 命中这些分支
+## 6. 本仓库如何命中这些分支
 
-改动只集中在一个纯函数（当前 `run_ready` 每次 run 只执行一次，天然满足“稳定输入”）：
+改动集中在 `loop_service/model_vendor.rs::identity()`（每个 run 一次，输入是稳定模型配置）：
 
 ```text
-server/src/cursor/inference/service.rs
-└── run_ready()  # 425–468 行
-    派生规则（按顺序判定，先具体后笼统）：
-      name      = display_name.to_ascii_lowercase()
-      anthropic = model_type == ModelType::Anthropic
-      is_opus55 = anthropic && (name.contains("opus-5.5") || name.contains("opus-5-5") || name.contains("opus 5.5"))
-      is_opus5  = anthropic && (is_opus55 || name.contains("opus-5") || name.contains("opus 5"))
-      ...
+name / id 先按非字母数字切开（`opus-5.5` / `opus-5-5` / `Opus 5.5` → ["opus","5","5"]）
+generation(family) = id 中紧随 family 的数字 token；id 没有数字时取显示名
+claude  = vendor=="anthropic" 且 token 含 claude/sonnet/opus/haiku
+sonnet45 = claude && generation("sonnet") 以 ["4","5"] 开头
+opus45 / opus46 / opus48 = claude && generation("opus") 以 ["4","5"|"6"|"8"] 开头
+opus5   = claude && generation("opus") 以 ["5"] 开头
+opus55  = claude && generation("opus") 以 ["5","5"] 开头（自然蕴含 opus5）
+gemini3 = vendor=="google" && generation("gemini") 以 ["3"] 开头
+gpt5    = vendor!="anthropic" && generation("gpt") 以 ["5"] 开头
+gpt51 / gpt52 / gpt56 = gpt5 && generation("gpt") 以 ["5","1"|"2"|"6"] 开头
 ```
+
+两个容易错的点：
+
+- **代际只从一个来源取**：id 优先，只有 id 完全不带数字版本时才用显示名。若两份字符串各自独立匹配，`id=claude-opus-4-6` + `name=Opus 4.5` 会同时点亮 `is_opus45` 与 `is_opus46`，而这是一对互斥位；`opus5` + `opus55` 是唯一允许同开的组合（大版本 + 小版本）。
+- **按 token/版本序列匹配，不按子串**：`grok-4.50` 是 `["4","50"]`，不等于 `["4","5"]`；`decomposer-7b` 的 token 是 `decomposer`，不是 `composer`。
 
 前置条件与约束：
 
 | 项 | 要求 |
 | --- | --- |
-| `vendor` | 必须留在白名单（`anthropic`/`openai`/`google`/`xai`/`zai`/`cursor`/`unknown`），否则客户端抛 `unrecognized-model-family` |
-| `prompt_version` | 必须留在白名单（当前 `latest` 合法） |
-| 稳定性 | 只能依赖 `ModelConfig`（display_name/model_type），不能依赖请求内容、回合数、工具开关 —— 这三段在 system prefix 中部，翻转即 cache 失效 |
-| 一致位 | 只设 `is_opus55` 而不设 `is_opus5`，沟通段仍然不出现（见 3.4） |
-| 测试 | `server/src/api/cursor/handlers/run_inference_tests.rs`（892 行）已有 `prompt_model_metadata` 断言范式，可加“Opus 5.5 名称 → 两个位都为 true”的用例 |
+| `vendor` | 必须留在白名单（`anthropic`/`openai`/`google`/`xai`/`zai`），否则客户端抛 `unrecognized-model-family` |
+| `prompt_version` | 必须留在白名单（当前 `latest` / `haiku` / `cursor-0226` 合法） |
+| 稳定性 | 只依赖 `display_name` / `model_id` / `providerType`，不依赖请求内容、回合数、工具开关 |
+| 一致位 | Opus 5.5 必须 `is_opus5` 与 `is_opus55` 同开，否则沟通段不出现（见 3.4） |
+| 测试 | `generation_bits_follow_the_stable_model_name`（派生）、`generations_come_from_the_id_before_the_display_name`（旧显示名不能覆盖新 id 代际）、`explicit_model_names_outrank_the_gateway_brand_for_bits`（provider 不回退覆盖名字），以及 wire 拷贝 `prompt_model_metadata_advertises_generation_bits` |
 
-不建议做的：用 `feature_flags` 或按回合动态开关来控制这三段；也不建议让 provider 侧补写等价 prompt（那是另一条会破坏 provider 中立性的路径）。
+不建议做的：用 `feature_flags` 或按回合动态开关来控制这三段；也不建议让 provider 侧补写等价 prompt（那是另一条会破坏 provider 中立性的路径）。`reasoning_effort` 不从请求参数透传（effort 滑杆会改 prefix；见 `RUN_READY_PARITY.md` §D）。
 
 ---
 
@@ -239,8 +239,9 @@ rg -o '.{0,120}isOpus55:.{0,120}' /Applications/Cursor.app/Contents/Resources/ap
 # 3) 三段 prompt 的实际挂载点
 rg -o '.{0,200}isOpus55&&.{0,200}' /Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-exec/dist/main.js
 
-# 4) 运行现有测试
-cargo test -p cursor-server run_ready
+# 本仓库
+cargo test -p nsh-app-cursor-byok-next --lib generation_bits
+cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata
 ```
 
 证据版本：Cursor `3.30.14`（`/Applications/Cursor.app/Contents/Resources/app/package.json`）。升级 Cursor 后上述 bundle 中的函数名与段名可能变化，结论的验证方式不变。
@@ -418,7 +419,7 @@ matterhorn = true   │ 27 只影响少量 UI 判定      │ simple 沟通、Pa
 | `use_dsv3_harness` | `true` | `true` | 客户端才走 DSV3 配置 |
 | `persona` / `self_identity_name` | `auto` / `Auto` | `grok-4.5` / `Grok 4.5` | 抓包落在 Auto picker：`persona` 同时是合法枚举值，`self_identity_name` 才是面向用户的名字；显式选 `grok-4.5` 时两者同族。见 §12 |
 
-对照 `docs/local_sample.json`（本地 Magpie）：`vendor=openai`、`prompt_version=latest`、27/28/31 全缺、`feature_flags` 为空。这正是 `docs/diff.md` §1 记录的握手差异来源。
+对照 `docs/local_sample.json`（本地 Magpie，对齐前抓包）：`vendor=openai`、`prompt_version=latest`、27/28/31 全缺、`feature_flags` 为空。当前代码已下发 25 键 `feature_flags`（见 `docs/protocol/cursor-feature-flags.md` §4），Composer 家族位仍关。
 
 ### 9.5 本地 loop 的取值决定
 
@@ -429,7 +430,7 @@ matterhorn = true   │ 27 只影响少量 UI 判定      │ simple 沟通、Pa
 - `prompt_version` 同样由稳定模型配置派生，见 §9.6：`haiku`（Haiku 读工具 schema）与 `cursor-0226`（Composer / Matterhorn / Vega / Grok slug），其余保持 `latest`；全部在白名单内，不会触发 `unrecognized-model-family`；
 - 因为 `vendor` 不是 `cursor`，客户端走 unified local agent config，本 loop 的 prompt 与工具名不变；`is_composer_matterhorn` 即使为 true 也只在 DSV3 配置分支里生效；
 - `persona="auto"`、`self_identity_name="Cursor"` 保持，不因模型名变化；
-- 测试 `prompt_model_metadata_never_claims_a_composer_family` 用 `Composer 2.5 Fast / composer-2-6 / Vega / Grok 4.6 / Matterhorn` 五个显示名锁死：27/28/34/29/31 全 false、`feature_flags` 为空、`resolved_model` 仍在。
+- 测试 `prompt_model_metadata_never_claims_a_composer_family` 用 `Composer 2.5 Fast / composer-2-6 / Vega / Grok 4.6 / Matterhorn` 五个显示名锁死：27/28/34/29/31 全 false、`userMessageTimestamps` / `useMinimalHarness` 不出现、`disableBackgroundTaskFollowUp` 显式 `false`、`resolved_model` 仍在。
 
 为什么不开：插件模型名可以是任意字符串，slug 命中只说明**名字像**，不说明客户端的 Composer prompt、工具名、MCP 形态适配这个模型。开 27 会同时切掉 4 件事：本 loop 的 prompt、沟通风格、MCP 工具名大小写、user rules 套。它们都在 system prefix 里，一旦按名字或回合抖动就会破 prefix cache。
 
@@ -449,10 +450,13 @@ matterhorn = true   │ 27 只影响少量 UI 判定      │ simple 沟通、Pa
 └── 其余（含 pinned unclassified）        → latest；Claude Haiku 另发 haiku
 
 本地 loop（loop_service/model_vendor.rs::prompt_version）
-├── model_id / display_name 含 haiku                        → "haiku"
-├── 含 composer / matterhorn / vega / grok-4.5 / -4.6 / -4.7 → "cursor-0226"
-└── 其余                                                     → "latest"
+├── model_id / display_name 含 token haiku                   → "haiku"
+├── 含 token composer / matterhorn / vega                     → "cursor-0226"
+├── grok 代际（id 优先，显示名兜底）为 4.5 / 4.6 / 4.7        → "cursor-0226"
+└── 其余                                                      → "latest"
 ```
+
+三处匹配都是 **token + 版本序列**，不是子串：`decomposer-7b` 不等于 `composer`，`grok-4.50` 的版本是 `["4","50"]`，不等于 `["4","5"]`（因此保持 `latest`）；`grok-4.5-fast` 的数字段停在 `fast`，仍是 `["4","5"]`。`prompt_version` 属 system prefix 的一部分，名字按 token 精确匹配，避免给无关模型切到 Composer 的读工具 schema 与 git user rules。
 
 客户端里 `prompt_version` 切换的东西（`cursor-agent-host/dist/agent-host-daemon`）：
 
@@ -574,35 +578,46 @@ apps/desktop/src/loop_service/
 │    prompt_version(model) → "latest" | "haiku" | "cursor-0226"（见 §9.6）
 │    identity(model) → Identity { vendor, prompt_version, claude, sonnet, gpt5 }
 │         claude  = vendor == "anthropic" && 名字或 id 含 claude / sonnet / opus / haiku
-│         gpt5    = vendor != "anthropic" && 名字或 id 以 "gpt-5" 开头
+│         gpt5    = vendor != "anthropic" && generation("gpt") 以 ["5"] 开头
+│                     （代际取自 id，id 无数字版本时才用显示名；见 §6）
 └── inference/
      begin()          model = configured.map(LocalModel { .. })      # 一次性快照
      prompt_model_metadata()
        identity = model_vendor::identity(self.model)   # 与 provider 报文形态无关
 ```
 
-`prompt_vendor` 分两级认族，因为三段身份的可信度不同：
+`prompt_vendor` 先按**来源可信度**取第一个命中的来源，再在来源内裁决家族：
+
+```text
+1. 插件 model_id      子串认族（`claude-sonnet-4.5`、`gemini-3-pro`）；
+                      显式 GPT 名（`gpt-5-codex` / `o3`）在这里落 `openai`
+2. display_name       同上，用于 id 是数字/代号时补家族
+3. providerType       只做整词匹配（按 `- _ . /` 切分后的单词，或去掉分隔符整体）
+4. 都不命中           → `openai`
+
+同一来源内同时出现两个家族词时，按 anthropic → google → xai → zai 取先者
+```
 
 - **`providerType` 只做整词匹配**：它的值是产品身份（`magpie` / `plugin` / `z.ai`），只有当它本身就是一个厂商词（按 `- _ . /` 切分后的单词，或去掉分隔符整体）才算数。`notanthropic` 这种品牌不会被读成 `anthropic`。
 - **插件 `model_id` / `display_name` 做子串匹配**：家族名天然嵌在更长名字里（`claude-sonnet-4.5`、`Gemini 3 Pro`）。
-- **顺序**：`anthropic` → `google` → `xai` → `zai` → `openai`（都不命中）。
+- **来源顺序即信息强度**：provider 是网关，`providerType` 只说明它提供什么端点，不说明模型是谁训练的。因此 `providerType="anthropic"` + `model_id="gemini-3-pro"` 落 `google`（并点亮 `is_gemini3`、摘要走 `generic`），`providerType="anthropic"` + `model_id="gpt-5-codex"` 落 `openai`（摘要走 `openai-compact`）；反方向 `providerType="openai"` + `model_id="claude-haiku-4.5"` 落 `anthropic`。按家族表顺序 `declared || named` 裁决会让网关品牌抢先，只有 Anthropic 因表里排第一才碰巧通过反方向用例。
 
-| 顺序 | 落 `vendor` | `providerType` 整词 | id / 显示名子串 |
+| 同一来源内的家族裁决 | 落 `vendor` | `providerType` 整词 | id / 显示名子串 |
 |---|---|---|---|
 | 1 | `anthropic` | `anthropic` / `claude` | `anthropic` / `claude` / `sonnet` / `opus` / `haiku` |
 | 2 | `google` | `google` / `gemini` | `google` / `gemini` / `gemma` |
 | 3 | `xai` | `xai` / `grok` | `grok` |
 | 4 | `zai` | `zai` / `zhipu` / `glm`（`z.ai` 也算） | `zhipu` / `glm` |
-| 5 | `openai` | 以上都不命中（含 DeepSeek / Qwen / Kimi / Mistral / 纯品牌名 / 空） |
+| 5（默认） | `openai` | 以上都不命中（含 DeepSeek / Qwen / Kimi / Mistral / 纯品牌名 / 空） |
 
 - **协议名不是厂商名**：`messages` / `chat` / `responses` 说明的是**怎么调**这个模型，不是**谁训练的**。MiniMax、Kimi、DeepSeek 等网关都提供 Anthropic 兼容的 `POST /v1/messages`；把 `messages` 当家族词会把它们错标成 `anthropic`，于是客户端走 Anthropic 分支（MCP tuple schema 转换、computer-use 门、semantic-search 参数），工具面与真实模型不符。本仓库也没有任何代码会产出 `providerType="messages"`：Magpie 的 `protocol: "messages"` 在 `protocolName()` 里已映射为 `"anthropic"`（`crates/builtin-magpie/magpie/provider.ts:47`），上游 `ProviderType` 枚举只有 `openai-chat` / `openai-responses` / `anthropic` / `plugin`。
 
 - **必须折叠成白名单值**：Magpie 内置 provider 的 `providerType` 是 `magpie`（`crates/builtin-magpie/magpie/provider.ts:110`），其它插件是 `plugin` 或任意串，直接透传会让整轮 local loop 以 `unrecognized-model-family` 失败。折叠只声明“工具集形态”，不改变上游协议——真正的报文形态由 `plugins/adapters/mod.rs` 的 `ProtocolKind::parse`（`openai-chat` / `openai-responses` / `anthropic`）决定。
-- **为什么读模型 id 而不只读 `providerType`**：插件的 provider 是网关（Magpie / DuMate / TT Switch），`providerType` 只说明网关品牌，模型家族写在 `model_id`（`gemini-3-pro`、`grok-4.6`、`glm-5.3`、`claude-sonnet-5.5`）里。三个来源任一命中即认族，避免“网关名不是厂商名 ⇒ 永远落 openai”。
+- **为什么读模型 id 而不只读 `providerType`**：插件的 provider 是网关（Magpie / DuMate / TT Switch），`providerType` 只说明网关品牌，模型家族写在 `model_id`（`gemini-3-pro`、`grok-4.6`、`glm-5.3`、`claude-sonnet-5.5`）里。id 与显示名先认族、`providerType` 只做兜底，既避免“网关名不是厂商名 ⇒ 永远落 openai”，也避免“网关名恰好是某厂商 ⇒ 把别家模型错标过去”。
 - **无法识别时用 `openai`，不用 `unknown`**：两者都能过白名单，但 `unknown` 与 `anthropic` / `google` / `xai` / `zai` 共用同一个工具集分支（`StrReplace` + `Write`），语义是“有个家族但这个工具不区分”；DeepSeek / Qwen / Kimi 这类没有专属分支的模型实际就是按通用 `openai` 形态服务的，标 `openai` 与实际情况一致，也不给客户端一个没有信息量的标签。
 - **只依赖稳定模型配置**：`vendor` 经工具集分支改变工具定义，位于 prompt 前缀中；取值只能来自 `display_name` + `model_id` + `providerType`，不能按回合或请求内容翻转，否则 prefix cache 失效。
 - **客户端比对是精确匹配**：`KNOWN_VENDORS.find(known === metadata.vendor)`，不做大小写折叠；本仓库只发小写字面量（`"anthropic"` / `"openai"` / `"google"` / `"xai"` / `"zai"`），从不回显插件的原始大小写。
-- **只发已有分支的四个厂商**：`cursor` 与 `dsv3-*` 绑定（`vendor=cursor` + `isDsv3PromptVersion(promptVersion)` 要求走 `dsv31018ToolsGenerator`，否则抛错），`unknown` 无信息量，二者都不发；Gemini 3 的专属 prompt 段还要求 `is_gemini3=true`，本仓库暂不声明，只拿 `google` 的工具集分支。
+- **只发已有分支的四个厂商**：`cursor` 与 `dsv3-*` 绑定（`vendor=cursor` + `isDsv3PromptVersion(promptVersion)` 要求走 `dsv31018ToolsGenerator`，否则抛错），`unknown` 无信息量，二者都不发。Gemini 3 的专属 prompt 段要求 `is_gemini3=true`，已由 `identity()` 在 `vendor=google` 且名称含 gemini 3 时点亮。
 - **不要发的值**：`magpie`、`plugin`、空串、插件 id。它们唯一的结果是整轮失败。
 
 ### 10.5 验证
@@ -631,7 +646,7 @@ rg -n '"vendor"' docs/up_sample.json docs/local_sample.json
 cargo test -p nsh-app-cursor-byok-next --lib prompt_model_metadata
 ```
 
-`model_vendor::prompt_vendor`（测试 `recognises_model_families_from_any_of_the_three_names`、`a_run_with_no_configured_model_uses_openai`）锁定识别规则：`providerType` 整词命中 `anthropic` / `claude`，或 id/名字含 `anthropic` / `claude` / `sonnet` / `opus` / `haiku` → `anthropic`；`google` / `gemini`（`providerType` 整词）或 `google` / `gemini` / `gemma`（名字）→ `google`；`xai` / `grok` → `xai`；`zai` / `zhipu` / `glm`（`z.ai` 同族）→ `zai`；`magpie` / `plugin` / 空串与 DeepSeek / Kimi / Qwen / Matterhorn 等无专属分支的模型 → `openai`。用例同时锁定两条误判防线：`providerType="notanthropic"` 与协议名 `messages` 都落 `openai`，只有真正的 Anthropic 端点（`providerType="anthropic"`）才落 `anthropic`。`prompt_versions_follow_the_family_the_client_maps` 锁定 `prompt_version` 的三个取值（`haiku` / `cursor-0226` / `latest`）。`prompt_model_metadata_family_bits_follow_the_folded_vendor` 锁定 `is_claude_4x` / `is_sonnet4` / `is_gpt5` 跟着折叠后的 vendor 走，`prompt_model_metadata_sends_allowlisted_vendors_and_prompt_versions` 锁定 wire 值只落在白名单。
+`model_vendor::prompt_vendor`（测试 `recognises_model_families_from_any_of_the_three_names`、`a_run_with_no_configured_model_uses_openai`）锁定识别规则：`providerType` 整词命中 `anthropic` / `claude`，或 id/名字含 `anthropic` / `claude` / `sonnet` / `opus` / `haiku` → `anthropic`；`google` / `gemini`（`providerType` 整词）或 `google` / `gemini` / `gemma`（名字）→ `google`；`xai` / `grok` → `xai`；`zai` / `zhipu` / `glm`（`z.ai` 同族）→ `zai`；`magpie` / `plugin` / 空串与 DeepSeek / Kimi / Qwen / Matterhorn 等无专属分支的模型 → `openai`。用例锁定三条误判防线：`providerType="notanthropic"` 与协议名 `messages` 都落 `openai`（只有真正的 Anthropic 端点才落 `anthropic`）；`providerType="anthropic"` + `gemini-3-pro` / `gpt-5-codex` 按 id 落 `google` / `openai`，不再被网关品牌抢先，反向 `providerType="openai"` + `claude-haiku-4.5` 仍落 `anthropic`。`a_precise_model_name_outranks_the_gateway_brand` 同时断言 vendor、`self_summary_flavor` 与完整代际位集合，把“元数据三处一起错”锁成一个用例；`explicit_model_names_outrank_the_gateway_brand_for_bits` 断言代际位同样按 id 走。`prompt_versions_follow_the_family_the_client_maps` 锁定 `prompt_version` 的三个取值（`haiku` / `cursor-0226` / `latest`），并锁定 token 边界：`decomposer-7b`、`grok-4.50` 保持 `latest`，`grok-4.5-fast` 命中 `cursor-0226`。`prompt_model_metadata_family_bits_follow_the_folded_vendor` 锁定 `is_claude_4x` / `is_sonnet4` / `is_gpt5` 跟着折叠后的 vendor 走，`prompt_model_metadata_sends_allowlisted_vendors_and_prompt_versions` 锁定 wire 值只落在白名单。
 
 ---
 
@@ -689,7 +704,7 @@ extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs
 enableJobCompletionNotifications = featureFlags?.disableBackgroundTaskFollowUp === false
 ```
 
-也就是说：`estimated_cache_ttl_ms` 只在 `prompt_version` 命中 + `disableBackgroundTaskFollowUp` 显式为 `false` 时才影响 prompt。upstream `docs/up_sample.json:253` 正是 `false`；本地 `run_ready` 的 `feature_flags` 为空（`undefined`），走 legacy 描述——**即使填了 TTL 也不会被消费**。
+也就是说：`estimated_cache_ttl_ms` 只在 `prompt_version` 命中 + `disableBackgroundTaskFollowUp` 显式为 `false` 时才影响 prompt。upstream `docs/up_sample.json:253` 正是 `false`；本地 A6 已把该位置成显式 `false`（`J` 兜底），门控打开，但 TTL 本身仍留空，走 notify-first Await 描述的通用 `60–270s` 切片。
 
 ### 11.3 生成的文案（`formatPromptCacheTTLWaitGuidance`）
 
@@ -726,8 +741,8 @@ apps/desktop/src/loop_service/inference/mod.rs
 ```
 
 - **为什么不填**：这个值必须来自**插件模型已知的 provider 缓存策略**。`LocalModel` 只有 `display_name / model_id / provider_type`（见 `model_vendor.rs`），没有任何「缓存窗口」来源；按厂商猜（anthropic → 5min、openai → 5–10min 不透明、grok → 1h）会把猜测写进 prompt 前缀，且和 `plugins/adapters/anthropic.rs` 实际发送的 `cache_control: {type: ephemeral}`（默认 5 分钟）可能不一致。
-- **缺省的后果**：客户端走 `perCallLimitMs` 固定文案（`60–270s` / `1200s+`）。行为正确，只是等待建议不知道具体窗口；对 BYOK 场景（很多上游根本没有可配置 TTL、或由网关决定）这是更保守的选择。
-- **当前即便填了也不生效**（§11.2 的门控）：本地 `run_ready.feature_flags` 为空，`disableBackgroundTaskFollowUp` 不是 `false` ⇒ 走 legacy `Await` 描述，不读 TTL。要让它生效需要同时补 `feature_flags`，这是另一个产品形态决定（它同时改变后台任务的 follow-up 行为），不能只为这段文案打开。
+- **缺省的后果**：`disableBackgroundTaskFollowUp` 已显式为 `false`，客户端走 notify-first Await 描述；TTL 未填时切片建议是通用 `60–270s` / `1200s+`。行为正确，只是等待建议不知道具体窗口；对 BYOK 场景（很多上游根本没有可配置 TTL、或由网关决定）这是更保守的选择。
+- **门控已开、值仍空**（§11.2）：A6 把 `disableBackgroundTaskFollowUp` 置成 `false` 之后，填了 TTL 就会进 prompt。所以更不能猜：没有稳定缓存窗口来源就继续留空。
 - **若要补齐**：值只能由稳定模型配置推导（插件模型描述新增的缓存窗口字段，或 `protocol` + 模型家族常量），不能按回合/请求变化——它在 tool 定义前缀里，翻转会让 prefix cache 失效；并且应与 `plugins/adapters/` 真正发送的 `cache_control` 策略对齐，否则 prompt 说 1h、报文只保 5min。
 - **单位与类型**：`int32` 毫秒，上限约 24.8 天。未知就不要填：走通用回退比填错值好。
 

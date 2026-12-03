@@ -25,7 +25,7 @@ protocols/cursor/run_inference.proto
 
 | 项 | upstream | 本地 |
 |---|---|---|
-| `feature_flags` 键数 | **178**（`docs/up_sample.json:48-583`） | **0**（`docs/local_sample.json` 无该键） |
+| `feature_flags` 键数 | **178**（`docs/up_sample.json:48-583`） | **25**（`prompt_feature_flags()`：`MANAGED_LOCAL_FEATURE_FLAGS` 兜底基线 + 形态中性 bool + 5 个安全 flag + `dynamicToolProfile:"final"`） |
 | 客户端 `FEATURE_FLAG_TABLE` 认识 | **231** 个键（`daemon.cjs`，含 `gate` 型、`unserialized` 型） | — |
 | 上游下发但该 build 不认识 | 少数拼写差异的键会被 `onUnrecognizedValue` 丢弃并 warn | — |
 
@@ -84,12 +84,23 @@ RunInferenceRunReady.prompt_model_metadata.feature_flags
 
 | flag | upstream | 客户端读取点（3.32.10） | 性质 |
 |---|---|---|---|
-| `enableReadToolNegativeOffset` | `true` | `enableNegativeOffset: featureFlags?.enableReadToolNegativeOffset` → Read 工具支持负 offset | 纯工具参数扩能，Read 由客户端执行 |
+| `enableReadToolNegativeOffset` | `true` | `enableNegativeOffset: featureFlags?.enableReadToolNegativeOffset` → Read 工具支持负 offset | 纯工具参数扩能，Read 由客户端执行；也在 `J` 兜底表里 |
 | `localAgentMarkdownImages` | `true` | 往 prompt 追加一条"聊天 UI 会内联渲染图片"的 li | 小段 prompt，安全 |
 | `promptContextUsageTree` | `true` | 构造 prompt context 用量树（展示/埋点），不进 provider 请求 | 只影响用量展示 |
 | `summarizationGrowthGuard` | `true` | `featureFlags?.summarizationGrowthGuard` → 背景压缩的防膨胀护栏 | **与 `summarization.background`（A1）同一件事**，建议同批开 |
-| `nalLoopDetection` | `true` | `responseAction:"retry_once"` 的重复检测 middleware（loop_nudge 邻居） | 纯纠错中间件，无能力依赖；属"要不要引入该行为"，可归 A3 一起定 |
+| `nalLoopDetection` | `true` | `responseAction:"retry_once"` 的重复检测 middleware（loop_nudge 邻居，`daemon.cjs:17863`） | 纯纠错中间件；`J` 兜底为 `true`，非空 map 后必须显式下发 |
 | `dynamicToolProfile` | `"final"` | `shouldOffloadTool`：MCP / 生成类工具下沉成 `<dynamic_tools>` + `GetDynamicTools` / `CallDynamicTool` | **已落地**；取值与下沉规则见 §3.3。客户端本地切工具面并执行，本 loop 只广告该 string |
+| `longRunningJobs` | `true` | `daemon.cjs:25107` `longRunningJobsEnabled === true` 才挂载 **`Await` 工具** | `J` 兜底为 `true`；缺则 Await 直接消失 |
+| `useClientSideSubagent` | `true` | `daemon.cjs:26630` 非 `true` 即返回 `undefined`，**`Task` 工具整体不广告** | `J` 兜底为 `true`；与 `subagent_model_config` 配套，缺则 Task 不出现 |
+| `enableExploreSubagent` / `enableBoundedSubagentAwait` / `subagentSupportInterrupt` / `enableDebugSubagent` / `enableAwaitForSubagents` | 多为 `true`（grok 抓包里 debug/await-for-subagents 为 `false`） | Task 子代理面的配套位 | **取值跟 `J` 不跟 grok 抓包**：兜底表这五位都是 `true`。`enableBrowserSubagent` / `enableShellSubagent` 不在 `J` 里，仍不开 |
+| `enableEmptyResponseRetry` | `true` | 模型返回空响应时的客户端重试 | `J` 兜底为 `true` |
+| `closeStdin` / `enableBackgroundTaskProgress` / `enableSandboxSharedBuildCache` | `true` | 后台 Shell 关 stdin、进度通知、沙箱共享构建缓存 | `J` 兜底为 `true` |
+| `outputNotificationLimit` | `1000` | 后台任务完成通知条数上限 | `J` 兜底为 `1000`（number，不是 bool） |
+| `disableBackgroundTaskFollowUp` | `false` | `shouldEnableJobCompletionNotifications` 要求 `=== false` 才开完成通知 + notify-first Await 描述 | **必须显式 `false`**。省略 ≠ 兜底：非空 map 下省略变成 `undefined`，通知关掉。见 §6 |
+| `enableReadonlyShell` | `true` | Ask 模式下保留只读沙箱 `Shell`（`daemon.cjs:25102`） | 纯客户端本地，upstream `true` |
+| `stripCredentialedUrls` | `true` | `WebFetch` 剥离 URL 凭据（`daemon.cjs:25110`） | 纯客户端本地，upstream `true` |
+| `enableHookAdditionalContext` | `true` | 允许 hooks 注入 `additionalContext`（`daemon.cjs:21545`） | 纯客户端本地，upstream `true` |
+| `rerenderUserInfoOnSummarization` / `rerenderUserInfoOnRequestContextRecovery` | `true` | 压缩或恢复上下文后刷新 `<user_info>` | 纯客户端本地，upstream `true` |
 
 `enableReadToolNegativeOffset` 与 `prompt_version` 有交叉：`cursor-0226` 已默认带 `includeNegativeOffset:true`，
 但本仓库 `prompt_version` 多数是 `latest`，因此该 flag 对 `latest` 仍有独立意义。
@@ -99,7 +110,6 @@ RunInferenceRunReady.prompt_model_metadata.feature_flags
 | flag | upstream | 为什么不能无脑开 |
 |---|---|---|
 | `userMessageTimestamps: true` | `true` | 往每条 user 消息插 `<timestamp>`，改变 prompt 前缀（`docs/diff.md` §2） |
-| `disableBackgroundTaskFollowUp: false` | `false` | 开启 job completion 通知 + `estimated_cache_ttl_ms` 的 `Await` 文案（`cursor-prompt-model-metadata.md` §11 门控），同时改后台 follow-up 行为；与 `estimated_cache_ttl_ms` 是一组 |
 | `useMinimalHarness` | `false` | 换最小工具集；upstream 本身 false，本就不用跟 |
 
 #### `dynamicToolProfile` 的取值（3 个）
@@ -129,18 +139,20 @@ isDynamicToolProfileEnabled(profile)
 
 ### 3.4 需先有能力 / 产品未定，暂不开
 
-- **子代理全家桶**：`enableExploreSubagent` / `enableShellSubagent` / `enableDebugSubagent` / `enableBugbotSubagent` /
-  `enableSecurityReviewSubagent` / `enableCiInvestigatorSubagent` / `enableGrindSwarmSubagent` / `enableMultitaskMode` /
-  `enableNestedSubagents` / `enableAwaitForSubagents` / `enableBoundedSubagentAwait` / `useClientSideSubagent` /
-  `defaultSubagentsRunInBackground` / `subagentSupportInterrupt` / `enableProactiveBugbotReviewSubagent`。
-  upstream 大多 `true`，本质是"广告一堆子代理/工具"，要本地真能承接对应 turn 与工具面才有意义。
+- **子代理全家桶里不在 `J` 的部分**：`enableShellSubagent` / `enableBrowserSubagent` /
+  `enableBugbotSubagent` / `enableSecurityReviewSubagent` / `enableCiInvestigatorSubagent` /
+  `enableGrindSwarmSubagent` / `enableMultitaskMode` / `enableNestedSubagents` /
+  `defaultSubagentsRunInBackground` / `enableProactiveBugbotReviewSubagent`。
+  `J` 已覆盖并已下发的是 `useClientSideSubagent` / `enableExploreSubagent` /
+  `enableDebugSubagent` / `enableBoundedSubagentAwait` / `enableAwaitForSubagents` /
+  `subagentSupportInterrupt`（见 §3.2）。其余仍要本地真能承接对应 turn 才有意义。
 - **MCP 形态族**：`enableMCPFileSystem` / `mcpSymbolicToolCalls` / `mcpToolSearchDescriptions` /
   `dynamicToolsDirectToolRecovery` / `mcpConnectorTextFormatting` / `allowInteractiveMcpAuth` ——
   装饰动态命名空间或 DSV3 MCP 文件系统，**不**是 `dynamicToolProfile: "final"` 的前置。`final` 已开，这族仍暂不开。
 - **git / workspace / 提醒族**：`enableTrackedGitRepoState` / `workspaceFolderAdditions` / `enhancedBranchChangeReminder` /
-  `frameSteeredUserTurns` / `overlapPreTurnStateSnapshot` / `rerenderUserInfoOnSummarization` /
-  `rerenderUserInfoOnRequestContextRecovery` / `askQuestionSystemPromptGuidance` / `planModePromptCitation` ——
+  `frameSteeredUserTurns` / `overlapPreTurnStateSnapshot` / `askQuestionSystemPromptGuidance` / `planModePromptCitation` ——
   依赖客户端 workspace/git 状态或产品交互，按本仓库形态再定。
+  `rerenderUserInfoOnSummarization` / `rerenderUserInfoOnRequestContextRecovery` 已按 §3.2 打开。
 
 ### 3.5 不对齐（local loop 走不到 / 纯遥测实验 / 无本地读取点）
 
@@ -149,29 +161,53 @@ isDynamicToolProfileEnabled(profile)
 - **slack / gemini / video**：`slack*`、`gemini*`、`enableGenerateVideo` / `enableCloudAgentVideoAttachments` /
   `enableSharedVideoSubagent` / `videoReviewUnavailable` —— 与本地 coding loop 无关。
 - **遥测 / 实验 / 纯客户端 UI**：`collectModelUxStats` / `promptPrefixObservation` / `sendMessageQuestions` /
-  `subagentExperimentGroup:"control"` / `outputNotificationLimit:1000` / `agentPreviewCard*` / `appsPublish*` /
+  `subagentExperimentGroup:"control"` / `agentPreviewCard*` / `appsPublish*` /
   `hasRestrictedEgress` / `agentTreeEgressNotice` —— 只进埋点或 UI，不改 prompt、不改行为。
+  `outputNotificationLimit` 已按 `J` 兜底下发 `1000`（§3.2），不再列在这里。
 
 ## 4. 与本仓库落点的关系
 
 ```text
+apps/desktop/src/loop_service/run_ready.rs
+└── prompt_feature_flags()    构造 25 键：J 兜底基线 + 形态中性 bool + 5 个安全 flag + `dynamicToolProfile:"final"`
+
 apps/desktop/src/loop_service/inference/mod.rs
-├── run_ready_defaults()      :766   run_ready 里不写 feature_flags（它随 prompt_model_metadata 下发）
-├── prompt_model_metadata()   :832   feature_flags: prompt_feature_flags()  ← 已落地
-└── prompt_feature_flags()    fn     构造 5 个形态中性 bool + `dynamicToolProfile:"final"`
+├── run_ready_defaults()      run_ready 里不写 feature_flags（它随 prompt_model_metadata 下发）
+└── prompt_model_metadata()   feature_flags: prompt_feature_flags()
 ```
 
 `prompt_model_metadata()` 的返回值里挂上 `feature_flags: prompt_feature_flags()`，内容：
 
 ```text
 feature_flags: {
-  "compactShellDescription":       true,    // 必须；砍 verbose prompt + 开 promptConfig
-  "enableReadToolNegativeOffset":  true,    // Read 支持负 offset
-  "localAgentMarkdownImages":      true,    // 一条 prompt bullet，图片内联渲染
-  "promptContextUsageTree":        true,    // 用量树，只进 UI/埋点
-  "summarizationGrowthGuard":      true,    // 与 A1 背景压缩阈值同批
-  "dynamicToolProfile":            "final", // MCP / 生成类工具下沉成动态命名空间
-  // "nalLoopDetection":           —     与 A3 loop_nudge 一起评估，未开
+  // 形态中性（打开 promptConfig / 精简 prompt / 配对 A1）
+  "compactShellDescription":                  true,
+  "enableReadToolNegativeOffset":             true,
+  "localAgentMarkdownImages":                 true,
+  "promptContextUsageTree":                   true,
+  "summarizationGrowthGuard":                 true,
+  "dynamicToolProfile":                       "final",
+  // MANAGED_LOCAL_FEATURE_FLAGS / J（非空 map 后必须显式下发，否则兜底失效）
+  "closeStdin":                               true,
+  "disableBackgroundTaskFollowUp":            false,   // 必须显式 false；省略 = undefined
+  "enableAwaitForSubagents":                  true,
+  "enableBackgroundTaskProgress":             true,
+  "enableBoundedSubagentAwait":               true,
+  "enableDebugSubagent":                      true,    // grok 抓包是 false；跟 J 不跟 grok
+  "enableEmptyResponseRetry":                 true,
+  "enableExploreSubagent":                    true,
+  "enableSandboxSharedBuildCache":            true,
+  "longRunningJobs":                          true,    // 缺则 Await 不挂载
+  "nalLoopDetection":                         true,
+  "outputNotificationLimit":                  1000,
+  "subagentSupportInterrupt":                 true,
+  "useClientSideSubagent":                    true,    // 缺则 Task 不广告
+  // 额外客户端本地安全位（upstream true）
+  "enableHookAdditionalContext":              true,
+  "enableReadonlyShell":                      true,
+  "rerenderUserInfoOnRequestContextRecovery": true,
+  "rerenderUserInfoOnSummarization":          true,
+  "stripCredentialedUrls":                    true,
 }
 ```
 
@@ -179,11 +215,10 @@ feature_flags: {
 
 - 这些键只依赖**产品常量**，不随请求/回合变化 —— 它们在 system prefix 里，翻转会破 prefix cache。
   当前 `run_ready` 每 run 一次、天然稳定，保持这个性质。
-- 测试 `prompt_model_metadata_never_claims_a_composer_family`（`loop_service/inference/tests.rs`）原先断言
-  `metadata.feature_flags.is_empty()`，现已改为「Composer 家族位仍关，且 `userMessageTimestamps` /
-  `disableBackgroundTaskFollowUp` / `useMinimalHarness` / `enableComposer2CustomUserRules` 绝不出现」；
-  `prompt_model_metadata_advertises_the_run_ready_flags` 锁死 5 个形态中性 bool +
-  `dynamicToolProfile: "final"`。
+- 测试 `prompt_model_metadata_never_claims_a_composer_family`（`loop_service/inference/tests.rs`）锁死
+  Composer 家族位仍关，且 `userMessageTimestamps` / `useMinimalHarness` / `enableComposer2CustomUserRules`
+  绝不出现；`disableBackgroundTaskFollowUp` 必须是显式 `false`。
+  `prompt_feature_flags_are_the_advertised_set` 锁死 25 键集合。
 
 ## 5. 落地建议（并入 `RUN_READY_PARITY.md` 顺序）
 
@@ -191,16 +226,18 @@ feature_flags: {
 
 ```text
 ① compactShellDescription = true        # 必须；已开
-② enableReadToolNegativeOffset = true   # 已开
+② enableReadToolNegativeOffset = true   # 已开（也在 J 里）
 ③ localAgentMarkdownImages = true       # 已开
 ④ promptContextUsageTree = true         # 已开
 ⑤ summarizationGrowthGuard = true       # 已开（与 A1 背景压缩阈值同批）
 ⑥ dynamicToolProfile = "final"          # 已开；MCP / 生成类工具走动态命名空间
+⑦ MANAGED_LOCAL_FEATURE_FLAGS 其余 14 键 # 已开（A6）；非空 map 不再合并 J
+⑧ 5 个客户端本地安全 flag              # 已开（readonly Shell / strip URLs / hooks / rerender user_info）
    + enable_line_numbers = true / use_sparse_read_line_numbers = true   # A2，随 promptConfig 生效
    + loop_nudge = {2, 10, true}         # A3
 ```
 
-未开、留待后续：`nalLoopDetection` 与 A3 的 `loop_nudge` 一起评估；`userMessageTimestamps` 明确留在「逐项实验」。MCP 形态族（§3.4）不随 `final` 整包抄。
+未开、留待后续：`userMessageTimestamps` 明确留在「逐项实验」；`enableBrowserSubagent` / `enableShellSubagent` 不在 `J` 里，仍不开。MCP 形态族（§3.4）不随 `final` 整包抄。
 
 ## 6. `121.js` 的 pinned fallback 常量集 `J`（空 flags 时的兜底行为）
 
@@ -219,11 +256,8 @@ J = {
 要点：
 
 - **`compactShellDescription` 不在 `J` 里** —— 空 flags 下永远走 verbose system prompt，这是本地 prompt 膨胀的直接原因。
-- `disableBackgroundTaskFollowUp` 被 pinned 成 `false`（而非缺省），意味着即使空 flags，客户端在**这条执行路径**上
-  也会认为 job completion 通知开启；但 `resolvedModelMetadataFromWire` 产出的 `promptConfig` 仍是 `undefined`，
-  `estimated_cache_ttl_ms` 的 `Await` 文案门控（`cursor-prompt-model-metadata.md` §11.2）仍取决于 `featureFlags` 是否非空，
-  两处不可混为一谈。补 `compactShellDescription` 时不要指望它顺便激活 TTL 文案——那是 `disableBackgroundTaskFollowUp`
-  与 `estimated_cache_ttl_ms` 的组合。
+- **非空 map 不合并 `J`**：`metadata.featureFlags ?? J` 是整体替换。A2 下发 6 个形态中性键之后，`J` 里除 `enableReadToolNegativeOffset` 外的 14 个键全部变成 `undefined`，Await / Task / 空响应重试等一起消失。A6 把 `J` 整表显式写进 `prompt_feature_flags()`，行为回到「空 flags 时客户端本来就有的样子」，再叠加形态中性键与 5 个安全 flag。
+- `disableBackgroundTaskFollowUp` 被 pinned 成 `false`（而非缺省）。空 flags 时这条路径会开 job completion 通知；非空 map 后必须继续显式发 `false`，否则通知关掉。`estimated_cache_ttl_ms` 的 `Await` 文案门控（`cursor-prompt-model-metadata.md` §11.2）也要求这位是 `false`；TTL 本身仍留空，走通用 `60–270s` 切片。
 
 ## 未确认
 
