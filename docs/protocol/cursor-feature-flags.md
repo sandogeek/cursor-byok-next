@@ -102,6 +102,31 @@ RunInferenceRunReady.prompt_model_metadata.feature_flags
 | `disableBackgroundTaskFollowUp: false` | `false` | 开启 job completion 通知 + `estimated_cache_ttl_ms` 的 `Await` 文案（`cursor-prompt-model-metadata.md` §11 门控），同时改后台 follow-up 行为；与 `estimated_cache_ttl_ms` 是一组 |
 | `useMinimalHarness` | `false` | 换最小工具集；upstream 本身 false，本就不用跟 |
 
+#### `dynamicToolProfile` 的取值（3 个）
+
+客户端常量表 `DYNAMIC_TOOL_PROFILES = ["all-static", "minimal", "final"]`。取值决定 MCP / 生成类工具是留在静态工具集，还是下沉成 `<dynamic_tools>` 动态命名空间，分支在 `shouldOffloadTool(profile, toolIdentifier)`：
+
+| 取值 | 工具布局 | `shouldOffloadTool` 下沉规则 |
+|---|---|---|
+| `all-static`（缺省） | 全静态，MCP 走 `GetMcpTools` / `CallMcpTool` 静态命名空间 | 恒 `false`，任何工具都不下沉 |
+| `minimal` | 动态命名空间，仅少数远端 / 生成类工具下沉 | 仅 `CREATE_GOAL` / `GENERATE_IMAGE` / `GENERATE_VIDEO` / `UPDATE_GOAL` / `X_SEARCH` 下沉 |
+| `final` | 动态命名空间，除保留的原生静态工具外全部下沉 | 除 `ASK_QUESTION` 与 `BASE_STATIC_NATIVE_TOOL_IDENTIFIERS`（`READ` / `GREP` / `GLOB` / `SHELL` / `STR_REPLACE` / `WRITE` / `APPLY_PATCH` / `CREATE_PLAN`(`_V2`) / computer-use 族 / `COMMUNICATE_UPDATE` / `SEND_MESSAGE` / `PR_MANAGEMENT` / `RECORD_SCREEN` / `SETUP_VM_ENVIRONMENT`）外全部下沉 |
+
+派生规则（`daemon.cjs`）：
+
+```text
+getEffectiveDynamicToolProfile(profile, canOffloadTools = true)
+    = canOffloadTools ? profile ?? "all-static" : "all-static"
+isDynamicToolProfileEnabled(profile)
+    = getEffectiveDynamicToolProfile(profile) !== "all-static"
+```
+
+要点：
+
+- **缺省即 `all-static`**：wire 不带 `dynamicToolProfile` 时 `getEffectiveDynamicToolProfile` 回退 `all-static`，`featureFlagsFromWire` 会 warn `... the tool layout stays all-static`（§2）。
+- **`minimal` 与 `final` 都启用动态命名空间**：`isDynamicToolProfileEnabled` 只区分「是否等于 `all-static`」，两者都会把 MCP 从静态工具换成 `<dynamic_tools>`，差别只在哪些工具下沉。
+- 本仓库坚持 `mcp_server_catalog` 一等公民静态路线，因此必须留缺省（不写该键）；任何非 `all-static` 取值都会把工具面切成动态命名空间，作废静态路线（`docs/diff.md` §2/§6）。
+
 ### 3.4 需先有能力 / 产品未定，暂不开
 
 - **子代理全家桶**：`enableExploreSubagent` / `enableShellSubagent` / `enableDebugSubagent` / `enableBugbotSubagent` /
@@ -225,6 +250,12 @@ rg -o 'featureFlags\?\.summarizationGrowthGuard.{0,80}' "$D"
 
 # pinned fallback 常量集
 rg -o 'closeStdin:!0,disableBackgroundTaskFollowUp:!1.{0,600}' "$A"
+
+# dynamicToolProfile 的 3 个取值与下沉规则
+rg -o 'DYNAMIC_TOOL_PROFILES=\[[^]]*\]' "$D"
+rg -o 'function getEffectiveDynamicToolProfile.{0,120}' "$D"
+rg -o 'function shouldOffloadTool.{0,600}' "$D"
+rg -o 'BASE_STATIC_NATIVE_TOOL_IDENTIFIERS=new Set\(\[[^]]*\]\)' "$D"
 
 # wire 对照
 rg -n '"feature_flags"' docs/up_sample.json docs/local_sample.json
