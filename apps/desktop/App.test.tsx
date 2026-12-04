@@ -4,9 +4,14 @@ import type {
   CallDetail,
   CallRecord,
   CallsSnapshot,
+  CustomProviderView,
+  FetchedModelView,
   HarnessState,
   PluginPackagePreview,
   PluginSnapshot,
+  ProtocolKind,
+  ProviderModelView,
+  ProvidersSnapshot,
 } from "cursor-byok-next/native";
 import { applyPatch, sanitizeEvents, sanitizeProps, type ViewNode } from "./src/ui/pluginViewProtocol";
 import { childSlotKey } from "./src/ui/PluginViewTree";
@@ -148,13 +153,39 @@ const sampleDetail: CallDetail = {
   chunks: [{ seq: 0, receivedOffsetMs: 12, data: "data: [DONE]\\n\\n", byteCount: 14 }],
 };
 
-function options(initial: HarnessState, calls: string[] = [], plugins: PluginSnapshot = { runtimeReady: false, runtimeError: "plugin VM failed", plugins: [] }, records: CallsSnapshot = emptyCalls) {
+const maskTestSecret = (secret: string): string => {
+  const trimmed = secret.trim();
+  if (trimmed.length <= 8) return "****";
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+};
+
+const hostOf = (baseUrl: string): string => {
+  const withoutScheme = baseUrl.replace(/^https?:\/\//i, "");
+  return withoutScheme.split("/")[0] || baseUrl;
+};
+
+function options(
+  initial: HarnessState,
+  calls: string[] = [],
+  plugins: PluginSnapshot = { runtimeReady: false, runtimeError: "plugin VM failed", plugins: [] },
+  records: CallsSnapshot = emptyCalls,
+  initialProviders: CustomProviderView[] = [],
+  fetchedCatalog: FetchedModelView[] = [],
+) {
   let current = initial;
   let catalog = plugins;
   let log = records;
   let showDockIcon = true;
   let silentStart = false;
   let models = { defaultContext: "200k" as const };
+  let providerList: CustomProviderView[] = initialProviders.map((p) => ({
+    ...p,
+    keys: p.keys.map((k) => ({ ...k })),
+    models: p.models.map((m) => ({ ...m })),
+  }));
+  let nextProviderSeq = 100;
+  let nextKeySeq = 100;
+  const providerSnap = (): ProvidersSnapshot => ({ providers: providerList });
   return {
     width: 1100,
     height: 720,
@@ -179,7 +210,7 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
           return current;
         },
         "desktop.snapshot": () => ({ showDockIcon, silentStart }),
-        "desktop.restore": () => {},
+        "desktop.restore": () => { },
         "desktop.setDockIconVisible": ({ visible }: { visible: boolean }) => {
           showDockIcon = visible;
           calls.push(visible ? "dock-on" : "dock-off");
@@ -313,6 +344,274 @@ function options(initial: HarnessState, calls: string[] = [], plugins: PluginSna
           log = emptyCalls;
           return log;
         },
+        "providers.snapshot": () => providerSnap(),
+        "providers.createProvider": ({
+          name,
+          baseUrl,
+          protocol,
+          initialKeyLabel,
+          initialKeySecret,
+        }: {
+          name: string;
+          baseUrl: string;
+          protocol: ProtocolKind;
+          initialKeyLabel?: string | null;
+          initialKeySecret?: string | null;
+        }) => {
+          const providerId = `p-${nextProviderSeq++}`;
+          const keys = initialKeySecret?.trim()
+            ? [
+              {
+                id: `k-${nextKeySeq++}`,
+                label: initialKeyLabel?.trim() || "默认密钥",
+                maskedSecret: maskTestSecret(initialKeySecret),
+                enabled: true,
+              },
+            ]
+            : [];
+          providerList = [
+            ...providerList,
+            {
+              id: providerId,
+              name,
+              baseUrl,
+              host: hostOf(baseUrl),
+              protocol,
+              enabled: true,
+              keys,
+              models: [],
+            },
+          ];
+          return { providerId, snapshot: providerSnap() };
+        },
+        "providers.updateProvider": ({
+          providerId,
+          name,
+          baseUrl,
+          protocol,
+        }: {
+          providerId: string;
+          name: string;
+          baseUrl: string;
+          protocol: ProtocolKind;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? { ...p, name, baseUrl, host: hostOf(baseUrl), protocol }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.setProviderEnabled": ({
+          providerId,
+          enabled,
+        }: {
+          providerId: string;
+          enabled: boolean;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId ? { ...p, enabled } : p,
+          );
+          return providerSnap();
+        },
+        "providers.deleteProvider": ({ providerId }: { providerId: string }) => {
+          providerList = providerList.filter((p) => p.id !== providerId);
+          return providerSnap();
+        },
+        "providers.addKey": ({
+          providerId,
+          label,
+          secret,
+        }: {
+          providerId: string;
+          label: string;
+          secret: string;
+        }) => {
+          const keyId = `k-${nextKeySeq++}`;
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? {
+                ...p,
+                keys: [
+                  ...p.keys,
+                  {
+                    id: keyId,
+                    label: label.trim() || "默认密钥",
+                    maskedSecret: maskTestSecret(secret),
+                    enabled: true,
+                  },
+                ],
+              }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.updateKey": ({
+          providerId,
+          keyId,
+          label,
+          secret,
+        }: {
+          providerId: string;
+          keyId: string;
+          label: string;
+          secret?: string | null;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? {
+                ...p,
+                keys: p.keys.map((k) =>
+                  k.id === keyId
+                    ? {
+                      ...k,
+                      label,
+                      maskedSecret: secret ? maskTestSecret(secret) : k.maskedSecret,
+                    }
+                    : k,
+                ),
+              }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.setKeyEnabled": ({
+          providerId,
+          keyId,
+          enabled,
+        }: {
+          providerId: string;
+          keyId: string;
+          enabled: boolean;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? {
+                ...p,
+                keys: p.keys.map((k) => (k.id === keyId ? { ...k, enabled } : k)),
+              }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.removeKey": ({
+          providerId,
+          keyId,
+        }: {
+          providerId: string;
+          keyId: string;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? { ...p, keys: p.keys.filter((k) => k.id !== keyId) }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.addModels": ({
+          providerId,
+          modelsJson,
+        }: {
+          providerId: string;
+          modelsJson: string;
+        }) => {
+          const incoming = JSON.parse(modelsJson) as Array<{
+            id: string;
+            display_name?: string;
+            protocol?: ProtocolKind | null;
+            images?: boolean;
+            max_output_tokens?: number | null;
+          }>;
+          providerList = providerList.map((p) => {
+            if (p.id !== providerId) return p;
+            const nextModels: ProviderModelView[] = [...p.models];
+            for (const item of incoming) {
+              if (!nextModels.some((m) => m.id === item.id)) {
+                nextModels.push({
+                  id: item.id,
+                  displayName: item.display_name?.trim() || item.id,
+                  protocol: item.protocol ?? null,
+                  images: Boolean(item.images),
+                  maxOutputTokens: item.max_output_tokens ?? null,
+                  enabled: true,
+                });
+              }
+            }
+            return { ...p, models: nextModels };
+          });
+          return providerSnap();
+        },
+        "providers.updateModel": ({
+          providerId,
+          modelId,
+          displayName,
+          protocol,
+          images,
+          maxOutputTokens,
+        }: {
+          providerId: string;
+          modelId: string;
+          displayName: string;
+          protocol: ProtocolKind | null;
+          images: boolean;
+          maxOutputTokens?: number | null;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? {
+                ...p,
+                models: p.models.map((m) =>
+                  m.id === modelId
+                    ? {
+                      ...m,
+                      displayName,
+                      protocol,
+                      images,
+                      maxOutputTokens: maxOutputTokens ?? null,
+                    }
+                    : m,
+                ),
+              }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.setModelEnabled": ({
+          providerId,
+          modelId,
+          enabled,
+        }: {
+          providerId: string;
+          modelId: string;
+          enabled: boolean;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? {
+                ...p,
+                models: p.models.map((m) =>
+                  m.id === modelId ? { ...m, enabled } : m,
+                ),
+              }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.removeModel": ({
+          providerId,
+          modelId,
+        }: {
+          providerId: string;
+          modelId: string;
+        }) => {
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? { ...p, models: p.models.filter((m) => m.id !== modelId) }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.fetchModels": () => fetchedCatalog,
       },
     },
     modules: {
@@ -2074,4 +2373,172 @@ test("PluginView resync 请求成功但没有任何回帧时在截止时间后�
   expect(resyncCalls).toEqual(["session-resync-timeout-1"]);
   expect(closeCalls).toEqual(["session-resync-timeout-1"]);
   expect(dispatchCalls).toEqual([]);
+});
+
+test("创建自定义供应商后进入详情页、展示脱敏密钥并支持保存基本配置", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready));
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+
+  await app.press("id:providers-add-open");
+  await app.type("id:provider-add-name", "aihub-openai");
+  await app.type("id:provider-add-base-url", "https://aihub.dog/v1");
+  await app.type("id:provider-add-key-label", "主密钥");
+  await app.type("id:provider-add-key-secret", "sk-real-secret-value-9999");
+  await app.press("创建供应商");
+
+  await app.waitUntil(() => app.texts().includes("基本信息"));
+  expect(app.texts()).toContain("aihub-openai");
+  expect(app.texts()).toContain("aihub.dog");
+  expect(app.texts()).toContain("主密钥");
+  expect(app.texts()).toContain("sk-r...9999");
+  expect(app.texts().join("\n")).not.toContain("sk-real-secret-value-9999");
+
+  await app.clear("id:provider-detail-name");
+  await app.type("id:provider-detail-name", "aihub-prod");
+  await app.press("id:provider-detail-save");
+  await app.waitUntil(() => app.texts().includes("已保存"));
+  expect(app.texts()).toContain("aihub-prod");
+});
+
+test("自定义供应商详情支持多密钥添加、启用开关与移除", async () => {
+  const seed: CustomProviderView[] = [
+    {
+      id: "p-seed",
+      name: "runToken",
+      baseUrl: "https://www.runtoken.ai/v1",
+      host: "www.runtoken.ai",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [
+        { id: "k-1", label: "主密钥", maskedSecret: "sk-1...aaaa", enabled: true },
+      ],
+      models: [],
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], undefined, emptyCalls, seed));
+  await app.waitUntil(() => app.texts().includes("runToken"));
+
+  await app.press("id:provider-row-p-seed");
+  await app.waitUntil(() => app.texts().includes("启用多个密钥时自动按轮询使用"));
+
+  await app.press("id:provider-keys-add");
+  await app.type("id:provider-key-label", "备用密钥");
+  await app.type("id:provider-key-secret", "sk-second-secret-8888");
+  await app.press("保存密钥");
+
+  await app.waitUntil(() => app.texts().includes("备用密钥"));
+  expect(app.texts()).toContain("sk-s...8888");
+
+  await app.press("id:provider-key-switch-k-1");
+  await app.press("id:provider-key-remove-k-1");
+  await app.waitUntil(() => !app.texts().includes("sk-1...aaaa"));
+  expect(app.texts()).toContain("备用密钥");
+});
+
+test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加和编辑协议覆盖", async () => {
+  const seed: CustomProviderView[] = [
+    {
+      id: "p-fetch",
+      name: "multi-gateway",
+      baseUrl: "https://gateway.example.com/v1",
+      host: "gateway.example.com",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-1...zzzz", enabled: true }],
+      models: [{ id: "gpt-existing", displayName: "GPT Existing", protocol: null, images: false, maxOutputTokens: null, enabled: true }],
+    },
+  ];
+  const fetched: FetchedModelView[] = [
+    { id: "gpt-existing", displayName: "GPT Existing" },
+    { id: "gpt-5", displayName: "GPT-5" },
+    { id: "claude-opus-4", displayName: "Claude Opus 4" },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], undefined, emptyCalls, seed, fetched));
+  await app.waitUntil(() => app.texts().includes("multi-gateway"));
+
+  await app.press("id:provider-row-p-fetch");
+  await app.waitUntil(() => app.texts().includes("1 / 1 已启用"));
+
+  await app.press("id:provider-models-fetch");
+  await app.waitUntil(() => app.texts().includes("从接口拉取模型"));
+  expect(app.texts()).toContain("已添加");
+
+  await app.type("id:provider-fetch-search", "gpt-5");
+  expect(app.texts()).toContain("GPT-5");
+  expect(app.texts()).not.toContain("Claude Opus 4");
+
+  await app.press("id:provider-fetch-item-gpt-5");
+  await app.press("添加所选 (1)");
+  await app.waitUntil(() => app.texts().includes("2 / 2 已启用"));
+
+  await app.press("id:provider-models-add");
+  await app.type("id:provider-model-id", "claude-sonnet-4");
+  await app.type("id:provider-model-display-name", "Claude Sonnet 4");
+  await app.press("id:provider-model-images");
+  await app.type("id:provider-model-max-tokens", "8192");
+  await app.press("保存模型");
+
+  await app.waitUntil(() => app.texts().includes("3 / 3 已启用"));
+  expect(app.texts()).toContain("图片");
+
+  await app.press("id:provider-model-edit-claude-sonnet-4");
+  await app.press("id:provider-model-protocol");
+  await app.press("Anthropic Messages");
+  await app.press("保存模型");
+  await app.waitUntil(() => app.texts().includes("Anthropic Messages"));
+});
+
+test("供应商列表支持搜索、打码、折叠已关闭分区与删除确认", async () => {
+  const seed: CustomProviderView[] = [
+    {
+      id: "p-active",
+      name: "alpha-ai",
+      baseUrl: "https://alpha.example.com/v1",
+      host: "alpha.example.com",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k-1", label: "主密钥", maskedSecret: "sk-a...1111", enabled: true }],
+      models: [{ id: "m-1", displayName: "Model 1", protocol: null, images: false, maxOutputTokens: null, enabled: true }],
+    },
+    {
+      id: "p-off",
+      name: "beta-off",
+      baseUrl: "https://beta.example.com/v1",
+      host: "beta.example.com",
+      protocol: "anthropic",
+      enabled: false,
+      keys: [],
+      models: [],
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], undefined, emptyCalls, seed));
+  await app.waitUntil(() => app.texts().includes("alpha-ai"));
+
+  expect(app.texts()).toContain("sk-a...1111");
+  expect(app.texts()).toContain("已关闭的供应商 1");
+  expect(app.texts()).toContain("beta-off");
+
+  await app.press("id:providers-mask-toggle");
+  expect(app.texts()).toContain("••••••");
+  expect(app.texts()).not.toContain("sk-a...1111");
+
+  await app.press("id:providers-disabled-toggle");
+  expect(app.texts()).not.toContain("beta-off");
+  await app.press("id:providers-disabled-toggle");
+  expect(app.texts()).toContain("beta-off");
+
+  await app.type("id:providers-search", "alpha");
+  expect(app.texts()).toContain("alpha-ai");
+  expect(app.texts()).not.toContain("beta-off");
+  await app.clear("id:providers-search");
+
+  await app.press("id:provider-switch-p-active");
+  await app.waitUntil(() => app.texts().includes("已关闭的供应商 2"));
+
+  await app.press("id:provider-row-p-active");
+  await app.waitUntil(() => app.texts().includes("删除供应商"));
+  await app.press("id:provider-detail-delete");
+  await app.press("确认删除");
+  await app.waitUntil(() => app.texts().includes("已关闭的供应商 1"));
+  expect(app.texts()).not.toContain("alpha-ai");
 });

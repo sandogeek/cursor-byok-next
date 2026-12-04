@@ -140,7 +140,7 @@ impl RuleStore {
     /// metadata index cannot be written.
     pub fn upsert(&self, record: &RuleRecord) -> Result<()> {
         validate_id(&record.id)?;
-        crate::atomic::write(&self.rule_path(&record.id), record.knowledge.as_bytes())?;
+        crate::storage::write(&self.rule_path(&record.id), record.knowledge.as_bytes())?;
         let mut meta = self.read_meta();
         meta.rules.insert(record.id.clone(), RuleMeta::from(record));
         self.write_meta(&meta)
@@ -188,7 +188,7 @@ impl RuleStore {
         meta.rules.clear();
         for record in records {
             validate_id(&record.id)?;
-            crate::atomic::write(&self.rule_path(&record.id), record.knowledge.as_bytes())?;
+            crate::storage::write(&self.rule_path(&record.id), record.knowledge.as_bytes())?;
             meta.rules.insert(record.id.clone(), RuleMeta::from(record));
         }
         for entry in std::fs::read_dir(&self.root)? {
@@ -284,7 +284,7 @@ impl RuleStore {
     }
 
     fn write_meta(&self, meta: &Meta) -> Result<()> {
-        crate::atomic::write(&self.meta_path(), &serde_json::to_vec_pretty(meta)?)?;
+        crate::storage::write(&self.meta_path(), &serde_json::to_vec_pretty(meta)?)?;
         Ok(())
     }
 }

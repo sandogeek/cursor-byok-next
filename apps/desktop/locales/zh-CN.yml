@@ -22,9 +22,99 @@ nav:
   systemSettings: 系统设置
 
 providers:
+  loading: 正在读取供应商配置…
+  error:
+    status: 暂时无法读取供应商配置
   empty:
-    title: 自定义供应商
-    body: 后续将在这里管理自定义模型供应商与可用模型。
+    title: 添加自定义供应商
+    body: 支持 OpenAI Chat、OpenAI Responses 与 Anthropic 协议，多密钥轮询及模型目录拉取。
+  add:
+    open: 添加供应商
+    title: 添加自定义供应商
+    submit: 创建供应商
+  search:
+    placeholder: 查找供应商
+    empty: 没有匹配的供应商
+  mask:
+    label: 账号打码
+    hidden: ••••••
+  section:
+    disabled: "已关闭的供应商 %{count}"
+  status:
+    disabled: 已关闭
+  row:
+    modelCount: "%{count} 个模型"
+    keyCount: "%{count} 个密钥"
+    noKey: 未配置密钥
+    defaultKey: 默认密钥
+  toggle: "开关 %{name}"
+  protocol:
+    openaiChat: OpenAI Chat
+    openaiResponses: OpenAI Responses
+    anthropic: Anthropic Messages
+    inherit: 跟随供应商默认
+  fields:
+    name: 名称
+    namePlaceholder: aihub-openai
+    baseUrl: 接口地址
+    baseUrlPlaceholder: https://api.openai.com/v1
+    protocol: 默认协议
+    keyLabel: 密钥备注（可选）
+    keyLabelPlaceholder: 主密钥
+    apiKey: API 密钥（可选）
+    apiKeyPlaceholder: sk-...
+  detail:
+    basicTitle: 基本信息
+    save: 保存更改
+    saved: 已保存
+    delete: 删除供应商
+    deleteTitle: "删除 %{name}？"
+    deleteBody: 将永久删除此供应商、已保存的密钥与模型配置，已接入的对话将停止。
+    deleteConfirm: 确认删除
+  keys:
+    title: API 密钥
+    roundRobinHint: 启用多个密钥时自动按轮询使用
+    add: 添加密钥
+    empty: 还没有密钥。添加至少一个已启用的密钥后，模型才会出现在 Cursor 中。
+    toggle: "开关密钥 %{label}"
+    remove: 移除
+    dialog:
+      title: 添加 API 密钥
+      label: 备注（可选）
+      labelPlaceholder: 备用密钥
+      secret: API 密钥
+      secretPlaceholder: sk-...
+      confirm: 保存密钥
+  models:
+    title: 模型目录
+    summary: "%{enabled} / %{total} 已启用"
+    fetch: 拉取模型
+    fetching: 正在拉取…
+    addManual: 手动添加
+    empty: 还没有配置模型。可以从 /models 拉取，或手动添加模型 ID。
+    toggle: "开关模型 %{name}"
+    edit: 编辑
+    remove: 移除
+    imagesBadge: 图片
+    fetchDialog:
+      title: 从接口拉取模型
+      search: 搜索模型 ID 或名称
+      empty: 没有匹配的模型
+      added: 已添加
+      confirm: "添加所选 (%{count})"
+      selectPrompt: 请先勾选至少一个模型
+    editDialog:
+      addTitle: 手动添加模型
+      editTitle: 编辑模型
+      id: 模型 ID
+      idPlaceholder: gpt-5
+      displayName: 显示名称（可选）
+      displayNamePlaceholder: GPT-5
+      protocol: 协议覆盖
+      images: 支持图片输入
+      maxOutputTokens: 最大输出 Token（可选）
+      maxOutputTokensPlaceholder: 留空不限制
+      save: 保存模型
 
 language:
   system: 跟随系统

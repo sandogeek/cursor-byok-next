@@ -92,7 +92,7 @@
   "capabilities": {
     "application": true,
     "clipboard": true,
-    "host": ["cursor.*", "plugins.*", "calls.*", "desktop.*", "models.*"],
+    "host": ["cursor.*", "plugins.*", "calls.*", "desktop.*", "models.*", "providers.*"],
     "statusBar": true,
     "openUrl": { "schemes": ["http", "https"] }
   }

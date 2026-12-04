@@ -420,7 +420,7 @@ mod tests {
             ContentPart, ModelLatency, ProjectedContent, ProjectedMessage, ProviderReplayState,
             Reasoning, Role, ToolCallContent, ToolDefinition,
         },
-        plugins::adapters::{ToolNames, collect_events, tests::invocation},
+        providers::adapters::{ToolNames, collect_events, tests::invocation},
     };
 
     fn names(invocation: &ModelInvocation) -> ToolNames {

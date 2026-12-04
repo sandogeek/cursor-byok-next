@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::plugins::PluginModelDescriptor;
+use crate::model::CatalogModel;
 use crate::protocol::proto::inference::v1 as pb;
 use crate::saturating;
 
@@ -168,7 +168,7 @@ const SUBAGENT_FORCE_POLICY_NONE: &str = "none";
 /// `docs/protocol/cursor-subagent-model-config.md`.
 pub(super) fn subagent_model_config(
     parent_model: &str,
-    models: &[PluginModelDescriptor],
+    models: &[CatalogModel],
     request: &pb::RunInferenceRunRequest,
 ) -> pb::RunInferenceSubagentModelConfig {
     use pb::run_inference_subagent_model_override::Selection;

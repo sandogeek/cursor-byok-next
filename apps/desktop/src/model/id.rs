@@ -1,6 +1,7 @@
 //! Stable `plugin:<plugin>/<provider>/<model>` identifier parsing and formatting.
 
 pub const ADAPTER_ID_PREFIX: &str = "plugin:";
+pub const CUSTOM_MODEL_ID_PREFIX: &str = "custom:";
 
 /// The `plugin:<plugin>/<provider>/<model>` id for a stored model.
 ///

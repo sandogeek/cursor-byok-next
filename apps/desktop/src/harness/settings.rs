@@ -163,7 +163,7 @@ impl SettingsStore {
     fn write(&self, settings: &BTreeMap<String, Value>) -> Result<()> {
         let mut data = serde_json::to_vec_pretty(settings)?;
         data.push(b'\n');
-        crate::atomic::write(&self.path, &data)?;
+        crate::storage::write(&self.path, &data)?;
         Ok(())
     }
 }

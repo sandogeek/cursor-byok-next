@@ -15,8 +15,10 @@ use crate::{
     Result,
     backend::ContextPreset,
     backend::proxy::{self, CursorProxy},
-    plugins::{PluginHost, PluginModelDescriptor},
+    model::CatalogModel,
+    plugins::PluginHost,
     protocol::{self, proto::agent::v1 as agent},
+    providers::ProviderStore,
 };
 
 const CLI_LOCAL_MODEL_API_KEY: &str = "cursor-byok-next-local";
@@ -316,7 +318,7 @@ impl CatalogSettings {
         }
         let mut data = serde_json::to_vec_pretty(&state)?;
         data.push(b'\n');
-        crate::atomic::write(&self.path, &data)?;
+        crate::storage::write(&self.path, &data)?;
         *self.state.write() = state;
         Ok(())
     }
@@ -342,22 +344,38 @@ pub fn shared_settings() -> Result<Arc<CatalogSettings>> {
     Ok(Arc::clone(SHARED.get_or_init(|| settings)))
 }
 
-/// Merges the configured plugin models into Cursor's `AvailableModels`, falling back to the local catalog when upstream fails.
+async fn all_configured_models(
+    providers: &ProviderStore,
+    plugins: &PluginHost,
+) -> Vec<CatalogModel> {
+    let mut models = providers.configured_models();
+    models.extend(
+        plugins
+            .configured_models()
+            .await
+            .iter()
+            .map(CatalogModel::from),
+    );
+    models
+}
+
+/// Merges the configured local models into Cursor's `AvailableModels`, falling back to the local catalog when upstream fails.
 pub async fn available_models(
+    Extension(providers): Extension<ProviderStore>,
     Extension(plugins): Extension<PluginHost>,
     Extension(proxy): Extension<CursorProxy>,
     Extension(settings): Extension<Arc<CatalogSettings>>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let plugin_models = plugins.configured_models().await;
+    let local_models = all_configured_models(&providers, &plugins).await;
     tracing::info!(
-        plugin_model_count = plugin_models.len(),
-        "appending Magpie models to Cursor AvailableModels"
+        local_model_count = local_models.len(),
+        "appending local models to Cursor AvailableModels"
     );
     let default_context = settings.default_context();
     let local = AvailableModelsAddition {
-        model_names: plugin_models.iter().map(|model| model.id.clone()).collect(),
-        models: plugin_models
+        model_names: local_models.iter().map(|model| model.id.clone()).collect(),
+        models: local_models
             .iter()
             .map(|model| available_plugin_model(model, default_context))
             .collect(),
@@ -372,19 +390,20 @@ pub async fn available_models(
     }
 }
 
-/// Merges the configured plugin models into `GetUsableModels`, which is what the CLI reads.
+/// Merges the configured local models into `GetUsableModels`, which is what the CLI reads.
 pub async fn usable_models(
+    Extension(providers): Extension<ProviderStore>,
     Extension(plugins): Extension<PluginHost>,
     Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let plugin_models = plugins.configured_models().await;
+    let local_models = all_configured_models(&providers, &plugins).await;
     tracing::info!(
-        plugin_model_count = plugin_models.len(),
-        "appending Magpie models to Cursor GetUsableModels"
+        local_model_count = local_models.len(),
+        "appending local models to Cursor GetUsableModels"
     );
     let local = UsableModelsAddition {
-        models: plugin_models.iter().map(usable_plugin_model).collect(),
+        models: local_models.iter().map(usable_plugin_model).collect(),
     }
     .encode_to_vec();
     match proxy::forward_buffered(&proxy, request).await {
@@ -396,23 +415,27 @@ pub async fn usable_models(
     }
 }
 
-/// Answers `GetDefaultModelForCli` with the first configured plugin model.
+/// Answers `GetDefaultModelForCli` with the first configured local model.
 pub async fn default_model_for_cli(
+    Extension(providers): Extension<ProviderStore>,
     Extension(plugins): Extension<PluginHost>,
 ) -> Result<Response<Body>> {
-    let plugin_models = plugins.configured_models().await;
+    let local_models = all_configured_models(&providers, &plugins).await;
     Ok(super::proto_bytes_response(
         agent::GetDefaultModelForCliResponse {
-            model: plugin_models.first().map(usable_plugin_model),
+            model: local_models.first().map(usable_plugin_model),
         }
         .encode_to_vec(),
     ))
 }
 
-/// Answers `GetDefaultModel` with the first configured plugin model, as its own thinking model.
-pub async fn default_model(Extension(plugins): Extension<PluginHost>) -> Result<Response<Body>> {
-    let plugin_models = plugins.configured_models().await;
-    let model = plugin_models
+/// Answers `GetDefaultModel` with the first configured local model, as its own thinking model.
+pub async fn default_model(
+    Extension(providers): Extension<ProviderStore>,
+    Extension(plugins): Extension<PluginHost>,
+) -> Result<Response<Body>> {
+    let local_models = all_configured_models(&providers, &plugins).await;
+    let model = local_models
         .first()
         .map(|model| model.id.clone())
         .unwrap_or_default();
@@ -427,16 +450,17 @@ pub async fn default_model(Extension(plugins): Extension<PluginHost>) -> Result<
     ))
 }
 
-/// Answers `GetDefaultModelNudgeData`: no nudge, and every plugin model exempt from a default switch.
+/// Answers `GetDefaultModelNudgeData`: no nudge, and every local model exempt from a default switch.
 pub async fn default_model_nudge(
+    Extension(providers): Extension<ProviderStore>,
     Extension(plugins): Extension<PluginHost>,
 ) -> Result<Response<Body>> {
-    let plugin_models = plugins.configured_models().await;
+    let local_models = all_configured_models(&providers, &plugins).await;
     Ok(super::proto_bytes_response(
         DefaultModelNudgeDataResponse {
             nudge_date: "0".into(),
             should_default_switch_on_new_chat: false,
-            models_with_no_default_switch: plugin_models
+            models_with_no_default_switch: local_models
                 .iter()
                 .map(|model| model.id.clone())
                 .collect(),
@@ -475,10 +499,7 @@ impl FastMode {
     }
 }
 
-fn available_plugin_model(
-    model: &PluginModelDescriptor,
-    default_context: ContextPreset,
-) -> AvailableModel {
+fn available_plugin_model(model: &CatalogModel, default_context: ContextPreset) -> AvailableModel {
     let tooltip = TooltipData {
         markdown_content: model.description.clone(),
     };
@@ -699,7 +720,7 @@ fn cli_local_model_credentials() -> agent::model_details::Credentials {
     })
 }
 
-fn usable_plugin_model(model: &PluginModelDescriptor) -> agent::ModelDetails {
+fn usable_plugin_model(model: &CatalogModel) -> agent::ModelDetails {
     agent::ModelDetails {
         model_id: model.id.clone(),
         display_model_id: model.id.clone(),
@@ -715,12 +736,9 @@ fn usable_plugin_model(model: &PluginModelDescriptor) -> agent::ModelDetails {
 mod tests {
     use super::*;
 
-    fn descriptor() -> PluginModelDescriptor {
-        PluginModelDescriptor {
+    fn descriptor() -> CatalogModel {
+        CatalogModel {
             id: "plugin:test/provider/model".into(),
-            plugin_id: "plugin:test".into(),
-            plugin_name: "Test Plugin".into(),
-            provider_id: "provider".into(),
             model_id: "model".into(),
             display_name: "Plugin Model".into(),
             description: None,
@@ -827,6 +845,42 @@ mod tests {
             CatalogSettings::at(path).default_context(),
             ContextPreset::K200,
             "a corrupt file falls back instead of failing the picker"
+        );
+    }
+
+    #[tokio::test]
+    async fn available_models_includes_enabled_custom_provider_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins = PluginHost::for_test(dir.path()).unwrap();
+        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let (pid, _) = providers
+            .create_provider(
+                "aihub",
+                "https://aihub.dog/v1",
+                crate::providers::ProtocolKind::OpenAiChat,
+                Some("main"),
+                Some("sk-custom-12345678"),
+            )
+            .unwrap();
+        providers
+            .add_models(
+                &pid,
+                vec![crate::providers::AddModelInput {
+                    id: "gpt-5".into(),
+                    display_name: "GPT-5".into(),
+                    protocol: None,
+                    images: true,
+                    max_output_tokens: None,
+                }],
+            )
+            .unwrap();
+
+        let combined = all_configured_models(&providers, &plugins).await;
+        assert!(
+            combined
+                .iter()
+                .any(|model| model.id == format!("custom:{pid}/gpt-5")
+                    && model.display_name == "GPT-5 · aihub")
         );
     }
 }

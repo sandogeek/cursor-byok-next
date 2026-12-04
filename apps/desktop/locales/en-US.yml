@@ -22,9 +22,99 @@ nav:
   systemSettings: System settings
 
 providers:
+  loading: Reading custom providers…
+  error:
+    status: Could not read custom providers
   empty:
-    title: Custom providers
-    body: Manage custom model providers and exposed models here in a future update.
+    title: Add custom provider
+    body: Supports OpenAI Chat, OpenAI Responses, and Anthropic protocols with multi-key rotation and model discovery.
+  add:
+    open: Add provider
+    title: Add custom provider
+    submit: Create provider
+  search:
+    placeholder: Search providers
+    empty: No matching providers
+  mask:
+    label: Mask keys
+    hidden: ••••••
+  section:
+    disabled: "Disabled providers %{count}"
+  status:
+    disabled: Disabled
+  row:
+    modelCount: "%{count} models"
+    keyCount: "%{count} keys"
+    noKey: No API key
+    defaultKey: Default key
+  toggle: "Toggle %{name}"
+  protocol:
+    openaiChat: OpenAI Chat
+    openaiResponses: OpenAI Responses
+    anthropic: Anthropic Messages
+    inherit: Use provider default
+  fields:
+    name: Name
+    namePlaceholder: aihub-openai
+    baseUrl: Base URL
+    baseUrlPlaceholder: https://api.openai.com/v1
+    protocol: Default protocol
+    keyLabel: Key label (optional)
+    keyLabelPlaceholder: Primary key
+    apiKey: API key (optional)
+    apiKeyPlaceholder: sk-...
+  detail:
+    basicTitle: Basic settings
+    save: Save changes
+    saved: Saved
+    delete: Delete provider
+    deleteTitle: "Delete %{name}?"
+    deleteBody: Permanently removes this provider, its saved API keys, and its configured models.
+    deleteConfirm: Delete provider
+  keys:
+    title: API keys
+    roundRobinHint: Multiple enabled keys rotate round-robin
+    add: Add key
+    empty: No API keys yet. Add at least one enabled key before models appear in Cursor.
+    toggle: "Toggle key %{label}"
+    remove: Remove
+    dialog:
+      title: Add API key
+      label: Label (optional)
+      labelPlaceholder: Backup key
+      secret: API key
+      secretPlaceholder: sk-...
+      confirm: Save key
+  models:
+    title: Models
+    summary: "%{enabled} / %{total} enabled"
+    fetch: Fetch models
+    fetching: Fetching…
+    addManual: Add model
+    empty: No models configured yet. Fetch from /models or add a model ID manually.
+    toggle: "Toggle model %{name}"
+    edit: Edit
+    remove: Remove
+    imagesBadge: Images
+    fetchDialog:
+      title: Fetch models from endpoint
+      search: Search model ID or name
+      empty: No matching models
+      added: Added
+      confirm: "Add selected (%{count})"
+      selectPrompt: Select at least one model first
+    editDialog:
+      addTitle: Add model
+      editTitle: Edit model
+      id: Model ID
+      idPlaceholder: gpt-5
+      displayName: Display name (optional)
+      displayNamePlaceholder: GPT-5
+      protocol: Protocol override
+      images: Supports images
+      maxOutputTokens: Max output tokens (optional)
+      maxOutputTokensPlaceholder: Unlimited
+      save: Save model
 
 language:
   system: Follow system

@@ -539,17 +539,17 @@ mod tests {
     #[tokio::test]
     async fn protocol_stream_rejects_unregistered_requests_and_foreign_hosts() {
         let host = host();
-        let missing = super::super::adapters::stream(
-            &host,
-            &invocation(HashSet::from(["http://127.0.0.1:1".into()])),
-            serde_json::json!({
-                "protocol": "openai-chat",
-                "url": "http://127.0.0.1:1/v1/chat/completions",
-                "model": "gpt"
-            }),
-        )
-        .await
-        .unwrap_err();
+        let missing = host
+            .stream_protocol(
+                &invocation(HashSet::from(["http://127.0.0.1:1".into()])),
+                serde_json::json!({
+                    "protocol": "openai-chat",
+                    "url": "http://127.0.0.1:1/v1/chat/completions",
+                    "model": "gpt"
+                }),
+            )
+            .await
+            .unwrap_err();
         assert!(missing.to_string().contains("registered model request"));
 
         let mut registered = invocation(HashSet::from(["http://127.0.0.1:1".into()]));
@@ -567,29 +567,29 @@ mod tests {
                 history: Vec::new(),
             },
         }));
-        let foreign = super::super::adapters::stream(
-            &host,
-            &registered,
-            serde_json::json!({
-                "protocol": "openai-chat",
-                "url": "http://10.0.0.2/v1/chat/completions",
-                "model": "gpt"
-            }),
-        )
-        .await
-        .unwrap_err();
+        let foreign = host
+            .stream_protocol(
+                &registered,
+                serde_json::json!({
+                    "protocol": "openai-chat",
+                    "url": "http://10.0.0.2/v1/chat/completions",
+                    "model": "gpt"
+                }),
+            )
+            .await
+            .unwrap_err();
         assert!(foreign.to_string().contains("cannot access host"));
-        let credentials = super::super::adapters::stream(
-            &host,
-            &registered,
-            serde_json::json!({
-                "protocol": "openai-chat",
-                "url": "http://user:pass@127.0.0.1:1/v1/chat/completions",
-                "model": "gpt"
-            }),
-        )
-        .await
-        .unwrap_err();
+        let credentials = host
+            .stream_protocol(
+                &registered,
+                serde_json::json!({
+                    "protocol": "openai-chat",
+                    "url": "http://user:pass@127.0.0.1:1/v1/chat/completions",
+                    "model": "gpt"
+                }),
+            )
+            .await
+            .unwrap_err();
         assert!(
             credentials
                 .to_string()

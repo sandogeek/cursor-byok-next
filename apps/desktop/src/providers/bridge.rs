@@ -1,0 +1,386 @@
+//! Native `Providers` class and `JsObject` views exposed to TSX via `cursor-byok-next/native`.
+
+use nsh_core::prelude::*;
+
+use crate::{Error, Result};
+
+use super::{
+    AddModelInput, CustomProviderSnapshot, FetchedModel, ProviderKeySnapshot,
+    ProviderModelSnapshot, ProviderStore, ProvidersSnapshotData, Toggle, UpdateModelInput,
+    adapters::ProtocolKind,
+};
+
+/// Redacted API key summary mirrored to TSX.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ProviderKeyView {
+    pub id: String,
+    pub label: String,
+    pub masked_secret: String,
+    pub enabled: bool,
+}
+
+impl From<ProviderKeySnapshot> for ProviderKeyView {
+    fn from(value: ProviderKeySnapshot) -> Self {
+        Self {
+            id: value.id,
+            label: value.label,
+            masked_secret: value.masked_secret,
+            enabled: value.enabled,
+        }
+    }
+}
+
+/// Custom model entry mirrored to TSX.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ProviderModelView {
+    pub id: String,
+    pub display_name: String,
+    pub protocol: Option<ProtocolKind>,
+    pub images: bool,
+    pub max_output_tokens: Option<u32>,
+    pub enabled: bool,
+}
+
+impl From<ProviderModelSnapshot> for ProviderModelView {
+    fn from(value: ProviderModelSnapshot) -> Self {
+        Self {
+            id: value.id,
+            display_name: value.display_name,
+            protocol: value.protocol,
+            images: value.images,
+            max_output_tokens: value
+                .max_output_tokens
+                .and_then(|tokens| u32::try_from(tokens).ok()),
+            enabled: value.enabled,
+        }
+    }
+}
+
+/// Custom provider summary mirrored to TSX.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct CustomProviderView {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub host: String,
+    pub protocol: ProtocolKind,
+    pub enabled: bool,
+    pub keys: Vec<ProviderKeyView>,
+    pub models: Vec<ProviderModelView>,
+}
+
+impl From<CustomProviderSnapshot> for CustomProviderView {
+    fn from(value: CustomProviderSnapshot) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            base_url: value.base_url,
+            host: value.host,
+            protocol: value.protocol,
+            enabled: value.enabled,
+            keys: value.keys.into_iter().map(Into::into).collect(),
+            models: value.models.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Full redacted list of custom providers.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ProvidersSnapshot {
+    pub providers: Vec<CustomProviderView>,
+}
+
+impl From<ProvidersSnapshotData> for ProvidersSnapshot {
+    fn from(value: ProvidersSnapshotData) -> Self {
+        Self {
+            providers: value.providers.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Result returned when creating a custom provider.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ProviderCreateResult {
+    pub provider_id: String,
+    pub snapshot: ProvidersSnapshot,
+}
+
+/// One model discovered from `/models`.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct FetchedModelView {
+    pub id: String,
+    pub display_name: String,
+}
+
+impl From<FetchedModel> for FetchedModelView {
+    fn from(value: FetchedModel) -> Self {
+        Self {
+            id: value.id,
+            display_name: value.display_name,
+        }
+    }
+}
+
+/// Standalone custom model providers store and `/models` fetcher.
+#[class]
+pub struct Providers {
+    store: ProviderStore,
+}
+
+impl std::fmt::Debug for Providers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Providers")
+            .field("store", &self.store)
+            .finish()
+    }
+}
+
+async fn run_store<T, F>(store: ProviderStore, op: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&ProviderStore) -> Result<T> + Send + 'static,
+{
+    blocking(move || op(&store))
+        .await
+        .map_err(|error| Error::Runtime(format!("custom provider task failed: {error}")))?
+}
+
+#[class]
+impl Providers {
+    /// Opens the shared process-wide custom providers store.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            store: super::shared_store()?,
+        })
+    }
+
+    /// Reads the current redacted list of custom providers.
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
+    )]
+    pub async fn snapshot(this: Instance<Self>) -> ProvidersSnapshot {
+        this.with(|providers| providers.store.snapshot().into())
+    }
+
+    /// Creates a new custom provider and an optional initial API key.
+    pub async fn create_provider(
+        this: Instance<Self>,
+        name: String,
+        base_url: String,
+        protocol: ProtocolKind,
+        initial_key_label: Option<String>,
+        initial_key_secret: Option<String>,
+    ) -> Result<ProviderCreateResult, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        let (provider_id, snapshot) = run_store(store, move |store| {
+            store.create_provider(
+                &name,
+                &base_url,
+                protocol,
+                initial_key_label.as_deref(),
+                initial_key_secret.as_deref(),
+            )
+        })
+        .await?;
+        Ok(ProviderCreateResult {
+            provider_id,
+            snapshot: snapshot.into(),
+        })
+    }
+
+    /// Updates a custom provider's name, base URL, and default protocol.
+    pub async fn update_provider(
+        this: Instance<Self>,
+        provider_id: String,
+        name: String,
+        base_url: String,
+        protocol: ProtocolKind,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.update_provider(&provider_id, &name, &base_url, protocol)
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Enables or disables a custom provider.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary takes the switch's boolean directly"
+    )]
+    pub async fn set_provider_enabled(
+        this: Instance<Self>,
+        provider_id: String,
+        enabled: bool,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.set_provider_enabled(&provider_id, Toggle::from(enabled))
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Permanently removes a custom provider and all of its keys and models.
+    pub async fn delete_provider(
+        this: Instance<Self>,
+        provider_id: String,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| store.delete_provider(&provider_id))
+            .await
+            .map(Into::into)
+    }
+
+    /// Adds a new API key to a custom provider.
+    pub async fn add_key(
+        this: Instance<Self>,
+        provider_id: String,
+        label: String,
+        secret: String,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.add_key(&provider_id, &label, &secret)
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Updates an API key's label and optionally rotates its secret.
+    pub async fn update_key(
+        this: Instance<Self>,
+        provider_id: String,
+        key_id: String,
+        label: String,
+        secret: Option<String>,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.update_key(&provider_id, &key_id, &label, secret.as_deref())
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Enables or disables a single API key in round-robin rotation.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary takes the switch's boolean directly"
+    )]
+    pub async fn set_key_enabled(
+        this: Instance<Self>,
+        provider_id: String,
+        key_id: String,
+        enabled: bool,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.set_key_enabled(&provider_id, &key_id, Toggle::from(enabled))
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Removes an API key from a custom provider.
+    pub async fn remove_key(
+        this: Instance<Self>,
+        provider_id: String,
+        key_id: String,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| store.remove_key(&provider_id, &key_id))
+            .await
+            .map(Into::into)
+    }
+
+    /// Adds one or more models (JSON array of `AddModelInput`) to a custom provider.
+    pub async fn add_models(
+        this: Instance<Self>,
+        provider_id: String,
+        models_json: String,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let models: Vec<AddModelInput> = serde_json::from_str(&models_json)?;
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| store.add_models(&provider_id, models))
+            .await
+            .map(Into::into)
+    }
+
+    /// Updates a configured model's display name, protocol override, image support, or max tokens.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary maps 1:1 to the TSX edit form's fields"
+    )]
+    pub async fn update_model(
+        this: Instance<Self>,
+        provider_id: String,
+        model_id: String,
+        display_name: String,
+        protocol: Option<ProtocolKind>,
+        images: bool,
+        max_output_tokens: Option<u32>,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.update_model(
+                &provider_id,
+                &UpdateModelInput {
+                    model_id,
+                    display_name,
+                    protocol,
+                    images,
+                    max_output_tokens: max_output_tokens.map(u64::from),
+                },
+            )
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Enables or disables a model in a custom provider.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary takes the switch's boolean directly"
+    )]
+    pub async fn set_model_enabled(
+        this: Instance<Self>,
+        provider_id: String,
+        model_id: String,
+        enabled: bool,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.set_model_enabled(&provider_id, &model_id, Toggle::from(enabled))
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Removes a model from a custom provider.
+    pub async fn remove_model(
+        this: Instance<Self>,
+        provider_id: String,
+        model_id: String,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.remove_model(&provider_id, &model_id)
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Fetches `/models` from the provider's configured endpoint using an enabled key.
+    pub async fn fetch_models(
+        this: Instance<Self>,
+        provider_id: String,
+    ) -> Result<Vec<FetchedModelView>, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        let fetched = store.fetch_models(&provider_id).await?;
+        Ok(fetched.into_iter().map(Into::into).collect())
+    }
+}

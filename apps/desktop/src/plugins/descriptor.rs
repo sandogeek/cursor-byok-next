@@ -493,6 +493,20 @@ impl PluginModelDescriptor {
     }
 }
 
+impl From<&PluginModelDescriptor> for crate::model::CatalogModel {
+    fn from(model: &PluginModelDescriptor) -> Self {
+        Self {
+            id: model.id.clone(),
+            model_id: model.model_id.clone(),
+            display_name: model.display_name.clone(),
+            description: model.description.clone(),
+            provider_type: model.provider_type.clone(),
+            max_output_tokens: model.max_output_tokens,
+            images: model.images,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

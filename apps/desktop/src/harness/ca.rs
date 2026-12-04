@@ -172,8 +172,8 @@ impl CaManager {
         let cert = params
             .self_signed(&key)
             .map_err(|error| Error::Config(format!("generate CA certificate: {error}")))?;
-        crate::atomic::write_with_mode(&self.key_path(), key.serialize_pem().as_bytes(), 0o600)?;
-        crate::atomic::write_with_mode(&self.cert_path(), cert.pem().as_bytes(), 0o644)?;
+        crate::storage::write_with_mode(&self.key_path(), key.serialize_pem().as_bytes(), 0o600)?;
+        crate::storage::write_with_mode(&self.cert_path(), cert.pem().as_bytes(), 0o644)?;
         tracing::info!(dir = %self.dir.display(), "generated the local CA");
         Ok(())
     }

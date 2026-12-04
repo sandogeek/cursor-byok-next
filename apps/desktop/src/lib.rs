@@ -6,8 +6,6 @@
 //! willing to talk to this app (proxy, CA, local account). The screens that
 //! drive it come next; this file is the typed boundary they will call.
 
-mod atomic;
-
 pub mod backend;
 pub mod calls;
 pub mod desktop;
@@ -18,6 +16,7 @@ pub mod model;
 pub mod plugins;
 pub mod protocol;
 pub mod provider;
+pub mod providers;
 mod saturating;
 mod storage;
 mod time;
@@ -56,6 +55,10 @@ use self::plugins::{
     PluginSnapshot as HostSnapshot, PluginViewDescriptor as HostView,
     ResourceState as HostResourceState,
 };
+pub use self::providers::{
+    CustomProviderView, FetchedModelView, ProtocolKind, ProviderCreateResult, ProviderKeyView,
+    ProviderModelView, Providers, ProvidersSnapshot,
+};
 
 /// The crate's UI set (`nsh.json` `"rust"`).
 #[native_module("cursor-byok-next/native")]
@@ -63,6 +66,7 @@ fn native(registry: &mut Registry) {
     registry
         .class::<Harness>()
         .class::<Plugins>()
+        .class::<Providers>()
         .class::<Calls>()
         .class::<Desktop>()
         .class::<Models>();
@@ -1087,7 +1091,9 @@ impl Plugins {
     /// The current plugin snapshot, including Magpie models when a gateway exists.
     pub async fn snapshot(this: Instance<Self>) -> Result<PluginSnapshot, plugins::Error> {
         let inner = this.with(|plugins| Arc::clone(&plugins.inner));
-        start_backend((*inner).clone());
+        if let Ok(provider_store) = providers::shared_store() {
+            start_backend((*inner).clone(), provider_store);
+        }
         Ok(inner.snapshot().await.into())
     }
 
@@ -1669,11 +1675,12 @@ fn backend_addr() -> watch::Receiver<Option<String>> {
     backend_watch().sender.subscribe()
 }
 
-fn start_backend(plugins: PluginHost) {
+fn start_backend(plugins: PluginHost, providers: providers::ProviderStore) {
     start_backend_on(
         Arc::clone(backend_watch()),
         Backend::start(
             plugins,
+            providers,
             shared_call_store(),
             #[cfg(feature = "cursor-capture")]
             Some(shared_exchange_store()),
@@ -1728,8 +1735,9 @@ async fn attach_backend(
 ) -> std::result::Result<(), HarnessError> {
     if backend.borrow().is_none()
         && let Ok(host) = shared_plugin_host()
+        && let Ok(provider_store) = providers::shared_store()
     {
-        start_backend(host);
+        start_backend(host, provider_store);
     }
     if backend.borrow().is_none() {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), backend.changed()).await;

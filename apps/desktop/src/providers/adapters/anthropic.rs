@@ -703,7 +703,7 @@ mod tests {
             ContentPart, ProjectedContent, ProjectedMessage, ProviderReplayState, Reasoning, Role,
             ToolCallContent, ToolDefinition, ToolResultContent,
         },
-        plugins::adapters::{ToolNames, collect_events, tests::invocation},
+        providers::adapters::{ToolNames, collect_events, tests::invocation},
     };
 
     fn names(invocation: &crate::model::ModelInvocation) -> ToolNames {

@@ -8,11 +8,10 @@ use serde_json::{Map, Value};
 use crate::{
     Error, Result,
     model::{
-        ContentPart, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage, PromptSpec,
-        ProviderReplayState, Reasoning, Role, ToolCallContent, ToolDefinition, ToolResultContent,
-        joined_text, parse_token_count,
+        CatalogModel, ContentPart, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
+        PromptSpec, ProviderReplayState, Reasoning, Role, ToolCallContent, ToolDefinition,
+        ToolResultContent, joined_text, parse_token_count,
     },
-    plugins::PluginModelDescriptor,
     protocol::{prost_json, prost_struct, proto::inference::v1 as pb, try_json_struct_from_str},
 };
 
@@ -30,7 +29,7 @@ pub(crate) fn project(
     input: &pb::InferenceStreamRequest,
     model_id: &str,
     configured_context_window_tokens: Option<u64>,
-    models: &[PluginModelDescriptor],
+    models: &[CatalogModel],
 ) -> Result<ModelRequest> {
     let model = project_model(input, model_id, configured_context_window_tokens)?;
     let instructions = Instructions::collect(&input.messages)?;
@@ -93,7 +92,7 @@ fn project_model(
 
 fn project_tools(
     input: &pb::InferenceStreamRequest,
-    models: &[PluginModelDescriptor],
+    models: &[CatalogModel],
 ) -> Vec<ToolDefinition> {
     input
         .tools
@@ -296,7 +295,7 @@ fn assistant_content(
 fn subagent_models_task_description(
     name: &str,
     description: &str,
-    models: &[PluginModelDescriptor],
+    models: &[CatalogModel],
 ) -> String {
     if models.is_empty() || !is_task_tool(name) {
         return description.to_owned();

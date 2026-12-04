@@ -1,17 +1,17 @@
-import { createMotion, effect, platform, Scroll, signal, Text, token, View } from "nsh";
+import { effect, platform, Scroll, signal, Text, token, View } from "nsh";
 import { Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
 import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { motion } from "../ui/motion";
 import { NavigationGroup, NavigationItem, Surface } from "../ui/Surface";
 import type { Appearance } from "../ui/appearance";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
 import { Plugins, type PluginCatalog, type PluginViewTarget } from "./Plugins";
+import { Providers, type CustomProvidersCatalog } from "./Providers";
 import { SystemSettings } from "./SystemSettings";
 import {
   createTakeoverController,
@@ -39,7 +39,7 @@ export interface ModelPreferences {
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
 }
 
-export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; onWindow?: (window: WindowRef) => void }) {
+export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
   const syncWindowPresence = (presence: "open" | "closed") =>
@@ -92,10 +92,10 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
   // install action and the two are mutually exclusive.
   const pluginView = signal<PluginViewTarget | null>(null);
   const installOpen = signal(false);
+  const selectedProviderId = signal<string | null>(null);
+  const addProviderOpen = signal(false);
+  const providersRefresh = signal(0);
   const takeoverController = createTakeoverController(props.takeover);
-  const reveal = createMotion({
-    enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
-  });
   const title = () =>
     page() === "plugins" ? t("nav.plugins")
       : page() === "calls" ? t("nav.calls")
@@ -107,6 +107,10 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
     if (next !== "plugins") {
       pluginView.set(null);
       installOpen.set(false);
+    }
+    if (next !== "providers") {
+      selectedProviderId.set(null);
+      addProviderOpen.set(false);
     }
     page.set(next);
   };
@@ -139,7 +143,11 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
               label={t("nav.providers")}
               icon="layers"
               selected={page() === "providers"}
-              onPress={() => go("providers")}
+              onPress={() => {
+                selectedProviderId.set(null);
+                addProviderOpen.set(false);
+                go("providers");
+              }}
             />
             <NavigationGroup label={t("nav.settings")} />
             <NavigationItem
@@ -162,6 +170,23 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
       <View class="min-w-0 flex-1 px-4 pb-4 pt-[env(safe-area-inset-top)]">
         <View class="min-h-16 flex-row items-center justify-between gap-4 pb-3 pl-1" style={{ paddingRight: titleBar().right }} desktop={{ windowDrag: true }}>
           <Text role="header" class="text-2xl font-semibold text-foreground">{title()}</Text>
+          <If when={page() === "providers" && selectedProviderId() === null}>
+            <View class="flex-row items-center gap-2">
+              <Button
+                accessibilityLabel={t("providers.add.open")}
+                testID="providers-add-open"
+                onPress={() => addProviderOpen.set(true)}
+              >
+                <Icon name="plus" size={14} color={token("card-foreground")} />
+                <Text class="text-sm text-card-foreground">{t("providers.add.open")}</Text>
+              </Button>
+              <IconButton
+                label={t("common.refresh")}
+                icon="↻"
+                onPress={() => providersRefresh.update((n) => n + 1)}
+              />
+            </View>
+          </If>
           <If when={page() === "plugins" && pluginView() === null && canInstallPlugin()}>
             <Button
               accessibilityLabel={t("plugins.install.open")}
@@ -203,13 +228,15 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
           />
         </If>
         <If when={page() === "providers"}>
-          <Scroll class="min-h-0 flex-1" contentClass="grow gap-4 pb-4">
-            <TakeoverBanner controller={takeoverController} />
-            <View class="min-h-64 flex-1 items-center justify-center gap-2 rounded-(--radius-lg) border border-dashed border-border p-8" style={reveal.style}>
-              <Text role="header" class="text-base font-semibold text-foreground">{t("providers.empty.title")}</Text>
-              <Text class="max-w-md text-center text-sm text-muted-foreground">{t("providers.empty.body")}</Text>
-            </View>
-          </Scroll>
+          <Providers
+            catalog={props.providers}
+            takeover={takeoverController}
+            selectedId={selectedProviderId}
+            onSelectId={(id) => selectedProviderId.set(id)}
+            addOpen={addProviderOpen}
+            onAddOpenChange={(open) => addProviderOpen.set(open)}
+            refreshTick={providersRefresh}
+          />
         </If>
       </View>
 

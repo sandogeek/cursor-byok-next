@@ -29,12 +29,15 @@ use crate::{
         run_ready,
         subagent_models::{self, ByokModel},
     },
-    model::{ModelInvocation, ModelLatency},
-    plugins::{ADAPTER_ID_PREFIX, PluginHost, PluginModelDescriptor},
+    model::{
+        ADAPTER_ID_PREFIX, CUSTOM_MODEL_ID_PREFIX, CatalogModel, ModelInvocation, ModelLatency,
+    },
+    plugins::PluginHost,
     protocol::{
         self,
         proto::{agent::v1 as agent, inference::v1 as pb},
     },
+    providers::ProviderStore,
     saturating,
 };
 
@@ -70,6 +73,7 @@ pub(crate) struct InferenceService {
     pending: Arc<Mutex<HashMap<String, RouteDecision>>>,
     changed: Arc<Notify>,
     plugins: PluginHost,
+    providers: ProviderStore,
     knowledge: KnowledgeService,
     calls: CallStore,
 }
@@ -189,6 +193,7 @@ impl Drop for Subscription {
 struct ServeContext {
     output: Arc<OutputHub>,
     plugins: PluginHost,
+    providers: ProviderStore,
     calls: CallStore,
     run_id: String,
     conversation_id: String,
@@ -200,13 +205,19 @@ struct ServeContext {
 }
 
 impl InferenceService {
-    /// The service over the plugin host, the rule store and the call log.
-    pub fn new(plugins: PluginHost, knowledge: KnowledgeService, calls: CallStore) -> Self {
+    /// The service over the plugin host, custom providers, the rule store and the call log.
+    pub fn new(
+        plugins: PluginHost,
+        providers: ProviderStore,
+        knowledge: KnowledgeService,
+        calls: CallStore,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::default(),
             changed: Arc::new(Notify::new()),
             plugins,
+            providers,
             knowledge,
             calls,
         }
@@ -338,7 +349,14 @@ impl InferenceService {
                 "RunInference conversation ID is required".into(),
             ));
         }
-        let configured = self.plugins.model(model_id).await?;
+        let configured = match self.providers.model(model_id) {
+            Some(model) => Some(model),
+            None => self
+                .plugins
+                .model(model_id)
+                .await?
+                .map(|model| CatalogModel::from(&model)),
+        };
         let (model_id, configured) = match configured {
             Some(config) => (model_id.to_string(), Some(config)),
             None => match self.resolve_by_display_name(model_id).await? {
@@ -355,7 +373,9 @@ impl InferenceService {
             },
         };
         let model_id = model_id.as_str();
-        let local = configured.is_some() || model_id.starts_with(ADAPTER_ID_PREFIX);
+        let local = configured.is_some()
+            || model_id.starts_with(ADAPTER_ID_PREFIX)
+            || model_id.starts_with(CUSTOM_MODEL_ID_PREFIX);
         let route = if local {
             tracing::info!(
                 request_id,
@@ -368,6 +388,7 @@ impl InferenceService {
                 ServeContext {
                     output: run.output_hub(),
                     plugins: self.plugins.clone(),
+                    providers: self.providers.clone(),
                     calls: self.calls.clone(),
                     run_id: request_id.into(),
                     conversation_id: request.conversation_id.clone(),
@@ -419,11 +440,15 @@ impl InferenceService {
         self.state.lock().remove(request_id);
     }
 
-    async fn resolve_by_display_name(
-        &self,
-        requested: &str,
-    ) -> Result<Option<PluginModelDescriptor>> {
-        let models = self.plugins.configured_models().await;
+    async fn resolve_by_display_name(&self, requested: &str) -> Result<Option<CatalogModel>> {
+        let mut models = self.providers.configured_models();
+        models.extend(
+            self.plugins
+                .configured_models()
+                .await
+                .iter()
+                .map(CatalogModel::from),
+        );
         let hash = {
             let byok = byok_models(&models);
             match subagent_models::resolve(&byok, requested) {
@@ -437,7 +462,7 @@ impl InferenceService {
 
 /// The borrowed view [`subagent_models::resolve`] needs, so resolving a Task
 /// model clones no descriptors.
-fn byok_models(models: &[PluginModelDescriptor]) -> Vec<ByokModel<'_>> {
+fn byok_models(models: &[CatalogModel]) -> Vec<ByokModel<'_>> {
     models
         .iter()
         .map(|model| ByokModel {
@@ -646,6 +671,7 @@ async fn serve(
     let ServeContext {
         output,
         plugins,
+        providers,
         calls,
         run_id,
         conversation_id,
@@ -659,6 +685,7 @@ async fn serve(
     tokio::pin!(handshake);
     let Some(models) = load_models(
         &plugins,
+        &providers,
         &cancellation,
         handshake.as_mut(),
         &state,
@@ -712,7 +739,9 @@ async fn serve(
             break;
         };
         if loop_state
-            .handle(&run_setup, &plugins, &calls, &knowledge, message)
+            .handle(
+                &run_setup, &plugins, &providers, &calls, &knowledge, message,
+            )
             .await
         {
             break;
@@ -725,19 +754,24 @@ async fn serve(
     }
 }
 
-/// Loads the plugin catalog, or expires an unsubscribed run if the handshake
+/// Loads the combined catalog, or expires an unsubscribed run if the handshake
 /// deadline or cancellation wins first.
 async fn load_models(
     plugins: &PluginHost,
+    providers: &ProviderStore,
     cancellation: &CancellationToken,
     handshake: impl Future<Output = ()>,
     state: &Mutex<HashMap<String, InferenceRoute>>,
     run_id: &str,
     run: &Weak<Run>,
-) -> Option<Vec<PluginModelDescriptor>> {
+) -> Option<Vec<CatalogModel>> {
     tokio::select! {
         biased;
-        models = plugins.configured_models() => Some(models),
+        plugin_models = plugins.configured_models() => {
+            let mut combined = providers.configured_models();
+            combined.extend(plugin_models.iter().map(CatalogModel::from));
+            Some(combined)
+        }
         () = cancellation.cancelled() => {
             expire_upgraded(state, run_id, run);
             None
@@ -794,6 +828,7 @@ impl LoopState {
         &mut self,
         setup: &RunSetup<'_>,
         plugins: &PluginHost,
+        providers: &ProviderStore,
         calls: &CallStore,
         knowledge: &KnowledgeService,
         message: pb::RunInferenceClientMessage,
@@ -807,7 +842,7 @@ impl LoopState {
                 false
             }
             Some(Message::InvokeModel(invoke)) => {
-                self.start_invocation(setup, plugins, calls, setup.models, invoke)
+                self.start_invocation(setup, plugins, providers, calls, setup.models, invoke)
                     .await;
                 false
             }
@@ -876,8 +911,9 @@ impl LoopState {
         &mut self,
         setup: &RunSetup<'_>,
         plugins: &PluginHost,
+        providers: &ProviderStore,
         calls: &CallStore,
-        models: &[PluginModelDescriptor],
+        models: &[CatalogModel],
         invoke: pb::RunInferenceInvokeModel,
     ) {
         let id = invoke.invocation_id.clone();
@@ -919,6 +955,7 @@ impl LoopState {
         let recorder = start_recorder(setup, calls, &id, self.provider_call_index, &request).await;
         self.tasks.spawn(serve_invocation(InvocationJob {
             plugins: plugins.clone(),
+            providers: providers.clone(),
             output: Arc::clone(&self.output),
             invocations: Arc::clone(&self.invocations),
             cancellation,
@@ -986,7 +1023,7 @@ struct RunSetup<'a> {
     run_id: &'a str,
     conversation_id: &'a str,
     model_id: &'a str,
-    models: &'a [PluginModelDescriptor],
+    models: &'a [CatalogModel],
     model: Option<&'a LocalModel>,
 }
 
@@ -1152,7 +1189,7 @@ fn overflow_response(message: &str) -> Option<pb::InferenceStreamResponse> {
 
 fn resolve_subagent_models(
     resolve: pb::RunInferenceResolveSubagentModels,
-    models: &[PluginModelDescriptor],
+    models: &[CatalogModel],
 ) -> pb::RunInferenceSubagentModelsResolved {
     let byok = byok_models(models);
     let resolved = resolve
@@ -1184,6 +1221,7 @@ fn resolve_subagent_models(
 /// and the task agree on one shape instead of seven positional arguments.
 struct InvocationJob {
     plugins: PluginHost,
+    providers: ProviderStore,
     output: Arc<OutputHub>,
     invocations: Arc<Mutex<HashMap<String, CancellationToken>>>,
     cancellation: CancellationToken,
@@ -1195,6 +1233,7 @@ struct InvocationJob {
 async fn serve_invocation(job: InvocationJob) {
     let InvocationJob {
         plugins,
+        providers,
         output,
         invocations,
         cancellation,
@@ -1205,7 +1244,11 @@ async fn serve_invocation(job: InvocationJob) {
     let id = invocation.call_id.clone();
     let model = invocation.request.model.model_id.clone();
     let _cancel_on_drop = recorder.cancel_on_drop();
-    let mut stream = plugins.stream_model(invocation, cancellation.clone(), Some(recorder.clone()));
+    let mut stream = if model.starts_with(CUSTOM_MODEL_ID_PREFIX) {
+        providers.stream_model(invocation, cancellation.clone(), Some(recorder.clone()))
+    } else {
+        plugins.stream_model(invocation, cancellation.clone(), Some(recorder.clone()))
+    };
     let mut encoder = ResponseEncoder::new(model, format!("msg_{}", uuid::Uuid::new_v4()));
     let mut error = None;
     // One invocation response per provider event except usage, which sends a

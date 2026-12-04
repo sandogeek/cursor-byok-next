@@ -35,6 +35,17 @@ pub struct PluginRequestUrl {
 /// A model id that is not a plugin id is reported as its own model under a
 /// `plugin://` URL built from the id itself.
 pub fn plugin_request_url(model_id: &str) -> PluginRequestUrl {
+    if let Some(rest) = model_id.strip_prefix(crate::model::CUSTOM_MODEL_ID_PREFIX)
+        && let Some((provider, model)) = rest.split_once('/')
+        && !provider.is_empty()
+        && !model.is_empty()
+    {
+        return PluginRequestUrl {
+            model: model.to_owned(),
+            provider: "custom".into(),
+            url: format!("custom://{provider}"),
+        };
+    }
     crate::model::parse_model_id(model_id).map_or_else(
         || PluginRequestUrl {
             model: model_id.to_owned(),
@@ -64,5 +75,13 @@ mod tests {
             request.url,
             "plugin://dev.cursorbyoknext.plugins.magpie/magpie"
         );
+    }
+
+    #[test]
+    fn custom_request_url_uses_custom_scheme_and_provider() {
+        let request = plugin_request_url("custom:prov-1/openai/gpt-5");
+        assert_eq!(request.model, "openai/gpt-5");
+        assert_eq!(request.provider, "custom");
+        assert_eq!(request.url, "custom://prov-1");
     }
 }

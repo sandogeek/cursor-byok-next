@@ -1,4 +1,4 @@
-//! Plugin protocol adapters: request bodies, HTTP/SSE, and normalized events.
+//! Shared protocol adapters: request bodies, HTTP/SSE, and normalized events.
 
 mod anthropic;
 mod chat;
@@ -8,13 +8,15 @@ mod tools;
 use std::{borrow::Cow, collections::HashMap, time::Duration};
 
 use futures_util::StreamExt;
-use serde::Deserialize;
+use nsh_core::element::PropEnum;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use super::{Error, Result, host_calls::HostContext, invocation::InvocationState};
 use crate::{
+    Error, Result,
+    calls::CallRecorder,
     model::{
         ContentPart, ModelInvocation, ProjectedContent, ProjectedMessage, ProviderReplayState,
         Role, ToolCallContent, ToolResultContent, joined_text,
@@ -28,25 +30,22 @@ const REQUEST_TIMEOUT: Duration = Duration::from_hours(1);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(30);
 const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
 pub enum ProtocolKind {
+    #[default]
+    #[prop(rename = "openai-chat")]
+    #[serde(rename = "openai-chat")]
     OpenAiChat,
+    #[prop(rename = "openai-responses")]
+    #[serde(rename = "openai-responses")]
     OpenAiResponses,
+    #[prop(rename = "anthropic")]
+    #[serde(rename = "anthropic")]
     Anthropic,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ProtocolStreamInput {
-    protocol: String,
-    url: String,
-    model: String,
-    #[serde(default)]
-    headers: HashMap<String, String>,
-}
-
 impl ProtocolKind {
-    fn parse(value: &str) -> Result<Self> {
+    pub fn parse(value: &str) -> Result<Self> {
         match value {
             "openai-chat" => Ok(Self::OpenAiChat),
             "openai-responses" => Ok(Self::OpenAiResponses),
@@ -63,61 +62,66 @@ impl ProtocolKind {
     }
 }
 
+pub(crate) struct PreparedBody {
+    pub body_text: String,
+    pub headers: HashMap<String, String>,
+    pub(crate) tool_names: ToolNames,
+}
+
 #[cfg(test)]
-pub(super) fn responses_body_for_test(model: &str, invocation: &ModelInvocation) -> Result<Value> {
+pub(crate) fn responses_body_for_test(model: &str, invocation: &ModelInvocation) -> Result<Value> {
     let tool_names = ToolNames::new(invocation);
     responses::build_body(model, invocation, &tool_names)
 }
 
-pub(super) async fn stream(
-    host: &HostContext,
-    invocation: &InvocationState,
-    params: Value,
-) -> Result<Value> {
-    let input: ProtocolStreamInput = serde_json::from_value(params)
-        .map_err(|error| Error::Protocol(format!("invalid protocol.stream params: {error}")))?;
-    let protocol = ProtocolKind::parse(&input.protocol)?;
-    let model = invocation.model()?;
-    let tool_names = ToolNames::new(model);
+pub(crate) fn prepare_stream_request(
+    protocol: ProtocolKind,
+    model_name: &str,
+    invocation: &ModelInvocation,
+    extra_headers: HashMap<String, String>,
+) -> Result<PreparedBody> {
+    let tool_names = ToolNames::new(invocation);
     let body = match protocol {
-        ProtocolKind::OpenAiChat => chat::build_body(&input.model, model, &tool_names)?,
-        ProtocolKind::OpenAiResponses => responses::build_body(&input.model, model, &tool_names)?,
-        ProtocolKind::Anthropic => anthropic::build_body(&input.model, model, &tool_names)?,
+        ProtocolKind::OpenAiChat => chat::build_body(model_name, invocation, &tool_names)?,
+        ProtocolKind::OpenAiResponses => {
+            responses::build_body(model_name, invocation, &tool_names)?
+        }
+        ProtocolKind::Anthropic => anthropic::build_body(model_name, invocation, &tool_names)?,
     };
     let body_text = serde_json::to_string(&body)?;
     let mut headers = HashMap::from([
         ("accept".into(), "text/event-stream".into()),
         ("content-type".into(), "application/json".into()),
     ]);
-    for (name, value) in input.headers {
+    for (name, value) in extra_headers {
         headers.insert(name, value);
     }
     for (name, value) in protocol.extra_headers() {
         headers.insert((*name).into(), (*value).into());
     }
-    let (builder, recorder) = host
-        .prepare_request(
-            invocation,
-            &input.url,
-            reqwest::Method::POST,
-            &headers,
-            Some(&body_text),
-        )
-        .await?;
-    let cancellation = invocation.child_cancellation();
-    let mut response = send_cancellable(builder, &cancellation).await?;
+    Ok(PreparedBody {
+        body_text,
+        headers,
+        tool_names,
+    })
+}
+
+pub(crate) async fn execute_stream(
+    protocol: ProtocolKind,
+    tool_names: ToolNames,
+    builder: reqwest::RequestBuilder,
+    cancellation: &CancellationToken,
+    recorder: Option<&CallRecorder>,
+    mut emit: impl FnMut(ModelEvent),
+) -> Result<()> {
+    let mut response = send_cancellable(builder, cancellation).await?;
     let status = response.status().as_u16();
-    if let Some(recorder) = &recorder {
+    if let Some(recorder) = recorder {
         recorder.response_headers(status).await;
     }
     if !(200..300).contains(&status) {
-        let body = read_error_body(
-            &mut response,
-            &cancellation,
-            recorder.as_ref(),
-            ERROR_BODY_TIMEOUT,
-        )
-        .await?;
+        let body =
+            read_error_body(&mut response, cancellation, recorder, ERROR_BODY_TIMEOUT).await?;
         return Err(Error::HttpStatus { status, body });
     }
     let mut parser: Box<dyn ProtocolParser> = match protocol {
@@ -125,16 +129,9 @@ pub(super) async fn stream(
         ProtocolKind::OpenAiResponses => Box::new(responses::Parser::new(tool_names)),
         ProtocolKind::Anthropic => Box::new(anthropic::Parser::new(tool_names)),
     };
-    read_sse(
-        response,
-        &cancellation,
-        recorder.as_ref(),
-        parser.as_mut(),
-        |event| invocation.emit(event),
-    )
-    .await?;
-    parser.finish(&mut |event| invocation.emit(event))?;
-    Ok(Value::Null)
+    read_sse(response, cancellation, recorder, parser.as_mut(), &mut emit).await?;
+    parser.finish(&mut emit)?;
+    Ok(())
 }
 
 trait ProtocolParser: Send {
@@ -535,7 +532,7 @@ fn truncated_tool_name(name: &str) -> String {
 /// accept. The provider only ever sees the alias; events sent back to Cursor
 /// carry the original name.
 #[derive(Clone, Debug, Default)]
-pub(super) struct ToolNames {
+pub(crate) struct ToolNames {
     by_name: HashMap<String, String>,
     by_alias: HashMap<String, String>,
 }
@@ -664,8 +661,8 @@ mod tests {
         ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
         PromptSpec, ProviderReplayState, Role, ToolCallContent, ToolDefinition, ToolResultContent,
     };
-    use crate::plugins::adapters::{ToolNames, collect_events};
     use crate::provider::ModelEvent;
+    use crate::providers::adapters::{ToolNames, collect_events};
     use std::time::Duration;
     use tokio_util::sync::CancellationToken;
 

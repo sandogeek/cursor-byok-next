@@ -12,6 +12,9 @@
 
 use std::{fs, io, path::PathBuf, sync::OnceLock};
 
+mod atomic;
+pub(crate) use atomic::{write, write_with_mode};
+
 const DIRECTORY_NAME: &str = ".cursor-byok-next";
 
 /// The app's directory, created on first use, then reused for the process

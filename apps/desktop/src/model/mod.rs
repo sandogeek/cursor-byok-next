@@ -7,7 +7,19 @@ mod projection;
 mod token_count;
 mod tool;
 
-pub use id::{ADAPTER_ID_PREFIX, ModelId, model_id, parse_model_id};
+pub use id::{ADAPTER_ID_PREFIX, CUSTOM_MODEL_ID_PREFIX, ModelId, model_id, parse_model_id};
+
+/// Unified model descriptor advertised to Cursor's picker and local loop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogModel {
+    pub id: String,
+    pub model_id: String,
+    pub display_name: String,
+    pub description: Option<String>,
+    pub provider_type: String,
+    pub max_output_tokens: Option<u64>,
+    pub images: bool,
+}
 
 pub use inference::{
     ModelInvocation, ModelLatency, ModelRequest, ModelSpec, PromptSpec, Reasoning, Usage,

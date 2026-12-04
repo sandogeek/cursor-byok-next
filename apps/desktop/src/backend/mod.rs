@@ -39,6 +39,7 @@ use crate::{
         self,
         proto::{agent::v1 as agent, aiserver::v1 as ai, inference::v1 as inference},
     },
+    providers::ProviderStore,
 };
 
 pub struct Backend {
@@ -65,11 +66,13 @@ impl std::fmt::Debug for Backend {
 impl Backend {
     pub async fn start(
         plugins: PluginHost,
+        providers: ProviderStore,
         calls: CallStore,
         #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
     ) -> Result<Self> {
         Self::start_with(
             plugins,
+            providers,
             calls,
             crate::storage::data_subdir("rules")?,
             catalog::shared_settings()?,
@@ -81,22 +84,27 @@ impl Backend {
 
     async fn start_with(
         plugins: PluginHost,
+        providers: ProviderStore,
         calls: CallStore,
         rules_dir: std::path::PathBuf,
         catalog: Arc<catalog::CatalogSettings>,
         #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
     ) -> Result<Self> {
         let knowledge = KnowledgeService::with_root(rules_dir)?;
-        let inference = InferenceService::new(plugins.clone(), knowledge.clone(), calls);
+        let inference =
+            InferenceService::new(plugins.clone(), providers.clone(), knowledge.clone(), calls);
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let app = router(
-            plugins,
-            inference,
-            proxy,
-            knowledge,
-            catalog,
+            RouterServices {
+                plugins,
+                providers,
+                inference,
+                proxy,
+                knowledge,
+                catalog,
+            },
             addr,
             #[cfg(feature = "cursor-capture")]
             exchange_store,
@@ -235,15 +243,28 @@ pub(crate) fn provides(path: &str) -> bool {
     provided_paths().any(|owned| owned == path)
 }
 
-fn router(
+struct RouterServices {
     plugins: PluginHost,
+    providers: ProviderStore,
     inference: InferenceService,
     proxy: proxy::CursorProxy,
     knowledge: KnowledgeService,
     catalog: Arc<catalog::CatalogSettings>,
+}
+
+fn router(
+    services: RouterServices,
     listen_addr: SocketAddr,
     #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
 ) -> Router {
+    let RouterServices {
+        plugins,
+        providers,
+        inference,
+        proxy,
+        knowledge,
+        catalog,
+    } = services;
     let router = inference_routes(Router::new())
         .merge(account_routes())
         .merge(catalog_routes())
@@ -267,6 +288,7 @@ fn router(
         .layer(Extension(knowledge))
         .layer(Extension(inference))
         .layer(Extension(plugins))
+        .layer(Extension(providers))
         .layer(Extension(catalog))
 }
 
@@ -495,18 +517,24 @@ pub(crate) fn router_for_test(
     // The store owns the file for the test's lifetime, so the directory has to
     // outlive this function.
     let directory = tempfile::tempdir().expect("temporary call store").keep();
+    let providers =
+        ProviderStore::at(directory.join("providers.json")).expect("temporary provider store");
     let inference = InferenceService::new(
         plugins.clone(),
+        providers.clone(),
         knowledge.clone(),
         CallStore::at(directory.join("calls.db")),
     );
     let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
     router(
-        plugins,
-        inference,
-        proxy,
-        knowledge,
-        Arc::new(catalog),
+        RouterServices {
+            plugins,
+            providers,
+            inference,
+            proxy,
+            knowledge,
+            catalog: Arc::new(catalog),
+        },
         "127.0.0.1:0".parse().expect("loopback test address"),
         #[cfg(feature = "cursor-capture")]
         None,
@@ -802,13 +830,21 @@ mod tests {
     async fn start_without_a_store_uses_memory_and_serves_the_debug_ui() {
         let root = tempfile::tempdir().unwrap();
         let plugins = PluginHost::for_test(root.path()).unwrap();
+        let providers = ProviderStore::at(root.path().join("providers.json")).unwrap();
         let calls = CallStore::at(root.path().join("calls.db"));
         let catalog = Arc::new(catalog::CatalogSettings::at(
             root.path().join("catalog.json"),
         ));
-        let backend = Backend::start_with(plugins, calls, root.path().join("rules"), catalog, None)
-            .await
-            .unwrap();
+        let backend = Backend::start_with(
+            plugins,
+            providers,
+            calls,
+            root.path().join("rules"),
+            catalog,
+            None,
+        )
+        .await
+        .unwrap();
         let url = format!("http://{}/__debuger__/", backend.addr());
         let response = reqwest::Client::new().get(&url).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);

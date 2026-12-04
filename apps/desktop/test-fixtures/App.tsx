@@ -5,11 +5,15 @@ import type {
   CallDetail,
   CallsSnapshot,
   DesktopState,
+  FetchedModelView,
   HarnessState,
   ModelsState,
   PluginCommandResult,
   PluginPackagePreview,
   PluginSnapshot,
+  ProtocolKind,
+  ProviderCreateResult,
+  ProvidersSnapshot,
 } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
@@ -103,6 +107,66 @@ const models = {
   snapshot: () => host.call<ModelsState>("models.snapshot"),
   setDefaultContext: (preset: string) => host.call<ModelsState>("models.setDefaultContext", { preset }),
 };
+const providers = {
+  snapshot: () => host.call<ProvidersSnapshot>("providers.snapshot"),
+  createProvider: (
+    name: string,
+    baseUrl: string,
+    protocol: ProtocolKind,
+    initialKeyLabel?: string | null,
+    initialKeySecret?: string | null,
+  ) =>
+    host.call<ProviderCreateResult>("providers.createProvider", {
+      name,
+      baseUrl,
+      protocol,
+      initialKeyLabel: initialKeyLabel ?? null,
+      initialKeySecret: initialKeySecret ?? null,
+    }),
+  updateProvider: (providerId: string, name: string, baseUrl: string, protocol: ProtocolKind) =>
+    host.call<ProvidersSnapshot>("providers.updateProvider", { providerId, name, baseUrl, protocol }),
+  setProviderEnabled: (providerId: string, enabled: boolean) =>
+    host.call<ProvidersSnapshot>("providers.setProviderEnabled", { providerId, enabled }),
+  deleteProvider: (providerId: string) =>
+    host.call<ProvidersSnapshot>("providers.deleteProvider", { providerId }),
+  addKey: (providerId: string, label: string, secret: string) =>
+    host.call<ProvidersSnapshot>("providers.addKey", { providerId, label, secret }),
+  updateKey: (providerId: string, keyId: string, label: string, secret?: string | null) =>
+    host.call<ProvidersSnapshot>("providers.updateKey", {
+      providerId,
+      keyId,
+      label,
+      secret: secret ?? null,
+    }),
+  setKeyEnabled: (providerId: string, keyId: string, enabled: boolean) =>
+    host.call<ProvidersSnapshot>("providers.setKeyEnabled", { providerId, keyId, enabled }),
+  removeKey: (providerId: string, keyId: string) =>
+    host.call<ProvidersSnapshot>("providers.removeKey", { providerId, keyId }),
+  addModels: (providerId: string, modelsJson: string) =>
+    host.call<ProvidersSnapshot>("providers.addModels", { providerId, modelsJson }),
+  updateModel: (
+    providerId: string,
+    modelId: string,
+    displayName: string,
+    protocol: ProtocolKind | null,
+    images: boolean,
+    maxOutputTokens?: number | null,
+  ) =>
+    host.call<ProvidersSnapshot>("providers.updateModel", {
+      providerId,
+      modelId,
+      displayName,
+      protocol,
+      images,
+      maxOutputTokens: maxOutputTokens ?? null,
+    }),
+  setModelEnabled: (providerId: string, modelId: string, enabled: boolean) =>
+    host.call<ProvidersSnapshot>("providers.setModelEnabled", { providerId, modelId, enabled }),
+  removeModel: (providerId: string, modelId: string) =>
+    host.call<ProvidersSnapshot>("providers.removeModel", { providerId, modelId }),
+  fetchModels: (providerId: string) =>
+    host.call<FetchedModelView[]>("providers.fetchModels", { providerId }),
+};
 
 void Promise.all([
   restoreAppearance().then(async (appearance) => {
@@ -112,7 +176,7 @@ void Promise.all([
   desktop.snapshot(),
 ]).then(([, , desktopState]) => {
   let window: WindowRef | undefined;
-  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} trayIcon={trayIcon} silentStart={desktopState.silentStart} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} silentStart={desktopState.silentStart} onWindow={(value) => { window = value; }} />);
   if (!desktopState.silentStart) window?.focus();
   host.on("tray.open", () => window?.focus());
   host.on("window.minimize", () => window?.minimize());

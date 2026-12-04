@@ -25,7 +25,10 @@ use super::{
     plugin_fs::PluginFs,
     wire,
 };
-use crate::calls::CallRecorder;
+use crate::{
+    calls::CallRecorder,
+    providers::adapters::{self, ProtocolKind},
+};
 
 /// Per-request deadline for a plugin's unary `fetch` calls. The worker's own
 /// unary invocation deadline is longer, so a hanging upstream reports as a
@@ -55,6 +58,16 @@ const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub(super) type ViewEmitter = Arc<dyn Fn(&str, &str, Value) -> Result<()> + Send + Sync>;
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProtocolStreamInput {
+    protocol: String,
+    url: String,
+    model: String,
+    #[serde(default)]
+    headers: HashMap<String, String>,
+}
 
 /// The payload label used in `HostCall` argument errors.
 const HOST_CALL: &str = "plugin host call";
@@ -198,6 +211,39 @@ impl HostContext {
     /// Dispatches one native capability call. An unknown method is a protocol error:
     /// the worker SDK and this side ship together, so a mismatch is a bug rather
     /// than a plugin's mistake.
+    pub(super) async fn stream_protocol(
+        &self,
+        invocation: &InvocationState,
+        params: Value,
+    ) -> Result<Value> {
+        let input: ProtocolStreamInput = serde_json::from_value(params)
+            .map_err(|error| Error::Protocol(format!("invalid protocol.stream params: {error}")))?;
+        let protocol = ProtocolKind::parse(&input.protocol)?;
+        let model = invocation.model()?;
+        let prepared =
+            adapters::prepare_stream_request(protocol, &input.model, model, input.headers)?;
+        let (builder, recorder) = self
+            .prepare_request(
+                invocation,
+                &input.url,
+                reqwest::Method::POST,
+                &prepared.headers,
+                Some(&prepared.body_text),
+            )
+            .await?;
+        let cancellation = invocation.child_cancellation();
+        adapters::execute_stream(
+            protocol,
+            prepared.tool_names,
+            builder,
+            &cancellation,
+            recorder.as_ref(),
+            |event| invocation.emit(event),
+        )
+        .await?;
+        Ok(Value::Null)
+    }
+
     pub(super) async fn call(
         &self,
         invocation: &InvocationState,

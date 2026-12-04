@@ -183,6 +183,7 @@ async fn the_last_subscription_cancels_a_disconnected_run_after_its_grace_period
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -218,6 +219,7 @@ async fn pending_route_is_shared_by_retries_and_followups_but_not_unrelated_ids(
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -248,6 +250,7 @@ async fn failed_or_cancelled_route_wakes_followers_and_allows_fresh_start() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -289,6 +292,7 @@ async fn wait_route_times_out_when_no_bidi_append_arrives() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -308,6 +312,7 @@ async fn a_local_run_without_a_subscriber_expires_after_the_handshake() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -340,6 +345,7 @@ async fn subscribing_before_the_handshake_deadline_keeps_the_run() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -366,6 +372,7 @@ async fn finishing_an_unsubscribed_run_forgets_its_route() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -425,10 +432,7 @@ fn plugin_run_message() -> pb::RunInferenceClientMessage {
 
 const SERVED_MODEL_ID: &str = "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model";
 
-fn run_setup<'a>(
-    model: Option<&'a LocalModel>,
-    models: &'a [PluginModelDescriptor],
-) -> RunSetup<'a> {
+fn run_setup<'a>(model: Option<&'a LocalModel>, models: &'a [CatalogModel]) -> RunSetup<'a> {
     RunSetup {
         run_id: "run",
         conversation_id: "conversation",
@@ -672,6 +676,7 @@ async fn a_run_ready_frame_names_the_plugin_id_the_run_serves() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -721,6 +726,7 @@ async fn official_models_do_not_create_call_records() {
     let store = CallStore::at(root.path().join("calls.db"));
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         store.clone(),
     );
@@ -766,6 +772,7 @@ async fn idle_run_emits_server_heartbeats_without_polluting_replay_history() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
         PluginHost::for_test(root.path()).unwrap(),
+        ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
@@ -1194,7 +1201,7 @@ fn openai_responses_encrypted_reasoning_survives_two_turn_round_trip() {
     };
 
     let projected = project::project(&turn2_request, "plugin:p/w/gpt-5", None, &[]).unwrap();
-    let body = crate::plugins::responses_body_for_test(
+    let body = crate::providers::adapters::responses_body_for_test(
         "gpt-5",
         &ModelInvocation {
             call_id: "call_2".into(),
@@ -1475,7 +1482,7 @@ fn u64_overflow_integers_in_tool_arguments_round_trip_verbatim() {
         ..Default::default()
     };
     let projected = project::project(&next_turn, "plugin:p/w/gpt-5", None, &[]).unwrap();
-    let body = crate::plugins::responses_body_for_test(
+    let body = crate::providers::adapters::responses_body_for_test(
         "gpt-5",
         &ModelInvocation {
             call_id: "call_2".into(),
@@ -1694,4 +1701,131 @@ async fn append_drains_acked_frames_after_gap_filler_is_cancelled() {
         receiver.try_recv().is_err(),
         "frame 2 must be delivered at most once"
     );
+}
+
+async fn spawn_mock_chat_server(sse: &'static str) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 8192];
+        let _ = socket.read(&mut buf).await.unwrap();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            sse.len(),
+            sse
+        );
+        socket.write_all(resp.as_bytes()).await.unwrap();
+    });
+    addr
+}
+
+async fn collect_custom_invocation_text(receiver: &mut mpsc::Receiver<Bytes>) -> String {
+    let mut text = String::new();
+    while let Some(bytes) = receiver.recv().await {
+        let frame: pb::RunInferenceServerMessage = protocol::decode_unary(&bytes).unwrap();
+        match frame.message {
+            Some(pb::run_inference_server_message::Message::InvocationResponse(resp)) => {
+                if let Some(pb::inference_stream_response::Response::TextPart(part)) =
+                    resp.response.and_then(|r| r.response)
+                {
+                    text.push_str(&part.text);
+                }
+            }
+            Some(pb::run_inference_server_message::Message::InvocationEnd(end)) => {
+                assert!(end.error.is_none(), "unexpected error: {:?}", end.error);
+                break;
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+#[tokio::test]
+async fn custom_provider_model_routes_to_local_inference_and_records_call() {
+    let addr = spawn_mock_chat_server(
+        "data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"pong\"},\"finish_reason\":null}]}\n\n\
+         data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}\n\n\
+         data: [DONE]\n\n",
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let providers = ProviderStore::at(root.path().join("providers.json")).unwrap();
+    let (pid, _) = providers
+        .create_provider(
+            "local-openai",
+            &format!("http://{addr}"),
+            crate::providers::ProtocolKind::OpenAiChat,
+            Some("k1"),
+            Some("sk-custom-secret-9999"),
+        )
+        .unwrap();
+    providers
+        .add_models(
+            &pid,
+            vec![crate::providers::AddModelInput {
+                id: "gpt-5".into(),
+                display_name: "GPT-5".into(),
+                protocol: None,
+                images: false,
+                max_output_tokens: None,
+            }],
+        )
+        .unwrap();
+    let full_id = format!("custom:{pid}/gpt-5");
+    let store = CallStore::at(root.path().join("calls.db"));
+    let service = InferenceService::new(
+        PluginHost::for_test(root.path()).unwrap(),
+        providers,
+        KnowledgeService::with_root(root.path().join("rules")).unwrap(),
+        store.clone(),
+    );
+    let run_request = pb::RunInferenceClientMessage {
+        message: Some(pb::run_inference_client_message::Message::RunRequest(
+            pb::RunInferenceRunRequest {
+                conversation_id: "conversation".into(),
+                requested_model: Some(pb::InferenceRequestedModel {
+                    model_id: full_id.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+    };
+    let InferenceRoute::Local(run) = service.begin("custom-run", &run_request).await.unwrap()
+    else {
+        panic!("custom model must start a local run");
+    };
+    let (mut receiver, _subscription) = service.subscribe("custom-run".into(), Arc::clone(&run));
+    run.append(0, run_request).await.unwrap();
+    let _ready = receiver.recv().await.unwrap();
+    run.append(
+        1,
+        pb::RunInferenceClientMessage {
+            message: Some(pb::run_inference_client_message::Message::InvokeModel(
+                pb::RunInferenceInvokeModel {
+                    invocation_id: "inv-custom-1".into(),
+                    request: Some(pb::InferenceStreamRequest {
+                        messages: vec![pb::InferenceCoreMessage {
+                            role: 1,
+                            content: Some(pb::inference_core_message::Content::Text("ping".into())),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(collect_custom_invocation_text(&mut receiver).await, "pong");
+    let snapshot = store.snapshot(50).await;
+    assert_eq!(snapshot.calls.len(), 1);
+    assert_eq!(snapshot.calls[0].provider_type, "custom");
+    assert_eq!(snapshot.calls[0].provider_url, format!("custom://{pid}"));
 }

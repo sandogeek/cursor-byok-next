@@ -1,7 +1,6 @@
 //! Native I/O bridge. JS handles stay on their owning VM thread.
 use super::host_module::{HostDone, HostError};
 use crate::plugins::{
-    adapters,
     host_calls::HostContext,
     invocation::{InvocationBudget, Pending},
 };
@@ -77,7 +76,7 @@ impl<'js> Bridge<'js> {
                         result = async {
                             let params = serde_json::from_str(&json).map_err(crate::Error::from)?;
                             let value = if method == "protocol.stream" {
-                                adapters::stream(&host, &invocation, params).await?
+                                host.stream_protocol(&invocation, params).await?
                             } else {
                                 host.call(&invocation, &method, params).await?
                             };

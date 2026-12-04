@@ -1,6 +1,6 @@
 import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, PluginPackagePreview, PluginSnapshot } from "cursor-byok-next/native";
+import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, PluginPackagePreview, PluginSnapshot, ProvidersSnapshot } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
 import trayIcon from "./tray.svg";
@@ -372,9 +372,72 @@ const models = {
   setDefaultContext: async () => ({ defaultContext: "200k" as const }),
 };
 
+const sampleProviders: ProvidersSnapshot = {
+  providers: [
+    {
+      id: "aihub-openai",
+      name: "aihub-openai",
+      baseUrl: "https://aihub.dog/v1",
+      host: "aihub.dog",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [
+        { id: "key-1", label: "主密钥", maskedSecret: "sk-12...abcd", enabled: true },
+        { id: "key-2", label: "备用密钥", maskedSecret: "sk-98...wxyz", enabled: true },
+      ],
+      models: [
+        { id: "gpt-5", displayName: "GPT-5", protocol: null, images: true, maxOutputTokens: null, enabled: true },
+        { id: "gpt-4.1", displayName: "GPT-4.1", protocol: "openai-responses", images: false, maxOutputTokens: 16384, enabled: true },
+        { id: "claude-sonnet-4", displayName: "Claude Sonnet 4", protocol: "anthropic", images: true, maxOutputTokens: null, enabled: false },
+      ],
+    },
+    {
+      id: "run-token",
+      name: "runToken",
+      baseUrl: "https://www.runtoken.ai/v1",
+      host: "www.runtoken.ai",
+      protocol: "openai-responses",
+      enabled: true,
+      keys: [
+        { id: "key-1", label: "默认", maskedSecret: "sk-j...m4nX", enabled: true },
+      ],
+      models: [
+        { id: "o3", displayName: "o3", protocol: null, images: false, maxOutputTokens: null, enabled: true },
+      ],
+    },
+    {
+      id: "copilot",
+      name: "Copilot",
+      baseUrl: "https://api.githubcopilot.com",
+      host: "api.githubcopilot.com",
+      protocol: "openai-chat",
+      enabled: false,
+      keys: [],
+      models: [],
+    },
+  ],
+};
+
+const providers = {
+  snapshot: async () => sampleProviders,
+  createProvider: async () => ({ providerId: "aihub-openai", snapshot: sampleProviders }),
+  updateProvider: async () => sampleProviders,
+  setProviderEnabled: async () => sampleProviders,
+  deleteProvider: async () => sampleProviders,
+  addKey: async () => sampleProviders,
+  updateKey: async () => sampleProviders,
+  setKeyEnabled: async () => sampleProviders,
+  removeKey: async () => sampleProviders,
+  addModels: async () => sampleProviders,
+  updateModel: async () => sampleProviders,
+  setModelEnabled: async () => sampleProviders,
+  removeModel: async () => sampleProviders,
+  fetchModels: async () => [],
+};
+
 void restoreLocale().then(() => {
   let window: WindowRef | undefined;
-  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
   window?.focus();
   host.on("tray.open", () => window?.focus());
 });
