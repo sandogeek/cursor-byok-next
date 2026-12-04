@@ -1,4 +1,4 @@
-import { Text, token, View, type JSX } from "nsh";
+import { Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
 import { colorMotion } from "./motion";
@@ -36,7 +36,7 @@ export function NavigationItem(props: {
       class={`min-h-9 flex-row items-center gap-2 rounded-(--radius) px-2.5 text-sidebar-foreground ${colorMotion} hover:bg-sidebar-accent/60 active:bg-sidebar-accent selected:bg-sidebar-accent selected:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40`}
     >
       <View class="h-5 w-5 items-center justify-center">
-        <Icon name={props.icon} color={props.selected ? token("sidebar-accent-foreground") : token("sidebar-foreground")} />
+        <Icon name={props.icon} tone={props.selected ? "sidebarActive" : "sidebar"} />
       </View>
       <Text class="flex-1 text-sm">{props.label}</Text>
       {props.badge}

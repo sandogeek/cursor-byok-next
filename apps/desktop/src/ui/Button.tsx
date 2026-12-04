@@ -1,6 +1,7 @@
 import { Text, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { Button as BaseButton } from "nsh/base";
+import { Icon, type IconName } from "./Icon";
 import { colorMotion, controlMotion } from "./motion";
 
 export interface ButtonProps {
@@ -34,7 +35,7 @@ export function Button(props: ButtonProps) {
 
 export function IconButton(props: {
   label: string;
-  icon: string;
+  icon: IconName;
   disabled?: boolean;
   loading?: boolean;
   onPress?: () => void;
@@ -47,7 +48,7 @@ export function IconButton(props: {
       onPress={props.onPress}
       class={`size-6 items-center justify-center rounded-(--radius) text-muted-foreground ${controlMotion} hover:bg-muted hover:text-foreground active:scale-95 active:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100`}
     >
-      <Text class="text-base">{props.loading ? "⋯" : props.icon}</Text>
+      <Icon name={props.loading ? "ellipsis" : props.icon} size="sm" tone="muted" />
     </BaseButton>
   );
 }

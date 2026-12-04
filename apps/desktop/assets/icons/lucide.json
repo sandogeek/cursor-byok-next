@@ -1,0 +1,17 @@
+{
+  "box": "box",
+  "chart": "chart-column",
+  "chevronDown": "chevron-down",
+  "chevronRight": "chevron-right",
+  "ellipsis": "ellipsis",
+  "eye": "eye",
+  "eyeOff": "eye-off",
+  "layers": "layers",
+  "list": "list",
+  "plugin": "plug",
+  "plus": "plus",
+  "refresh": "refresh-cw",
+  "search": "search",
+  "settings": "settings",
+  "trash": "trash"
+}

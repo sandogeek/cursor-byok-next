@@ -43,3 +43,7 @@ They are reference material for agents and are not part of the application build
 ## Runtime dependencies
 
 The remaining dependencies are crates from crates.io and NSH (MIT/Apache-2.0); `cargo install cargo-about` can list them with their licenses when a notice is required.
+
+## Development / build-time icon sources
+
+Standard UI icons in `apps/desktop/src/ui/icons.generated.ts` are synced from [`lucide-static`](https://github.com/lucide-icons/lucide) (ISC License) via `scripts/sync-icons.mjs`.

@@ -56,8 +56,9 @@ use self::plugins::{
     ResourceState as HostResourceState,
 };
 pub use self::providers::{
-    CustomProviderView, FetchedModelView, ProtocolKind, ProviderCreateResult, ProviderKeyView,
-    ProviderModelView, Providers, ProvidersSnapshot,
+    CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, ModelDetectionView,
+    ProtocolKind, ProviderCreateResult, ProviderKeyView, ProviderModelView, Providers,
+    ProvidersSnapshot,
 };
 
 /// The crate's UI set (`nsh.json` `"rust"`).

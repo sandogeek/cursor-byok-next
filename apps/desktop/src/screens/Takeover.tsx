@@ -1,4 +1,4 @@
-import { resource, signal, Text, token, View } from "nsh";
+import { resource, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { HarnessState } from "cursor-byok-next/native";
@@ -242,7 +242,7 @@ export function TakeoverDock(props: { controller: TakeoverController }) {
           class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 ${colorMotion} hover:bg-sidebar-accent/60 active:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring`}
         >
           <View class="h-5 w-5 shrink-0 items-center justify-center">
-            <Icon name="cursor" color={token("sidebar-foreground")} />
+            <Icon name="cursor" tone="sidebar" />
           </View>
           <View class="min-w-0 flex-1 gap-0.5">
             <View class="flex-row items-center gap-1.5">
@@ -256,7 +256,7 @@ export function TakeoverDock(props: { controller: TakeoverController }) {
             </Text>
           </View>
           <If when={!c.statusError() && !c.caReady()}>
-            <Icon name="chevronRight" size={14} color={token("muted-foreground")} />
+            <Icon name="chevronRight" size="sm" tone="muted" />
           </If>
         </BaseButton>
         <If when={!c.statusError() && c.caReady()}>
@@ -273,7 +273,7 @@ export function TakeoverDock(props: { controller: TakeoverController }) {
         <If when={c.statusError()}>
           <IconButton
             label={t("common.retry")}
-            icon="↻"
+            icon="refresh"
             loading={c.loading()}
             disabled={c.busy()}
             onPress={c.refresh}
@@ -377,7 +377,7 @@ export function TakeoverDialog(props: { controller: TakeoverController; onOpenSe
                 disabled={c.busy() || c.loading() || (!c.enabled() && !c.caReady())}
                 onChange={({ checked }) => c.requestToggle(checked)}
               />
-              <IconButton label={t("common.refresh")} icon="↻" loading={c.loading()} disabled={c.busy()} onPress={c.refresh} />
+              <IconButton label={t("common.refresh")} icon="refresh" loading={c.loading()} disabled={c.busy()} onPress={c.refresh} />
             </View>
           </Surface>
 

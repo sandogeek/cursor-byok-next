@@ -1,4 +1,4 @@
-import { effect, platform, Scroll, signal, Text, token, View } from "nsh";
+import { effect, platform, Scroll, signal, Text, View } from "nsh";
 import { Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
@@ -177,12 +177,12 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
                 testID="providers-add-open"
                 onPress={() => addProviderOpen.set(true)}
               >
-                <Icon name="plus" size={14} color={token("card-foreground")} />
+                <Icon name="plus" size="sm" tone="card" />
                 <Text class="text-sm text-card-foreground">{t("providers.add.open")}</Text>
               </Button>
               <IconButton
                 label={t("common.refresh")}
-                icon="↻"
+                icon="refresh"
                 onPress={() => providersRefresh.update((n) => n + 1)}
               />
             </View>
@@ -192,7 +192,7 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
               accessibilityLabel={t("plugins.install.open")}
               onPress={() => installOpen.set(true)}
             >
-              <Icon name="plus" size={14} color={token("card-foreground")} />
+              <Icon name="plus" size="sm" tone="card" />
               <Text class="text-sm text-card-foreground">{t("plugins.install.open")}</Text>
             </Button>
           </If>

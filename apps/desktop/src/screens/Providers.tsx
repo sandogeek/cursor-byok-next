@@ -1,25 +1,22 @@
-import { Scroll, Text, View, createMotion, effect, resource, signal, token } from "nsh";
+import { Scroll, Text, View, createMotion, effect, resource, signal } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
   CustomProviderView,
-  ProtocolKind,
   ProvidersSnapshot,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
-import { Field, SearchField } from "../ui/Field";
+import { SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
-import { SelectField } from "../ui/Select";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { motion } from "../ui/motion";
 import {
   ProviderDetail,
-  protocolOptions,
   protocolTitle,
   type CustomProvidersCatalog,
 } from "./ProviderDetail";
+import { ProviderAddDialog } from "./ProviderAddDialog";
 import { TakeoverBanner, type TakeoverController } from "./Takeover";
 
 export type { CustomProvidersCatalog };
@@ -91,7 +88,7 @@ function ProviderRow(props: {
           disabled={props.busy()}
           onChange={(ev) => props.onToggle(ev.checked)}
         />
-        <Icon name="chevronRight" size={14} color={token("muted-foreground")} />
+        <Icon name="chevronRight" size="sm" tone="muted" />
       </View>
     </View>
   );
@@ -121,14 +118,6 @@ export function Providers(props: {
   const busy = signal(false);
   const actionError = signal<string | null>(null);
 
-  // Add-provider dialog form signals
-  const addName = signal("");
-  const addBaseUrl = signal("");
-  const addProtocol = signal<ProtocolKind>("openai-chat");
-  const addKeyLabel = signal("");
-  const addKeySecret = signal("");
-  const addError = signal<string | null>(null);
-
   const reveal = createMotion({
     enter: {
       keyframes: [
@@ -147,20 +136,6 @@ export function Providers(props: {
       lastTick = tick;
       state.refetch();
     }
-  });
-
-  let wasAddOpen = false;
-  effect(() => {
-    const open = props.addOpen();
-    if (open && !wasAddOpen) {
-      addName.set("");
-      addBaseUrl.set("");
-      addProtocol.set("openai-chat");
-      addKeyLabel.set("");
-      addKeySecret.set("");
-      addError.set(null);
-    }
-    wasAddOpen = open;
   });
 
   const applySnapshot = (next: ProvidersSnapshot) => {
@@ -213,32 +188,6 @@ export function Providers(props: {
       applySnapshot(await props.catalog.setProviderEnabled(providerId, enabled));
     } catch (cause) {
       actionError.set(errorText(cause));
-    } finally {
-      busy.set(false);
-    }
-  };
-
-  const submitAdd = async () => {
-    const name = addName().trim();
-    const baseUrl = addBaseUrl().trim();
-    if (!name || !baseUrl || busy()) return;
-    const keyLabel = addKeyLabel().trim() || null;
-    const keySecret = addKeySecret().trim() || null;
-    busy.set(true);
-    addError.set(null);
-    try {
-      const created = await props.catalog.createProvider(
-        name,
-        baseUrl,
-        addProtocol(),
-        keyLabel,
-        keySecret,
-      );
-      applySnapshot(created.snapshot);
-      props.onAddOpenChange(false);
-      props.onSelectId(created.providerId);
-    } catch (cause) {
-      addError.set(errorText(cause));
     } finally {
       busy.set(false);
     }
@@ -332,8 +281,8 @@ export function Providers(props: {
                 >
                   <Icon
                     name={masked() ? "eyeOff" : "eye"}
-                    size={14}
-                    color={token("muted-foreground")}
+                    size="sm"
+                    tone="muted"
                   />
                   <Text class="text-xs text-muted-foreground">
                     {t("providers.mask.label")}
@@ -383,8 +332,8 @@ export function Providers(props: {
                     </Text>
                     <Icon
                       name={disabledExpanded() ? "chevronDown" : "chevronRight"}
-                      size={12}
-                      color={token("muted-foreground")}
+                      size="xs"
+                      tone="muted"
                     />
                   </BaseButton>
                   <If when={disabledExpanded()}>
@@ -410,61 +359,19 @@ export function Providers(props: {
         </Scroll>
       </If>
 
-      <Dialog
+      <ProviderAddDialog
         open={props.addOpen()}
-        title={t("providers.add.title")}
-        size="lg"
-        cancelLabel={t("common.cancel")}
-        confirmLabel={t("providers.add.submit")}
-        confirmLoading={busy()}
-        confirmDisabled={!addName().trim() || !addBaseUrl().trim() || busy()}
+        busy={() => busy()}
+        catalog={props.catalog}
+        onBusy={(next) => busy.set(next)}
         onCancel={() => props.onAddOpenChange(false)}
-        onConfirm={() => void submitAdd()}
-      >
-        <View class="gap-3">
-          <Field
-            label={t("providers.fields.name")}
-            value={addName()}
-            placeholder={t("providers.fields.namePlaceholder")}
-            testID="provider-add-name"
-            onChange={(value) => addName.set(value)}
-          />
-          <Field
-            label={t("providers.fields.baseUrl")}
-            value={addBaseUrl()}
-            placeholder={t("providers.fields.baseUrlPlaceholder")}
-            keyboardType="url"
-            testID="provider-add-base-url"
-            onChange={(value) => addBaseUrl.set(value)}
-          />
-          <SelectField
-            label={t("providers.fields.protocol")}
-            accessibilityLabel={t("providers.fields.protocol")}
-            testID="provider-add-protocol"
-            value={addProtocol()}
-            items={protocolOptions()}
-            onChange={(value) => addProtocol.set(value as ProtocolKind)}
-          />
-          <Field
-            label={t("providers.fields.keyLabel")}
-            value={addKeyLabel()}
-            placeholder={t("providers.fields.keyLabelPlaceholder")}
-            testID="provider-add-key-label"
-            onChange={(value) => addKeyLabel.set(value)}
-          />
-          <Field
-            label={t("providers.fields.apiKey")}
-            value={addKeySecret()}
-            placeholder={t("providers.fields.apiKeyPlaceholder")}
-            masked
-            testID="provider-add-key-secret"
-            onChange={(value) => addKeySecret.set(value)}
-          />
-          <If when={addError()}>
-            <Text role="alert" class="text-xs text-warning">{addError()}</Text>
-          </If>
-        </View>
-      </Dialog>
+        onCreated={(created) => {
+          applySnapshot(created.snapshot);
+          props.onAddOpenChange(false);
+          props.onSelectId(created.providerId);
+          busy.set(false);
+        }}
+      />
     </View>
   );
 }

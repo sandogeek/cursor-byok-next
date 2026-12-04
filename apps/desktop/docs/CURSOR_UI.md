@@ -18,9 +18,11 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 ├── shared/ui/ConfirmDialog.tsx 确认弹窗       │   ├── Switch.tsx         完整轨道 / 滑块样式
 └── shared/ui/Controls.module.scss             │   ├── Dialog.tsx         原生键盘 / 焦点 / Escape
                                                │   ├── Surface.tsx        卡片、状态徽章、导航项
-                                               │   ├── Icon.tsx           单色线型图标
+                                               │   ├── Icon.tsx           单色线型图标（语义 size / tone）
+                                               │   ├── icons.generated.ts 脚本生成的图标 data URI 与 IconName
                                                │   └── motion.ts         动效令牌
-                                               ├── test-fixtures/        测试清单、隔离接管与纯视觉夹具
+                                               ├── assets/icons/          lucide.json 清单与 custom/*.svg 源文件
+                                               ├── test-fixtures/         测试清单、隔离接管与纯视觉夹具
                                                └── nsh.json               语义颜色 / 圆角 / 缓动令牌
 ```
 
@@ -41,7 +43,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 | 状态读取 | 全应用 `refresh()` 轮询 | 外壳 `createTakeoverController` 持有唯一一份 `HarnessState` 镜像并传入 `SystemSettings`；失败保留最后状态 | 改完端口或切换开关后全局同步，避免多份 `resource` 状态漂移 |
 | 关闭接管 | 二次确认，说明会清代理设置 | 保留确认；精简说明 | 真实写入仍完全由 Rust 控制 |
 | 样式 | VS Code CSS 变量与 SCSS | NSH 语义 token、Tailwind 尺度 | 统一明暗主题，不在屏幕写颜色 |
-| 图标 | Iconify / Cursor SVG | `ui/Icon` 内联 16pt 单色线型 SVG，`tintColor` 跟主题 token | 文字符号大小和笔画不齐；内联 data URI 才能让正式入口和 `test-fixtures/` 共用同一套图标，不越过 NSH 的资源目录边界 |
+| 图标 | Iconify / Cursor SVG | `assets/icons/lucide.json` + `assets/icons/custom/*.svg` 由 `scripts/sync-icons.mjs` 编译期清洗编码为 `ui/icons.generated.ts`；`ui/Icon` 按语义 `size`/`tone` 映射主题 token 并经 `tintColor` 着色，`IconButton` 统一消费 `IconName` | 避免手写转义 SVG 字符串与文字符号（如 `↻`/`⋯`）混用；编译期预编码 `data:image/svg+xml` 既保留 `.svg` 源文件可预览与一键同步，也让正式入口与 `test-fixtures/` 共享同一套图标；`test-fixtures/tray.svg` 因 NSH 禁止跨 app 根导入（含 symlink），由 `scripts/sync-icons.mjs` 与 `assets/tray.svg` 保持字节一致并在 CI 校验 |
 
 ## 目标与设计基准
 

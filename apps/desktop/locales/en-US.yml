@@ -9,6 +9,8 @@ common:
   copy: Copy
   copied: Copied
   clipboardRefused: The system refused to write to the clipboard
+  show: Show
+  hide: Hide
   yes: Yes
   no: No
 
@@ -30,8 +32,29 @@ providers:
     body: Supports OpenAI Chat, OpenAI Responses, and Anthropic protocols with multi-key rotation and model discovery.
   add:
     open: Add provider
-    title: Add custom provider
-    submit: Create provider
+    title: Custom provider
+    submit: Add
+    detect: Detect APIs
+    detecting: Asking each API…
+    detectModel: model to try · empty picks one from the vendor's list
+    detectEach: Each picked model
+    detectNeedModels: Pick models first, or type one and press Detect APIs.
+    useDetected: Use these
+    icon:
+      label: Icon
+      get: Get icon
+      automatic: Automatic
+      automaticHint: The site's own icon, looked for from the base URL
+      letter: Letter icon
+      letterHint: The name's first letters on a coloured tile
+    modelsPlaceholder: model ids, comma separated · e.g. gpt-5.5, claude-sonnet-5
+    fetchModels: Fetch models
+    fetchEmpty: The vendor's list is empty. Type the model ids instead.
+    fetchPicked: "%{n} of %{all} picked"
+    advanced: Advanced
+    advancedHint: Proxy, timeouts and extra headers will come later. Add a key label on the detail page after saving.
+    moreEndpoints: More endpoints
+    moreEndpointsHint: Other protocols use this Base URL with their own path. The protocol in use is omitted.
   search:
     placeholder: Search providers
     empty: No matching providers
@@ -49,20 +72,20 @@ providers:
     defaultKey: Default key
   toggle: "Toggle %{name}"
   protocol:
-    openaiChat: OpenAI Chat
+    openaiChat: OpenAI compatible
     openaiResponses: OpenAI Responses
-    anthropic: Anthropic Messages
+    anthropic: Anthropic compatible
     inherit: Use provider default
   fields:
     name: Name
-    namePlaceholder: aihub-openai
+    namePlaceholder: e.g. My Relay
     baseUrl: Base URL
-    baseUrlPlaceholder: https://api.openai.com/v1
+    baseUrlPlaceholder: https://…/v1
     protocol: Default protocol
     keyLabel: Key label (optional)
     keyLabelPlaceholder: Primary key
-    apiKey: API key (optional)
-    apiKeyPlaceholder: sk-...
+    apiKey: API key
+    apiKeyPlaceholder: paste an API key
   detail:
     basicTitle: Basic settings
     save: Save changes

@@ -9,6 +9,8 @@ common:
   copy: 复制
   copied: 已复制
   clipboardRefused: 系统拒绝写入剪贴板
+  show: 显示
+  hide: 隐藏
   yes: 是
   no: 否
 
@@ -30,8 +32,29 @@ providers:
     body: 支持 OpenAI Chat、OpenAI Responses 与 Anthropic 协议，多密钥轮询及模型目录拉取。
   add:
     open: 添加供应商
-    title: 添加自定义供应商
-    submit: 创建供应商
+    title: 自定义供应商
+    submit: 添加
+    detect: 检测协议
+    detecting: 正在检测…
+    detectModel: 试用的模型，留空则从供应商的模型列表中挑选
+    detectEach: 逐个检测已选模型
+    detectNeedModels: 请先填写或勾选模型，或输入一个试用模型后检测协议。
+    useDetected: 使用这些
+    icon:
+      label: 图标
+      get: 获取图标
+      automatic: 自动
+      automaticHint: 按上面填的 Base URL 找到对应网站的图标
+      letter: 字母图标
+      letterHint: 名称的首字母，放在彩色底块上
+    modelsPlaceholder: 模型 ID，逗号分隔 · 例如 gpt-5.5, claude-sonnet-5
+    fetchModels: 获取模型
+    fetchEmpty: 供应商的列表是空的。请改为填写模型 ID。
+    fetchPicked: "已选 %{n} / %{all}"
+    advanced: 高级
+    advancedHint: 代理、超时和额外请求头将在后续版本提供。密钥备注可在保存后于详情页添加。
+    moreEndpoints: 更多端点
+    moreEndpointsHint: 其它协议使用同一 Base URL，按路径区分。当前选中的协议不重复列出。
   search:
     placeholder: 查找供应商
     empty: 没有匹配的供应商
@@ -49,20 +72,20 @@ providers:
     defaultKey: 默认密钥
   toggle: "开关 %{name}"
   protocol:
-    openaiChat: OpenAI Chat
+    openaiChat: OpenAI 兼容
     openaiResponses: OpenAI Responses
-    anthropic: Anthropic Messages
+    anthropic: Anthropic 兼容
     inherit: 跟随供应商默认
   fields:
     name: 名称
-    namePlaceholder: aihub-openai
-    baseUrl: 接口地址
-    baseUrlPlaceholder: https://api.openai.com/v1
+    namePlaceholder: 例如 My Relay
+    baseUrl: Base URL
+    baseUrlPlaceholder: https://…/v1
     protocol: 默认协议
     keyLabel: 密钥备注（可选）
     keyLabelPlaceholder: 主密钥
-    apiKey: API 密钥（可选）
-    apiKeyPlaceholder: sk-...
+    apiKey: API 密钥
+    apiKeyPlaceholder: 粘贴 API 密钥
   detail:
     basicTitle: 基本信息
     save: 保存更改

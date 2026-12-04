@@ -45,6 +45,10 @@ jobs:
         run: node .github/scripts/check-release.mjs
       - name: Install JS workspace dependencies
         run: npm ci
+      - name: Verify generated desktop icons
+        run: npm run icons:check
+      - name: Test icon sync script
+        run: npm run icons:test
       - name: Check and test declarative plugin UI SDK
         run: |
           npm --workspace @cursor-byok/plugin-ui run typecheck

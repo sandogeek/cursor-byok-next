@@ -5,6 +5,8 @@ import type {
   CallDetail,
   CallsSnapshot,
   DesktopState,
+  DetectModelsView,
+  DetectionView,
   FetchedModelView,
   HarnessState,
   ModelsState,
@@ -166,6 +168,12 @@ const providers = {
     host.call<ProvidersSnapshot>("providers.removeModel", { providerId, modelId }),
   fetchModels: (providerId: string) =>
     host.call<FetchedModelView[]>("providers.fetchModels", { providerId }),
+  previewModels: (baseUrl: string, protocol: ProtocolKind, apiKey: string) =>
+    host.call<FetchedModelView[]>("providers.previewModels", { baseUrl, protocol, apiKey }),
+  detectProtocols: (baseUrl: string, apiKey: string, model: string, pickedJson: string) =>
+    host.call<DetectionView[]>("providers.detectProtocols", { baseUrl, apiKey, model, pickedJson }),
+  detectModels: (baseUrl: string, apiKey: string, modelsJson: string) =>
+    host.call<DetectModelsView>("providers.detectModels", { baseUrl, apiKey, modelsJson }),
 };
 
 void Promise.all([

@@ -17,6 +17,7 @@ apps/desktop/src/
 │   ├── store.rs              # Store：providers.json 持久化、多密钥轮询、脱敏快照、CRUD
 │   ├── client.rs             # resolve_endpoint / resolve_models_url / auth_headers / stream_model
 │   ├── fetch.rs              # GET /models 拉取与有界 JSON 解析（4 MiB / 30s）
+│   ├── detect.rs             # 添加表单的协议探测：最小请求问 Chat / Responses / Anthropic
 │   ├── bridge.rs             # #[class] Providers 异步桥接（仅暴露脱敏视图）
 │   └── adapters/             # 原先 plugins/adapters/* 下沉后的共享协议适配器
 │       ├── mod.rs            # ProtocolKind + PreparedBody + prepare_stream_request / execute_stream
@@ -24,7 +25,9 @@ apps/desktop/src/
 │       ├── openai_responses.rs # OpenAI Responses 流式适配器
 │       └── anthropic.rs      # Anthropic Messages 流式适配器
 └── screens/
-    ├── Providers.tsx         # 供应商列表页（搜索/打码工具栏、启用列表、可折叠已关闭区、新增弹窗）
+    ├── Providers.tsx         # 供应商列表页（搜索/打码工具栏、启用列表、可折叠已关闭区）
+    ├── ProviderAddDialog.tsx # Magpie 式添加表单：两列、协议芯片、检测协议、字母图标、获取模型
+    ├── providerForm.ts       # Base URL 按协议改写、模型 ID 拆分、端点预览
     └── ProviderDetail.tsx    # 供应商详情页（基本信息、多密钥轮询、拉取与手动管理模型）
 ```
 
@@ -43,6 +46,9 @@ apps/desktop/src/
 | 协议选择 | 供应商协议选择 | 供应商默认协议 + 可选单模型协议覆盖（`protocol: Option<ProtocolKind>`） | 同一兼容网关常混合路由 OpenAI 与 Claude 系列模型 |
 | 密钥管理 | 多密钥管理与列表页「账号打码」切换 | 每供应商维护多个密钥（备注 / 启停 / 轮询索引），`账号打码` 控制列表与详情脱敏显示 | 支持多 key 负载均衡，同时保护录屏或共享屏幕时的片段预览 |
 | 模型目录 | 同步 `/models`、手动配置 | `GET /models` 拉取 + 搜索多选弹窗 + 手动新增/编辑（显示名、协议覆盖、图片、最大输出 Token） | 同时兼容提供标准 `/models` 与仅文档给出模型 ID 的上游 |
+| 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型、高级 / 更多端点 | 同布局；协议只有 Chat / Responses / Anthropic（无 Gemini、System One）；图标只做字母块（不存图）；更多端点只预览由 Base URL 推导的路径，不另存 | 本阶段适配器没有 Gemini / System One；图标与多端点持久化会改 `providers.json` 形状，留给有真实调用需求时再加 |
+| 协议探测 | `Detect APIs` 对每个协议发最小请求 | `providers.detectProtocols` / `detectModels`，12s 超时，最多 8 个模型 | 添加时就能知道中转站讲哪种协议，不必先保存再试 |
+| 未保存就拉模型 | 添加表单 `Fetch models` 用当前 URL+密钥问 `/models` | `providers.previewModels`，保存前不写盘 | 与 Magpie 一样：先挑模型再添加 |
 | 余额查询与批量模式 | 行内显示余额、工具栏「选择」批量编辑 | v1 暂不包含余额查询与批量选择模式 | 先收敛核心配置、多密钥轮询与 Cursor 端到端推理闭环 |
 
 ## 关键不变量

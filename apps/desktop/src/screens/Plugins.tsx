@@ -1,4 +1,4 @@
-import { createMotion, effect, Image, resource, Scroll, signal, Text, token, View } from "nsh";
+import { createMotion, effect, Image, resource, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { MenuSeparator } from "nsh/base";
 import type {
@@ -96,7 +96,7 @@ function PluginIcon(props: { plugin: () => PluginInfo }) {
       when={Boolean(props.plugin().icon)}
       else={
         <View class="size-[42px] shrink-0 items-center justify-center rounded-(--radius-lg) border border-border bg-muted">
-          <Icon name="plugin" size={20} color={token("muted-foreground")} />
+          <Icon name="plugin" size="xl" tone="muted" />
         </View>
       }
     >
@@ -231,7 +231,7 @@ function PluginCard(props: {
               class={`min-h-8 flex-row items-center gap-1 rounded-(--radius) border border-border bg-card px-2.5 ${colorMotion} ${controlMotion} hover:bg-muted active:bg-secondary`}
             >
               <Text class="text-xs text-card-foreground">{t("plugins.action.more")}</Text>
-              <Icon name="chevronDown" size={14} color={token("muted-foreground")} />
+              <Icon name="chevronDown" size="sm" tone="muted" />
             </View>
           }
         >

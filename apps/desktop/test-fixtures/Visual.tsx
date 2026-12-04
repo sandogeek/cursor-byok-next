@@ -433,6 +433,9 @@ const providers = {
   setModelEnabled: async () => sampleProviders,
   removeModel: async () => sampleProviders,
   fetchModels: async () => [],
+  previewModels: async () => [],
+  detectProtocols: async () => [],
+  detectModels: async () => ({ models: [], results: [] }),
 };
 
 void restoreLocale().then(() => {

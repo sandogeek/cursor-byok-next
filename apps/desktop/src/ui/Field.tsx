@@ -1,7 +1,12 @@
-import { Text, token, View } from "nsh";
+import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Input } from "nsh/base";
+import { Button } from "./Button";
 import { Icon } from "./Icon";
 import { colorMotion } from "./motion";
+
+export const fieldInputClass = (invalid?: boolean) =>
+  `min-h-8 min-w-0 rounded-(--radius) border bg-background px-2.5 text-sm text-foreground ${colorMotion} ${invalid ? "border-destructive" : "border-input"} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50`;
 
 export function Field(props: {
   label: string;
@@ -28,7 +33,44 @@ export function Field(props: {
         autoCapitalize="none"
         accessibilityLabel={props.label}
         onChange={({ value }) => props.onChange(value)}
-        class={`min-h-8 rounded-(--radius) border bg-background px-2.5 text-sm text-foreground ${colorMotion} ${props.invalid ? "border-destructive" : "border-input"} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50`}
+        class={fieldInputClass(props.invalid)}
+      />
+    </View>
+  );
+}
+
+/** A secret field with Magpie's Show / Hide control on the trailing edge. */
+export function SecretInput(props: {
+  value: string;
+  placeholder?: string;
+  testID?: string;
+  disabled?: boolean;
+  accessibilityLabel: string;
+  onChange: (value: string) => void;
+}) {
+  const shown = signal(false);
+  return (
+    <View class="flex-row items-center gap-2">
+      <Input
+        value={props.value}
+        placeholder={props.placeholder}
+        testID={props.testID}
+        masked={!shown()}
+        disabled={props.disabled}
+        autoCorrect={false}
+        autoCapitalize="none"
+        accessibilityLabel={props.accessibilityLabel}
+        onChange={({ value }) => props.onChange(value)}
+        class={`${fieldInputClass()} flex-1`}
+      />
+      <Button
+        variant="ghost"
+        size="sm"
+        label={shown() ? t("common.hide") : t("common.show")}
+        accessibilityLabel={shown() ? t("common.hide") : t("common.show")}
+        testID={`${props.testID ?? "secret"}-reveal`}
+        disabled={props.disabled}
+        onPress={() => shown.update((value) => !value)}
       />
     </View>
   );
@@ -43,7 +85,7 @@ export function SearchField(props: {
 }) {
   return (
     <View class={`min-h-8 flex-row items-center gap-2 rounded-(--radius) border border-input bg-card px-2.5 ${colorMotion}`}>
-      <Icon name="search" size={14} color={token("muted-foreground")} />
+      <Icon name="search" size="sm" tone="muted" />
       <Input
         value={props.value}
         placeholder={props.placeholder}

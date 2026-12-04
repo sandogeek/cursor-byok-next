@@ -1,8 +1,10 @@
-import { Scroll, Text, View, effect, signal, token } from "nsh";
+import { Scroll, Text, View, effect, signal } from "nsh";
 import { Button as BaseButton, type SelectItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
   CustomProviderView,
+  DetectModelsView,
+  DetectionView,
   FetchedModelView,
   ProtocolKind,
   ProviderCreateResult,
@@ -61,6 +63,18 @@ export interface CustomProvidersCatalog {
   ): Promise<ProvidersSnapshot>;
   removeModel(providerId: string, modelId: string): Promise<ProvidersSnapshot>;
   fetchModels(providerId: string): Promise<FetchedModelView[]>;
+  previewModels(baseUrl: string, protocol: ProtocolKind, apiKey: string): Promise<FetchedModelView[]>;
+  detectProtocols(
+    baseUrl: string,
+    apiKey: string,
+    model: string,
+    pickedJson: string,
+  ): Promise<DetectionView[]>;
+  detectModels(
+    baseUrl: string,
+    apiKey: string,
+    modelsJson: string,
+  ): Promise<DetectModelsView>;
 }
 
 type ModalState =
@@ -121,7 +135,7 @@ function KeyRow(props: {
           disabled={props.busy()}
           onPress={props.onRemove}
         >
-          <Icon name="trash" size={14} color={token("muted-foreground")} />
+          <Icon name="trash" size="sm" tone="muted" />
         </Button>
       </View>
     </View>
@@ -178,7 +192,7 @@ function ModelRow(props: {
           disabled={props.busy()}
           onPress={props.onRemove}
         >
-          <Icon name="trash" size={14} color={token("muted-foreground")} />
+          <Icon name="trash" size="sm" tone="muted" />
         </Button>
       </View>
     </View>

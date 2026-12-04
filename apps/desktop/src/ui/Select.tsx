@@ -1,4 +1,4 @@
-import { Text, token, View } from "nsh";
+import { Text, View } from "nsh";
 import { Select, type SelectItem } from "nsh/base";
 import { Icon } from "./Icon";
 import { colorMotion } from "./motion";
@@ -37,7 +37,7 @@ export function SelectField(props: {
         trigger={
           <View class={`min-h-8 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted`}>
             <Text class="min-w-0 truncate text-sm">{title()}</Text>
-            <Icon name="chevronDown" size={14} color={token("muted-foreground")} />
+            <Icon name="chevronDown" size="sm" tone="muted" />
           </View>
         }
         popupClass="min-w-40 rounded-(--radius) border border-border bg-popover p-1 shadow-lg"

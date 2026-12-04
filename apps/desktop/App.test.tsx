@@ -612,6 +612,9 @@ function options(
           return providerSnap();
         },
         "providers.fetchModels": () => fetchedCatalog,
+        "providers.previewModels": () => fetchedCatalog,
+        "providers.detectProtocols": () => [],
+        "providers.detectModels": () => ({ models: [], results: [] }),
       },
     },
     modules: {
@@ -860,7 +863,6 @@ test("调用详细页显示 Magpie 记录与详情", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready, calls, magpieReady, recordedCalls));
   await app.press("调用详细");
   expect(app.texts()).toContain("GPT-5");
-  expect(app.texts()).toContain("openai/gpt-5");
   expect(app.texts()).not.toContain("清空全部");
   expect(app.texts().join("\n")).not.toContain("Bearer");
   expect(app.texts().join("\n")).not.toContain("sk-");
@@ -869,6 +871,7 @@ test("调用详细页显示 Magpie 记录与详情", async () => {
   const detail = app.texts().join("\n");
   expect(detail).toContain("Call ID");
   expect(detail).toContain("call-1");
+  expect(detail).toContain("openai/gpt-5");
   expect(detail).toContain("content-type");
   expect(detail).toContain("data: [DONE]");
   expect(detail).not.toContain("secret");
@@ -2380,16 +2383,19 @@ test("创建自定义供应商后进入详情页、展示脱敏密钥并支持�
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
 
   await app.press("id:providers-add-open");
+  expect(app.texts()).toContain("自定义供应商");
+  expect(app.texts()).toContain("OpenAI 兼容");
+  expect(app.texts()).toContain("检测协议");
+  expect(app.texts()).toContain("获取模型");
   await app.type("id:provider-add-name", "aihub-openai");
   await app.type("id:provider-add-base-url", "https://aihub.dog/v1");
-  await app.type("id:provider-add-key-label", "主密钥");
   await app.type("id:provider-add-key-secret", "sk-real-secret-value-9999");
-  await app.press("创建供应商");
+  await app.press("id:provider-add-submit");
 
   await app.waitUntil(() => app.texts().includes("基本信息"));
   expect(app.texts()).toContain("aihub-openai");
   expect(app.texts()).toContain("aihub.dog");
-  expect(app.texts()).toContain("主密钥");
+  expect(app.texts()).toContain("默认密钥");
   expect(app.texts()).toContain("sk-r...9999");
   expect(app.texts().join("\n")).not.toContain("sk-real-secret-value-9999");
 
@@ -2483,9 +2489,9 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
 
   await app.press("id:provider-model-edit-claude-sonnet-4");
   await app.press("id:provider-model-protocol");
-  await app.press("Anthropic Messages");
+  await app.press("Anthropic 兼容");
   await app.press("保存模型");
-  await app.waitUntil(() => app.texts().includes("Anthropic Messages"));
+  await app.waitUntil(() => app.texts().includes("Anthropic 兼容"));
 });
 
 test("供应商列表支持搜索、打码、折叠已关闭分区与删除确认", async () => {

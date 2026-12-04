@@ -121,6 +121,55 @@ impl From<FetchedModel> for FetchedModelView {
     }
 }
 
+/// One protocol probe from Detect APIs.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct DetectionView {
+    pub protocol: ProtocolKind,
+    pub ok: bool,
+    pub status: Option<u32>,
+    pub error: String,
+    pub ms: u32,
+    pub base: String,
+    pub model: String,
+}
+
+impl From<super::detect::Detection> for DetectionView {
+    fn from(value: super::detect::Detection) -> Self {
+        Self {
+            protocol: value.protocol,
+            ok: value.ok,
+            status: value.status,
+            error: value.error,
+            ms: value.ms,
+            base: value.base,
+            model: value.model,
+        }
+    }
+}
+
+/// Per-model protocol probes from "each picked model".
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ModelDetectionView {
+    pub model: String,
+    pub results: Vec<DetectionView>,
+}
+
+impl From<super::detect::ModelDetection> for ModelDetectionView {
+    fn from(value: super::detect::ModelDetection) -> Self {
+        Self {
+            model: value.model,
+            results: value.results.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Combined per-model grid and the summary Detect APIs would show.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct DetectModelsView {
+    pub models: Vec<ModelDetectionView>,
+    pub results: Vec<DetectionView>,
+}
+
 /// Standalone custom model providers store and `/models` fetcher.
 #[class]
 pub struct Providers {
@@ -382,5 +431,57 @@ impl Providers {
         let store = this.with(|providers| providers.store.clone());
         let fetched = store.fetch_models(&provider_id).await?;
         Ok(fetched.into_iter().map(Into::into).collect())
+    }
+
+    /// Fetches `/models` from a URL and key that have not been saved yet.
+    pub async fn preview_models(
+        this: Instance<Self>,
+        base_url: String,
+        protocol: ProtocolKind,
+        api_key: String,
+    ) -> Result<Vec<FetchedModelView>, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        let fetched = store.preview_models(&base_url, protocol, &api_key).await?;
+        Ok(fetched.into_iter().map(Into::into).collect())
+    }
+
+    /// Sends the smallest request to each protocol at the typed Base URL.
+    pub async fn detect_protocols(
+        this: Instance<Self>,
+        base_url: String,
+        api_key: String,
+        model: String,
+        picked_json: String,
+    ) -> Result<Vec<DetectionView>, Error> {
+        let picked: Vec<String> = if picked_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&picked_json)?
+        };
+        let store = this.with(|providers| providers.store.clone());
+        let detections = store
+            .detect_protocols(&base_url, &api_key, &model, &picked)
+            .await?;
+        Ok(detections.into_iter().map(Into::into).collect())
+    }
+
+    /// Asks each typed model on every protocol, a few at a time.
+    pub async fn detect_models(
+        this: Instance<Self>,
+        base_url: String,
+        api_key: String,
+        models_json: String,
+    ) -> Result<DetectModelsView, Error> {
+        let models: Vec<String> = if models_json.trim().is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&models_json)?
+        };
+        let store = this.with(|providers| providers.store.clone());
+        let (per_model, results) = store.detect_models(&base_url, &api_key, &models).await?;
+        Ok(DetectModelsView {
+            models: per_model.into_iter().map(Into::into).collect(),
+            results: results.into_iter().map(Into::into).collect(),
+        })
     }
 }

@@ -3,6 +3,7 @@
 pub(crate) mod adapters;
 mod bridge;
 mod client;
+mod detect;
 mod fetch;
 mod store;
 
@@ -20,8 +21,8 @@ use crate::{
 
 pub use adapters::ProtocolKind;
 pub use bridge::{
-    CustomProviderView, FetchedModelView, ProviderCreateResult, ProviderKeyView, ProviderModelView,
-    Providers, ProvidersSnapshot,
+    CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, ModelDetectionView,
+    ProviderCreateResult, ProviderKeyView, ProviderModelView, Providers, ProvidersSnapshot,
 };
 pub(crate) use fetch::FetchedModel;
 pub(crate) use store::{
@@ -215,5 +216,63 @@ impl ProviderStore {
             .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
         let client = self.http.client_for(&url)?;
         fetch::fetch_models(&client, &target.base_url, target.protocol, &target.secret).await
+    }
+
+    pub(crate) async fn preview_models(
+        &self,
+        base_url: &str,
+        protocol: ProtocolKind,
+        secret: &str,
+    ) -> Result<Vec<FetchedModel>> {
+        let base_url = store::normalize_base_url(base_url)?;
+        let url = Url::parse(&base_url)
+            .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+        let client = self.http.client_for(&url)?;
+        fetch::fetch_models(&client, &base_url, protocol, secret).await
+    }
+
+    pub(crate) async fn detect_protocols(
+        &self,
+        base_url: &str,
+        secret: &str,
+        model: &str,
+        picked: &[String],
+    ) -> Result<Vec<detect::Detection>> {
+        let base_url = store::normalize_base_url(base_url)?;
+        let url = Url::parse(&base_url)
+            .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+        let client = self.http.client_for(&url)?;
+        let mut ask = model.trim().to_owned();
+        if ask.is_empty() {
+            ask = picked
+                .iter()
+                .map(|item| item.trim())
+                .find(|item| !item.is_empty())
+                .unwrap_or("")
+                .to_owned();
+        }
+        if ask.is_empty()
+            && let Ok(listed) =
+                fetch::fetch_models(&client, &base_url, ProtocolKind::OpenAiChat, secret).await
+        {
+            ask = listed
+                .first()
+                .map(|item| item.id.clone())
+                .unwrap_or_default();
+        }
+        Ok(detect::detect_protocols(&client, &base_url, secret, &ask).await)
+    }
+
+    pub(crate) async fn detect_models(
+        &self,
+        base_url: &str,
+        secret: &str,
+        models: &[String],
+    ) -> Result<(Vec<detect::ModelDetection>, Vec<detect::Detection>)> {
+        let base_url = store::normalize_base_url(base_url)?;
+        let url = Url::parse(&base_url)
+            .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+        let client = self.http.client_for(&url)?;
+        Ok(detect::detect_models(&client, &base_url, secret, models).await)
     }
 }
