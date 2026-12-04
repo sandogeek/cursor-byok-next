@@ -46,7 +46,12 @@
         "code": "#eaeaee",
         "switch-track": "#c8c8cf",
         "switch-track-hover": "#b6b6bf",
-        "switch-thumb": "#ffffff"
+        "switch-thumb": "#ffffff",
+        "segment-track": "#e9e9ec",
+        "segment-hover": "#f4f4f5",
+        "segment-selected": "#ffffff",
+        "segment-selected-border": "#d4d4d8",
+        "segment-selected-foreground": "#18181b"
       },
       "dark": {
         "background": "#1e1e22",
@@ -80,7 +85,12 @@
         "code": "#1d1d21",
         "switch-track": "#8a8a94",
         "switch-track-hover": "#9b9ba5",
-        "switch-thumb": "#ffffff"
+        "switch-thumb": "#ffffff",
+        "segment-track": "#1b1b1f",
+        "segment-hover": "#2d2d34",
+        "segment-selected": "#52525c",
+        "segment-selected-border": "#767684",
+        "segment-selected-foreground": "#ffffff"
       }
     }
   },

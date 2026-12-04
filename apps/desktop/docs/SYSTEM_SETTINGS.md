@@ -121,6 +121,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 | 21 | 分区形态 | 每张卡片自带标题、边框与行分隔线，卡片内 `p-4` | `SettingGroup`：标题（`text-xs` muted）在卡片**外面**、与卡片共用 `px-4` 内容脊线；卡片只有 `bg-card` + `--radius-lg`，无边框；行不分隔线，靠 `py-2.5` 与自身左列区分 | 参照 Cursor 自己的设置页：留白来自卡片边框 + 内边距 + 分隔线三层的叠加，去掉后同一窗口高度能看到更多分区；标题在卡片外让分区边界由留白承担，卡片内只剩可操作的行 |
 | 22 | 分区级状态 | 每张卡片标题行右侧放计数 / 徽标，其余说明另起一行 | `SettingGroup` 的 `detail`（当前端口 / 调用计数）与 `trailing`（平台、更新版本徽标）都在标题行右缘；行内结果（端口已保存、越界、自启待批准、已清理、已复制）由 `SettingRow` 的 `status` 接在该行说明下面 | 分区状态与行状态属于不同层级：前者描述整个分区，后者只描述刚做的那一行。混成一个页尾 notice 会让用户找不到是哪一项生效 |
 | 23 | 开关配色 | `color-mix(foreground 22%)` 轨道 + `button-foreground` 滑块，随主题自动浮出 | `ui/Switch` 用三个主题 token：`switch-track` / `switch-track-hover` / `switch-thumb`，开启态用 `primary` / `primary-hover`；尺寸 36×20、滑块 16，悬停由 `group-hover:` 驱动 | 原先轨道用 `muted`：暗色下 `muted #343439` 与卡片 `#27272c` 对比度只有 1.2，关闭的开关几乎不可见（用户反馈）。单独建 token 才能给两种外观各调一档亮度（暗色 3.95、亮色 1.79 对卡片），并且不让 `muted` 语义被一个控件劫持。尺寸先按 44×24 做，用户反馈偏大后收到 36×20（滑块 16） |
+| 24 | 分段选择配色 | 轨道 `muted` + 选中项 `card` + `shadow-sm` | `ui/ChoiceGroup` 改用五个专用 token：`segment-track` / `segment-hover` / `segment-selected` / `segment-selected-border` / `segment-selected-foreground`，选中项用 `rounded-sm` + 等宽 `border` 保持同心圆角且不抖动 | 原先轨道 `muted`（`#343439`）在暗色下比卡片/浮层 `card`（`#27272c`）更亮，选中项反而陷回底层、对比度仅 1.20 且 `shadow-sm` 不可见（用户反馈）。单独建 token 让暗色轨道下沉（`#1b1b1f`）而选中项抬起并带高亮描边与纯白文字，同时保持亮色模式下的白底悬浮感 |
 
 ## 必须保持的不变量
 
@@ -182,6 +183,8 @@ Rust 的 `desktop.rs` 覆盖默认显示、保存并重读、不可读文件回�
 开关配色改版（2026-11-29）：轨道改用 `switch-track` / `switch-track-hover` / `switch-thumb` 三个 token；`nsh check`、`nsh build`、`nsh test App.test.tsx`（43/43）、`nsh test test-fixtures/Visual.test.tsx --target macos` 通过。像素抽样核对（`/tmp/cursor-byok-next-{light,dark}-settings.png`）：暗色轨道对卡片 3.95、滑块对轨道 3.96；亮色轨道对卡片 1.79、滑块对轨道 1.79。悬停与禁用四态另用临时夹具逐态截图核对（悬停轨道变亮 / `primary-hover`，禁用不动），核对完已删除夹具。
 
 开关尺寸收敛（2026-11-29）：用户反馈 44×24 偏大，轨道收到 `h-5 w-9`（36×20）、滑块 `size-4`（16）、位移 `translate-x-4`，内边距仍 `p-0.5`。截图量得轨道 72×40 物理像素（2x 下即 36×20），关闭 / 开启两态在两种外观下仍可辨识（对比度与上一段一致），`nsh check` 与 `nsh test App.test.tsx`（43/43）通过。点击热区随外观一起缩小，桌面鼠标场景未额外加 `hitSlop`。
+
+分段选择配色改版（2026-12-04）：`ui/ChoiceGroup` 改用 `segment-track` / `segment-hover` / `segment-selected` / `segment-selected-border` / `segment-selected-foreground` 五个主题 token；`nsh check`、`nsh test App.test.tsx`（58/58）、`nsh test test-fixtures/Visual.test.tsx --target macos`（2/2，`light` / `dark` 拆分为独立用例）通过。在 `light` 与 `dark` 两种外观下分别核对自定义供应商添加弹窗（`/tmp/cursor-byok-next-{light,dark}-provider-add.png`）与系统设置外观分组（`/tmp/cursor-byok-next-{light,dark}-settings-appearance.png`）：暗色下凹陷轨道与亮面描边选中项在弹窗与设置卡片中均清晰可辨，内层 `rounded-sm` 与外框 `rounded-(--radius)` 同心贴合。
 
 外观的原生标题栏在真实 `nsh run` 窗口里双向核对（2026-11-24，系统外观为浅色）：选「暗色」后交通灯与标题栏条变深，选「跟随系统」后随系统回到浅色，再选「暗色」又变深；三次切换中内容与标题栏始终同色。
 

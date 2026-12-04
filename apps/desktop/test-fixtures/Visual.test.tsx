@@ -3,8 +3,8 @@ import { appInfo } from "nsh";
 
 const visualTest = appInfo().name === "Cursor-BYOK-Next UI Tests" ? test : test.skip;
 
-visualTest("明暗主题下均可渲染，弹窗可用 Escape 关闭", async () => {
-  for (const colorScheme of ["light", "dark"] as const) {
+for (const colorScheme of ["light", "dark"] as const) {
+  visualTest(`${colorScheme} 主题下均可渲染，弹窗可用 Escape 关闭`, async () => {
     const app = await open("./Visual.tsx", {
       width: 1100,
       height: 720,
@@ -52,13 +52,22 @@ visualTest("明暗主题下均可渲染，弹窗可用 Escape 关闭", async () 
     expect(app.texts()).toContain("Call ID");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-call-details.png`);
     await app.press("返回");
+    await app.press("供应商");
+    await app.press("id:providers-add-open");
+    await app.waitUntil(() => app.texts().includes("自定义供应商"));
+    await app.press("OpenAI Responses");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-add.png`);
+    await app.keyboard.press("Escape");
+    await app.waitUntil(() => !app.texts().includes("自定义供应商"));
     await app.press("系统设置");
     expect(app.texts()).toContain("/Users/test/.cursor-byok-next");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-settings.png`);
+    await app.scroll("本地端口", 400);
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-settings-appearance.png`);
     await app.window("main").pressClose();
     expect(app.window("main").state()?.visible).toBe(false);
     await app.host.send("tray.open", {});
     await app.waitUntil(() => app.window("main").state()?.visible === true);
     expect(app.window("main").state()?.focused).toBe(true);
-  }
-});
+  });
+}
