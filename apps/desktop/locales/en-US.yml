@@ -51,6 +51,8 @@ providers:
     fetchModels: Fetch models
     fetchEmpty: The vendor's list is empty. Type the model ids instead.
     fetchPicked: "%{n} of %{all} picked"
+    selectAll: Select all
+    selectNone: Deselect all
     discard:
       title: Discard what you typed?
       body: Closing loses these fields.

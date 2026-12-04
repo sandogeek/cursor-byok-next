@@ -48,7 +48,7 @@ apps/desktop/src/
 | 模型目录 | 同步 `/models`、手动配置 | `GET /models` 拉取 + 搜索多选弹窗 + 手动新增/编辑（显示名、协议覆盖、图片、最大输出 Token） | 同时兼容提供标准 `/models` 与仅文档给出模型 ID 的上游 |
 | 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型；framed sheet 给标题栏 / 字段区 / 按钮栏划定高度，字段区滚动；有未保存输入时 Cancel / Escape / 点遮罩先问 Discard | 同布局（不含高级 / 更多端点分组）；`Dialog size="xl"` 用 `h-[640px] max-h-screen` 给 NSH `Scroll` 一块确定高度（`flex-1 min-h-0` 在 shrink-to-fit 的弹层里会塌成 0，只剩标题和按钮）；协议只有 Chat / Responses / Anthropic（无 Gemini、System One）；图标只做字母块（不存图）；名称 / Base URL / 密钥 / 模型 / 试用模型任一有内容时，关闭前弹出放弃确认（空表单直接关） | 本阶段适配器没有 Gemini / System One；图标持久化会改 `providers.json` 形状，留给有真实调用需求时再加；高级与多端点预览无实际调用价值，直接去掉以减少噪声；NSH 的 `closeOnEscape` / `closeOnBackdropPress` 必须在 dirty 时预先关掉，handler 不能否决已发生的关闭 |
 | 协议探测 | `Detect APIs` 对每个协议发最小请求 | `providers.detectProtocols` / `detectModels`，12s 超时，最多 8 个模型 | 添加时就能知道中转站讲哪种协议，不必先保存再试 |
-| 未保存就拉模型 | 添加表单 `Fetch models` 用当前 URL+密钥问 `/models` | `providers.previewModels`，保存前不写盘 | 与 Magpie 一样：先挑模型再添加 |
+| 未保存就拉模型 | 添加表单 `Fetch models` 用当前 URL+密钥问 `/models` | `providers.previewModels`，保存前不写盘；拉取后以芯片展示候选模型，带实时「已选 n / all」计数与「全选 / 全不选」按钮 | 与 Magpie 一样：先挑模型再添加；一键全选 / 全不选避免逐个点选 |
 | 余额查询与批量模式 | 行内显示余额、工具栏「选择」批量编辑 | v1 暂不包含余额查询与批量选择模式 | 先收敛核心配置、多密钥轮询与 Cursor 端到端推理闭环 |
 
 ## 关键不变量

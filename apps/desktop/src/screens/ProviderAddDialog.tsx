@@ -195,12 +195,7 @@ export function ProviderAddDialog(props: {
     try {
       const list = await props.catalog.previewModels(url, protocol(), keySecret().trim());
       fetchedModels.set(list);
-      fetchNote.set(
-        list.length === 0 ? t("providers.add.fetchEmpty") : t("providers.add.fetchPicked", {
-          n: String(typedIds(modelsText()).filter((id) => list.some((item) => item.id === id)).length),
-          all: String(list.length),
-        }),
-      );
+      fetchNote.set(list.length === 0 ? t("providers.add.fetchEmpty") : null);
     } catch (cause) {
       fetchedModels.set([]);
       formError.set(errorText(cause));
@@ -215,6 +210,31 @@ export function ProviderAddDialog(props: {
     modelsText.set(
       (ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id]).join(", "),
     );
+  };
+
+  const fetchedIds = () => fetchedModels().map((item) => item.id);
+  const pickedCount = () => {
+    const ids = typedIds(modelsText());
+    return fetchedIds().filter((id) => ids.includes(id)).length;
+  };
+  const allFetchedPicked = () => {
+    const ids = typedIds(modelsText());
+    const all = fetchedIds();
+    return all.length > 0 && all.every((id) => ids.includes(id));
+  };
+  const noFetchedPicked = () => {
+    const ids = typedIds(modelsText());
+    return !fetchedIds().some((id) => ids.includes(id));
+  };
+  const selectAllFetched = () => {
+    const ids = typedIds(modelsText());
+    const next = [...ids];
+    for (const id of fetchedIds()) if (!next.includes(id)) next.push(id);
+    modelsText.set(next.join(", "));
+  };
+  const selectNoneFetched = () => {
+    const all = new Set(fetchedIds());
+    modelsText.set(typedIds(modelsText()).filter((id) => !all.has(id)).join(", "));
   };
 
   const submit = async () => {
@@ -432,6 +452,32 @@ export function ProviderAddDialog(props: {
           <Text class="text-xs text-muted-foreground">{fetchNote()}</Text>
         </If>
         <If when={fetchedModels().length > 0}>
+          <View class="flex-row items-center justify-between gap-2">
+            <Text class="text-xs text-muted-foreground">
+              {t("providers.add.fetchPicked", {
+                n: String(pickedCount()),
+                all: String(fetchedModels().length),
+              })}
+            </Text>
+            <View class="flex-row items-center gap-1">
+              <Button
+                variant="ghost"
+                size="sm"
+                label={t("providers.add.selectAll")}
+                testID="provider-add-select-all"
+                disabled={props.busy() || allFetchedPicked()}
+                onPress={selectAllFetched}
+              />
+              <Button
+                variant="ghost"
+                size="sm"
+                label={t("providers.add.selectNone")}
+                testID="provider-add-select-none"
+                disabled={props.busy() || noFetchedPicked()}
+                onPress={selectNoneFetched}
+              />
+            </View>
+          </View>
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={fetchedModels()} key={(item) => item.id}>
               {(item) => {
