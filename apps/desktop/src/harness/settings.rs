@@ -145,6 +145,20 @@ impl SettingsStore {
         })
     }
 
+    /// Returns the proxy URL currently active in `settings.json` when all
+    /// managed loopback keys match it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file exists but cannot be parsed.
+    pub fn active_managed_proxy_url(&self) -> Result<Option<String>> {
+        let settings = self.read()?;
+        let Some(proxy_url) = settings.get(PROXY_KEY).and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        Ok(matches_managed_proxy(&settings, proxy_url).then(|| proxy_url.to_owned()))
+    }
+
     /// Cursor's file is JSONC (`json5`), and a missing file is an empty one.
     fn read(&self) -> Result<BTreeMap<String, Value>> {
         let data = match fs::read_to_string(&self.path) {
@@ -307,6 +321,35 @@ mod tests {
                 .managed_state(Some("http://127.0.0.1:41000"))
                 .unwrap()
                 .is_applied()
+        );
+    }
+
+    #[test]
+    fn active_managed_proxy_url_requires_all_managed_loopback_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = store(&dir);
+
+        assert_eq!(settings.active_managed_proxy_url().unwrap(), None);
+
+        write_raw(&settings, r#"{ "http.proxy": "http://127.0.0.1:41000" }"#);
+        assert_eq!(settings.active_managed_proxy_url().unwrap(), None);
+
+        write_raw(
+            &settings,
+            r#"{ "http.proxy": "http://corp-proxy.example:3128",
+                 "http.proxyKerberosServicePrincipal": "http://corp-proxy.example:3128",
+                 "http.proxySupport": "on",
+                 "cursor.general.disableHttp2": true,
+                 "http.experimental.systemCertificatesV2": true }"#,
+        );
+        assert_eq!(settings.active_managed_proxy_url().unwrap(), None);
+
+        settings
+            .write_proxy_settings("http://127.0.0.1:41000")
+            .unwrap();
+        assert_eq!(
+            settings.active_managed_proxy_url().unwrap().as_deref(),
+            Some("http://127.0.0.1:41000")
         );
     }
 }

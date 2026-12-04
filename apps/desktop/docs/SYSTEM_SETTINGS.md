@@ -71,14 +71,21 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 ├── 外观 → chooseAppearance（setColorScheme + Storage）
 │              └── Desktop.setAppearance（原生标题栏，本次新增）
 ├── 界面语言 → chooseLocale → setLocale + Storage（`src/screens/Language.tsx` 的 `languageItems` / `localePreference`）
+├── 开发态隔离（`appInfo().development` 与 `storage::data_dir()`）
+│   ├── 数据目录解析优先级：`CURSOR_BYOK_NEXT_DATA_DIR` > 开发构建/开发宿主 `~/.cursor-byok-next-dev` > 打包版 `~/.cursor-byok-next`
+│   ├── 目录级实例锁 `<data_dir>/instance.lock`：同目录已有运行中实例时禁止自动恢复接管
+│   ├── 开发壳行为：窗口标题带 `(Dev)`、不注册托盘、忽略 `silentStart`、点关闭直接退出不隐藏、不调用 `Desktop.restore()`
+│   └── NSH Storage 键隔离：开发态使用 `cursor-byok-next:appearance:dev` / `cursor-byok-next:locale:dev`
 └── 关于 → dataDir（只读）+ 复制 → Clipboard.writeText
 
 持久化
-├── ~/.cursor-byok-next/harness.json   enabled / proxyPort / preferredPort（可选 feature `cursor-capture` 时还有 captureEnabled）
-├── ~/.cursor-byok-next/desktop.json   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）
-├── ~/.cursor-byok-next/calls.db       service_settings.llm_detailed_logging + 调用表
+├── ~/.cursor-byok-next/（开发态默认 ~/.cursor-byok-next-dev/，可用 CURSOR_BYOK_NEXT_DATA_DIR 覆盖）
+│   ├── instance.lock                  进程级文件排他锁（记录 PID / dataDir）
+│   ├── harness.json                   enabled / proxyPort / preferredPort（可选 feature `cursor-capture` 时还有 captureEnabled）
+│   ├── desktop.json                   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）
+│   └── calls.db                       service_settings.llm_detailed_logging + 调用表
 ├── 系统登录项                         macOS SMAppService.mainApp / Windows HKCU Run / Linux XDG autostart
-└── NSH Storage                        cursor-byok-next:appearance / :locale
+└── NSH Storage                        cursor-byok-next:appearance / :locale（开发态后缀 :dev）
 ```
 
 `preferredPort` 与 `proxyPort` 分开存：前者是用户意图（`null` 表示没选过，`0` 表示这次由系统挑），后者是上次实际绑定的端口。传入 `null` 表示清掉选择，下次沿用上次绑定；传入 `0` 则即使上次绑过固定端口，下次也会重新让 OS 挑——两者不会互相顶掉。
@@ -135,7 +142,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 10. **测试走临时目录替身**，不读 `~/.cursor-byok-next`，不碰真实 Cursor 配置。
 11. `**harness.json` 读失败一律降级为默认值**；字段缺失不做迁移（beta 不写兼容层），`preferredPort` 缺失由 serde 的 `Option` 自然读成"没选过"。
 12. `**proxyPort` 与 `preferredPort` 不互相覆盖**：绑定成功只写 `proxyPort`，用户选择只写 `preferredPort`；两者经同一个 `update_intent` 在 `operation` 锁内写入。
-13. `**data_dir()` 每进程解析一次**（`OnceLock`），所有存储共用同一个目录值。
+13. `**data_dir()` 每进程解析一次**（`OnceLock`），所有存储共用同一个目录值；默认优先级为 `CURSOR_BYOK_NEXT_DATA_DIR` > 开发态 `~/.cursor-byok-next-dev` > 打包版 `~/.cursor-byok-next`，并持有 `<data_dir>/instance.lock` 防止同目录并发实例自动恢复接管。
 14. **Dock 只在 macOS 暴露并立即生效**，默认 `Visible`；`desktop.json` 用原子写，成功后才更新 Rust 的已确认状态。
 15. **AppKit 只经 NSH 的 `run_on_main_thread` 调用**。先切策略再保存；保存失败必须尝试恢复旧策略，界面不更新为新值。
 16. **Dock 隐藏不销毁或隐藏当前窗口**，也不阻止接管后台运行。关闭最后一个窗口后自动切为 `Accessory` 隐藏 Dock 图标但不改写 `desktop.json`；最小化到 Dock 仍视为窗口开启，不隐藏 Dock 图标。托盘点击或「打开」必须按偏好恢复并聚焦同一主窗口；退出走系统 `quit`，不能仅隐藏窗口。

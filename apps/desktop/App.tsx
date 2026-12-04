@@ -24,6 +24,8 @@ void Promise.all([
   restoreLocale(),
   desktop.snapshot(),
 ]).then(async ([, , desktopState]) => {
+  const development = appInfo().development;
+  const silentStart = !development && desktopState.silentStart;
   let mainWindow: WindowRef | undefined;
   mount(() => (
     <Cursor
@@ -34,13 +36,14 @@ void Promise.all([
       models={models}
       providers={providers}
       trayIcon={trayIcon}
-      silentStart={desktopState.silentStart}
+      silentStart={silentStart}
+      development={development}
       onWindow={(value) => { mainWindow = value; }}
     />
   ));
-  if (!desktopState.silentStart) mainWindow?.focus();
-  if (platform.os === "macos") await desktop.restore();
+  if (!silentStart) mainWindow?.focus();
+  if (platform.os === "macos" && !development) await desktop.restore();
   // A packaged app checks its signed manifest once at launch; a development
   // run resolves `null` without a request, so this costs nothing in `nsh run`.
-  if (!appInfo().development) void checkForUpdates();
+  if (!development) void checkForUpdates();
 });

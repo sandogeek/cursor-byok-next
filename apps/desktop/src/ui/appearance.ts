@@ -1,7 +1,11 @@
-import { setColorScheme, Storage } from "nsh";
+import { appInfo, setColorScheme, Storage } from "nsh";
 
 /** Where the app's own appearance choice lives; absent follows the system. */
 export const APPEARANCE_KEY = "cursor-byok-next:appearance";
+
+export function appearanceStorageKey() {
+  return appInfo().development ? `${APPEARANCE_KEY}:dev` : APPEARANCE_KEY;
+}
 
 export type Appearance = "light" | "dark" | "system";
 
@@ -13,12 +17,13 @@ const isAppearance = (value: string | null): value is Appearance =>
 /** Applies the choice now; "system" follows the device again. */
 export function chooseAppearance(appearance: Appearance) {
   setColorScheme(appearance);
-  void (appearance === "system" ? Storage.removeItem(APPEARANCE_KEY) : Storage.setItem(APPEARANCE_KEY, appearance));
+  const key = appearanceStorageKey();
+  void (appearance === "system" ? Storage.removeItem(key) : Storage.setItem(key, appearance));
 }
 
 /** The stored choice; "system" while the user never made one. */
 export async function readAppearance(): Promise<Appearance> {
-  const saved = await Storage.getItem(APPEARANCE_KEY);
+  const saved = await Storage.getItem(appearanceStorageKey());
   return isAppearance(saved) ? saved : "system";
 }
 

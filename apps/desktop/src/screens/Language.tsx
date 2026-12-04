@@ -1,9 +1,13 @@
-import { locale, Storage } from "nsh";
+import { appInfo, locale, Storage } from "nsh";
 import { availableLocales, setLocale, t } from "nsh/i18n";
 import type { SelectItem } from "nsh/base";
 
 /** Where an explicit language choice lives; absent means follow the system. */
 export const LOCALE_KEY = "cursor-byok-next:locale";
+
+export function localeStorageKey() {
+  return appInfo().development ? `${LOCALE_KEY}:dev` : LOCALE_KEY;
+}
 
 /**
  * Each language's own name, as the system's language pickers write it. A tag
@@ -17,12 +21,13 @@ const NAMES: Record<string, string> = {
 /** Stores the choice (`null` follows the system again) and applies it now. */
 export function chooseLocale(tag: string | null) {
   setLocale(tag);
-  void (tag === null ? Storage.removeItem(LOCALE_KEY) : Storage.setItem(LOCALE_KEY, tag));
+  const key = localeStorageKey();
+  void (tag === null ? Storage.removeItem(key) : Storage.setItem(key, tag));
 }
 
 /** Applies a saved choice at launch, before the first screen draws. */
 export async function restoreLocale() {
-  const saved = await Storage.getItem(LOCALE_KEY);
+  const saved = await Storage.getItem(localeStorageKey());
   if (saved) setLocale(saved);
 }
 

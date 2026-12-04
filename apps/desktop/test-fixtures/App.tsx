@@ -183,9 +183,11 @@ void Promise.all([
   restoreLocale(),
   desktop.snapshot(),
 ]).then(([, , desktopState]) => {
+  const development = Boolean(host.params.development);
+  const silentStart = !development && desktopState.silentStart;
   let window: WindowRef | undefined;
-  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} silentStart={desktopState.silentStart} onWindow={(value) => { window = value; }} />);
-  if (!desktopState.silentStart) window?.focus();
+  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
+  if (!silentStart) window?.focus();
   host.on("tray.open", () => window?.focus());
   host.on("window.minimize", () => window?.minimize());
 });

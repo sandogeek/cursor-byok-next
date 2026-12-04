@@ -39,9 +39,11 @@ export interface ModelPreferences {
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
 }
 
-export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; onWindow?: (window: WindowRef) => void }) {
+export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
+  const isDev = Boolean(props.development);
+  const silentStart = !isDev && Boolean(props.silentStart);
   const syncWindowPresence = (presence: "open" | "closed") =>
     props.desktop.setWindowPresence(presence).catch((cause: unknown) => {
       console.warn("the Dock icon state did not follow the window", cause);
@@ -55,35 +57,41 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
     }
     window.focus();
   };
-  Tray.set({
-    icon: props.trayIcon,
-    tooltip: "Cursor-BYOK-Next",
-    onClick: reopen,
-    menu: [
-      { label: t("tray.open"), onSelect: reopen },
-      { type: "separator" },
-      { role: "quit" },
-    ],
-  });
-  if (platform.desktop) {
-    window.set({ closeOnPress: false });
-    window.on("closePress", () => window.hide());
-  }
-  // NSH opens the first window with the first frame (`window.defaultVisible`
-  // has no effect), so a silent launch hides it while it renders: the request
-  // goes to the window before that frame is on the screen.
-  if (platform.desktop && props.silentStart) window.hide();
-  if (platform.os === "macos") {
-    let wasOpen = !props.silentStart;
-    effect(() => {
-      const state = window.state();
-      if (!state) return;
-      const open = state.visible || state.minimized;
-      if (open !== wasOpen) {
-        void syncWindowPresence(open ? "open" : "closed");
-      }
-      wasOpen = open;
+  if (isDev) {
+    if (platform.desktop) {
+      window.set({ title: "Cursor-BYOK-Next (Dev)" });
+    }
+  } else {
+    Tray.set({
+      icon: props.trayIcon,
+      tooltip: "Cursor-BYOK-Next",
+      onClick: reopen,
+      menu: [
+        { label: t("tray.open"), onSelect: reopen },
+        { type: "separator" },
+        { role: "quit" },
+      ],
     });
+    if (platform.desktop) {
+      window.set({ closeOnPress: false });
+      window.on("closePress", () => window.hide());
+    }
+    // NSH opens the first window with the first frame (`window.defaultVisible`
+    // has no effect), so a silent launch hides it while it renders: the request
+    // goes to the window before that frame is on the screen.
+    if (platform.desktop && silentStart) window.hide();
+    if (platform.os === "macos") {
+      let wasOpen = !silentStart;
+      effect(() => {
+        const state = window.state();
+        if (!state) return;
+        const open = state.visible || state.minimized;
+        if (open !== wasOpen) {
+          void syncWindowPresence(open ? "open" : "closed");
+        }
+        wasOpen = open;
+      });
+    }
   }
   const page = signal<Page>("providers");
   const selectedCall = signal<string | null>(null);

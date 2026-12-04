@@ -29,6 +29,8 @@ use parking_lot::{Mutex as SyncMutex, RwLock};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
+use crate::storage::{FileLock, LockHolder, LockOutcome, describe_holder};
+
 use self::{
     account::AccountStore,
     ca::{CaManager, LoadedCa},
@@ -154,6 +156,8 @@ pub struct HarnessPaths {
     pub state: HarnessStateStore,
     /// The app's own directory, shown in system settings.
     pub data_dir: PathBuf,
+    takeover_lock: PathBuf,
+    allow_auto_restore: bool,
 }
 
 impl HarnessPaths {
@@ -171,6 +175,8 @@ impl HarnessPaths {
             ca: CaManager::at(data_dir.join("ca")),
             state: HarnessStateStore::at(data_dir.join("harness.json")),
             data_dir,
+            takeover_lock: crate::storage::takeover_lock_path(),
+            allow_auto_restore: !crate::storage::data_dir_contended(),
         })
     }
 }
@@ -182,6 +188,7 @@ pub struct CursorHarness {
     /// Serializes enable, disable and restoration across the proxy lock's
     /// intentional await gaps. Cursor's files are one shared state machine.
     operation: Mutex<()>,
+    takeover_lease: Mutex<Option<FileLock>>,
     routing: Routing,
     proxy: Mutex<ProxyRuntime>,
     /// Whether the user wants takeover, and the port last bound. Mirrors
@@ -215,6 +222,7 @@ impl CursorHarness {
             paths: Arc::new(paths),
             ca_initialization: SyncMutex::new(()),
             operation: Mutex::new(()),
+            takeover_lease: Mutex::new(None),
             routing: Routing::default(),
             proxy: Mutex::new(ProxyRuntime::default()),
             intent: RwLock::new(intent),
@@ -270,9 +278,15 @@ impl CursorHarness {
         if self.proxy.lock().await.running() {
             return Ok(false);
         }
+        if self.foreign_takeover_holder().await.is_some() {
+            return Ok(false);
+        }
         let Some(url) = self.saved_proxy_url() else {
             return Ok(false);
         };
+        if is_loopback_proxy_listening(&url).await {
+            return Ok(false);
+        }
         self.clear_proxy_settings(&url).await
     }
 
@@ -303,6 +317,14 @@ impl CursorHarness {
     /// persisted intent at `Enabled`, so the next status call retries it.
     pub async fn set_takeover(&self, intent: TakeoverIntent) -> Result<HarnessStatus> {
         let _operation = self.operation.lock().await;
+        if intent.is_enabled() && !self.proxy.lock().await.running() {
+            if let Some(holder) = self.foreign_takeover_holder().await {
+                return Err(conflict_error(holder.as_ref(), None));
+            }
+            if let Some(live_url) = self.live_foreign_managed_proxy().await {
+                return Err(conflict_error(None, Some(&live_url)));
+            }
+        }
         self.update_intent(|state| state.enabled = intent.is_enabled())
             .await?;
 
@@ -371,6 +393,12 @@ impl CursorHarness {
     /// Restores a wanted takeover without propagating recovery errors to the
     /// status screen. `report` exposes the resulting degraded state instead.
     async fn restore(&self) {
+        if !self.paths.allow_auto_restore {
+            tracing::warn!(
+                "skipping Cursor takeover auto-restore because another instance owns this data directory"
+            );
+            return;
+        }
         if !self.intent.read().enabled || self.ca_state().await != CaState::Ready {
             return;
         }
@@ -378,6 +406,22 @@ impl CursorHarness {
             let proxy = self.proxy.lock().await;
             proxy.running().then(|| proxy.url()).flatten()
         };
+        if proxy_url.is_none() {
+            if let Some(holder) = self.foreign_takeover_holder().await {
+                tracing::info!(
+                    holder = %describe_holder(holder.as_ref()),
+                    "skipping Cursor takeover auto-restore while another instance holds takeover"
+                );
+                return;
+            }
+            if let Some(live_url) = self.live_foreign_managed_proxy().await {
+                tracing::info!(
+                    proxy_url = %live_url,
+                    "skipping Cursor takeover auto-restore while another live proxy is active"
+                );
+                return;
+            }
+        }
         let healthy = match proxy_url.as_deref() {
             Some(url) => self
                 .managed_settings(Some(url))
@@ -400,18 +444,24 @@ impl CursorHarness {
             let proxy = self.proxy.lock().await;
             (proxy.url(), proxy.port(), proxy.running())
         };
-        let settings_url = proxy_url.clone().or_else(|| self.saved_proxy_url());
-        let settings = self
-            .managed_settings(settings_url.as_deref())
-            .await
-            .inspect_err(|error| tracing::warn!(%error, "could not read Cursor settings"));
-        let settings_applied = settings.as_ref().is_ok_and(|state| state.is_applied());
-        let integration = match (proxy_running, settings_applied, settings) {
-            (false, false, Ok(ManagedSettings::NotConfigured | ManagedSettings::Missing)) => {
-                IntegrationState::Disabled
-            }
-            (true, true, _) => IntegrationState::Enabled,
-            _ => IntegrationState::Degraded,
+        let foreign_owner = !proxy_running && self.foreign_takeover_holder().await.is_some();
+        let (settings_applied, integration) = if foreign_owner {
+            (false, IntegrationState::Disabled)
+        } else {
+            let settings_url = proxy_url.clone().or_else(|| self.saved_proxy_url());
+            let settings = self
+                .managed_settings(settings_url.as_deref())
+                .await
+                .inspect_err(|error| tracing::warn!(%error, "could not read Cursor settings"));
+            let settings_applied = settings.as_ref().is_ok_and(|state| state.is_applied());
+            let integration = match (proxy_running, settings_applied, settings) {
+                (false, false, Ok(ManagedSettings::NotConfigured | ManagedSettings::Missing)) => {
+                    IntegrationState::Disabled
+                }
+                (true, true, _) => IntegrationState::Enabled,
+                _ => IntegrationState::Degraded,
+            };
+            (settings_applied, integration)
         };
         HarnessStatus {
             platform: std::env::consts::OS.to_owned(),
@@ -503,10 +553,26 @@ impl CursorHarness {
                 "trust the local CA before enabling Cursor takeover".into(),
             ));
         }
+        if let LeaseCheck::Contended(holder) = self.acquire_takeover_lease().await? {
+            return Err(conflict_error(holder.as_ref(), None));
+        }
+        let result = self.enable_with_lease().await;
+        if result.is_err() && !self.proxy.lock().await.running() {
+            self.release_takeover_lease().await;
+        }
+        result
+    }
+
+    async fn enable_with_lease(&self) -> Result<()> {
         // Read the running URL and release the proxy lock before any `.await`:
         // terminating Cursor takes a full process scan and would otherwise
         // block `status()` and `proxy_port()` behind it.
         let running_url = self.proxy.lock().await.url();
+        if running_url.is_none()
+            && let Some(live_url) = self.live_foreign_managed_proxy().await
+        {
+            return Err(conflict_error(None, Some(&live_url)));
+        }
         let settings_applied = match running_url.as_deref() {
             Some(url) => self.managed_settings(Some(url)).await?.is_applied(),
             None => false,
@@ -584,13 +650,79 @@ impl CursorHarness {
     }
 
     async fn disable(&self) -> Result<()> {
-        let proxy_url = self
-            .proxy
-            .lock()
-            .await
-            .url()
-            .or_else(|| self.saved_proxy_url());
-        self.clear_settings_then_stop(proxy_url).await
+        let running_url = self.proxy.lock().await.url();
+        if let Some(url) = running_url {
+            self.clear_settings_then_stop(Some(url)).await?;
+            self.release_takeover_lease().await;
+            return Ok(());
+        }
+        if self.foreign_takeover_holder().await.is_none()
+            && let Some(url) = self.saved_proxy_url()
+            && !is_loopback_proxy_listening(&url).await
+        {
+            self.clear_proxy_settings(&url).await?;
+        }
+        self.release_takeover_lease().await;
+        Ok(())
+    }
+
+    async fn acquire_takeover_lease(&self) -> Result<LeaseCheck> {
+        let mut lease = self.takeover_lease.lock().await;
+        if lease.is_some() {
+            return Ok(LeaseCheck::Acquired);
+        }
+        let lock_path = self.paths.takeover_lock.clone();
+        let data_dir = self.paths.data_dir.clone();
+        let outcome = blocking("the takeover lease lock task failed", move || {
+            Ok(FileLock::try_acquire(&lock_path, Some(&data_dir))?)
+        })
+        .await?;
+        match outcome {
+            LockOutcome::Acquired(lock) => {
+                *lease = Some(lock);
+                Ok(LeaseCheck::Acquired)
+            }
+            LockOutcome::HeldByOther(holder) => Ok(LeaseCheck::Contended(holder)),
+        }
+    }
+
+    async fn release_takeover_lease(&self) {
+        *self.takeover_lease.lock().await = None;
+    }
+
+    async fn foreign_takeover_holder(&self) -> Option<Option<LockHolder>> {
+        if self.takeover_lease.lock().await.is_some() {
+            return None;
+        }
+        let lock_path = self.paths.takeover_lock.clone();
+        let data_dir = self.paths.data_dir.clone();
+        let outcome = blocking("the takeover lock probe task failed", move || {
+            Ok(FileLock::try_acquire(&lock_path, Some(&data_dir))?)
+        })
+        .await
+        .ok()?;
+        match outcome {
+            LockOutcome::Acquired(lock) => {
+                drop(lock);
+                None
+            }
+            LockOutcome::HeldByOther(holder) => Some(holder),
+        }
+    }
+
+    async fn live_foreign_managed_proxy(&self) -> Option<String> {
+        let paths = Arc::clone(&self.paths);
+        let url = blocking("the managed proxy probe task failed", move || {
+            paths.settings.active_managed_proxy_url()
+        })
+        .await
+        .ok()
+        .flatten()?;
+        if is_loopback_proxy_listening(&url).await {
+            Some(url)
+        } else {
+            None
+        }
     }
 
     /// Clears Cursor's matching setting first: stopping the proxy while Cursor
@@ -611,6 +743,46 @@ impl CursorHarness {
         }
         self.write_proxy_settings(proxy_url).await
     }
+}
+
+enum LeaseCheck {
+    Acquired,
+    Contended(Option<LockHolder>),
+}
+
+fn conflict_error(holder: Option<&LockHolder>, live_url: Option<&str>) -> Error {
+    match live_url {
+        Some(url) => Error::Config(format!(
+            "Cursor takeover is already active on {url} from another instance; stop takeover there first"
+        )),
+        None => Error::Config(format!(
+            "Cursor takeover is already held by {}; stop takeover there first",
+            describe_holder(holder)
+        )),
+    }
+}
+
+async fn is_loopback_proxy_listening(proxy_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(proxy_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let Some(port) = parsed.port() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    if !matches!(lower.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]") {
+        return false;
+    }
+    let connect_host = host.trim_start_matches('[').trim_end_matches(']');
+    tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        tokio::net::TcpStream::connect((connect_host, port)),
+    )
+    .await
+    .is_ok_and(|result| result.is_ok())
 }
 
 /// Runs one blocking file or process operation on the blocking pool.
@@ -637,13 +809,29 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[derive(Clone, Copy)]
+    enum AutoRestore {
+        Allowed,
+        Blocked,
+    }
+
     fn harness(dir: &tempfile::TempDir) -> CursorHarness {
+        harness_with(dir, dir.path().join("takeover.lock"), AutoRestore::Allowed)
+    }
+
+    fn harness_with(
+        dir: &tempfile::TempDir,
+        takeover_lock: PathBuf,
+        auto_restore: AutoRestore,
+    ) -> CursorHarness {
         CursorHarness::new(HarnessPaths {
             settings: SettingsStore::at(dir.path().join("settings.json")),
             account: AccountStore::at(dir.path().join("state.vscdb")),
             ca: CaManager::at(dir.path().join("ca")),
             state: HarnessStateStore::at(dir.path().join("harness.json")),
             data_dir: dir.path().to_path_buf(),
+            takeover_lock,
+            allow_auto_restore: matches!(auto_restore, AutoRestore::Allowed),
         })
     }
 
@@ -819,5 +1007,159 @@ mod tests {
         let status = harness.status().await;
         assert_eq!(status.integration, IntegrationState::Degraded);
         assert!(!status.settings_applied);
+    }
+
+    #[tokio::test]
+    async fn enabling_fails_without_touching_cursor_when_another_instance_holds_takeover_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("shared-takeover.lock");
+        let LockOutcome::Acquired(_foreign_lock) =
+            FileLock::try_acquire(&lock_path, Some(dir.path())).unwrap()
+        else {
+            panic!("test lock acquisition must succeed");
+        };
+        let harness = harness_with(&dir, lock_path, AutoRestore::Allowed);
+        harness.initialize_ca().unwrap();
+
+        let err = harness
+            .set_takeover(TakeoverIntent::Enabled)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already held"), "{err}");
+        assert!(!dir.path().join("settings.json").exists());
+        assert!(!harness.paths.state.load().enabled);
+    }
+
+    #[tokio::test]
+    async fn restore_skips_when_another_instance_holds_takeover_lock_or_auto_restore_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("shared-takeover.lock");
+        let LockOutcome::Acquired(foreign_lock) =
+            FileLock::try_acquire(&lock_path, Some(dir.path())).unwrap()
+        else {
+            panic!("test lock acquisition must succeed");
+        };
+        let harness = harness_with(&dir, lock_path.clone(), AutoRestore::Allowed);
+        harness.initialize_ca().unwrap();
+        harness
+            .paths
+            .state
+            .save(HarnessState {
+                enabled: true,
+                proxy_port: Some(41000),
+                preferred_port: PortChoice::Unset,
+                #[cfg(feature = "cursor-capture")]
+                capture_enabled: false,
+            })
+            .unwrap();
+        *harness.intent.write() = harness.paths.state.load();
+
+        let status = harness.status().await;
+        assert_eq!(status.integration, IntegrationState::Disabled);
+        assert!(!status.settings_applied);
+        assert!(!dir.path().join("settings.json").exists());
+        drop(foreign_lock);
+
+        let contended_dir = tempfile::tempdir().unwrap();
+        let contended = harness_with(&contended_dir, lock_path, AutoRestore::Blocked);
+        contended.initialize_ca().unwrap();
+        contended
+            .paths
+            .state
+            .save(HarnessState {
+                enabled: true,
+                proxy_port: Some(41001),
+                preferred_port: PortChoice::Unset,
+                #[cfg(feature = "cursor-capture")]
+                capture_enabled: false,
+            })
+            .unwrap();
+        *contended.intent.write() = contended.paths.state.load();
+
+        let status = contended.status().await;
+        assert_eq!(status.integration, IntegrationState::Disabled);
+        assert!(!contended_dir.path().join("settings.json").exists());
+    }
+
+    #[tokio::test]
+    async fn enabling_fails_when_settings_point_to_a_live_foreign_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let live_url = format!("http://127.0.0.1:{port}");
+        let harness = harness(&dir);
+        harness.initialize_ca().unwrap();
+        harness
+            .paths
+            .settings
+            .write_proxy_settings(&live_url)
+            .unwrap();
+
+        let err = harness
+            .set_takeover(TakeoverIntent::Enabled)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(&live_url), "{err}");
+        assert!(
+            harness
+                .paths
+                .settings
+                .managed_state(Some(&live_url))
+                .unwrap()
+                .is_applied()
+        );
+        assert!(!harness.paths.state.load().enabled);
+    }
+
+    #[tokio::test]
+    async fn cleanup_and_disable_do_not_clear_settings_owned_by_another_live_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock_path = dir.path().join("shared-takeover.lock");
+        let LockOutcome::Acquired(foreign_lock) =
+            FileLock::try_acquire(&lock_path, Some(dir.path())).unwrap()
+        else {
+            panic!("test lock acquisition must succeed");
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let live_url = format!("http://127.0.0.1:{port}");
+        let harness = harness_with(&dir, lock_path, AutoRestore::Allowed);
+        harness
+            .paths
+            .settings
+            .write_proxy_settings(&live_url)
+            .unwrap();
+        *harness.intent.write() = HarnessState {
+            enabled: true,
+            proxy_port: Some(port),
+            preferred_port: PortChoice::Unset,
+            #[cfg(feature = "cursor-capture")]
+            capture_enabled: false,
+        };
+
+        assert!(!harness.cleanup_stale_settings().await.unwrap());
+        harness
+            .set_takeover(TakeoverIntent::Disabled)
+            .await
+            .unwrap();
+        assert!(
+            harness
+                .paths
+                .settings
+                .managed_state(Some(&live_url))
+                .unwrap()
+                .is_applied()
+        );
+
+        drop(foreign_lock);
+        assert!(!harness.cleanup_stale_settings().await.unwrap());
+        assert!(
+            harness
+                .paths
+                .settings
+                .managed_state(Some(&live_url))
+                .unwrap()
+                .is_applied()
+        );
     }
 }

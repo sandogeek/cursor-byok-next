@@ -851,11 +851,13 @@ test("界面语言跟随设备，切换后立即翻译并记住选择", async ()
   await app.press("English");
   expect(app.texts()).toContain("System settings");
   expect(app.texts()).not.toContain("系统设置");
-  expect(app.storage()["cursor-byok-next:locale"]).toBe("en-US");
+  expect(app.storage()["cursor-byok-next:locale:dev"]).toBe("en-US");
+  expect(app.storage()["cursor-byok-next:locale"]).toBeUndefined();
   await app.press("id:settings-language");
   await app.press("中文");
   expect(app.texts()).toContain("系统设置");
-  expect(app.storage()["cursor-byok-next:locale"]).toBe("zh-CN");
+  expect(app.storage()["cursor-byok-next:locale:dev"]).toBe("zh-CN");
+  expect(app.storage()["cursor-byok-next:locale"]).toBeUndefined();
 });
 
 test("调用详细页显示 Magpie 记录与详情", async () => {
@@ -1049,20 +1051,42 @@ test("系统设置页的外观与语言选择立即生效并记住", async () =>
   expect(calls).toEqual([]);
   await app.press("系统设置");
   await app.press("暗色");
-  expect(app.storage()["cursor-byok-next:appearance"]).toBe("dark");
+  expect(app.storage()["cursor-byok-next:appearance:dev"]).toBe("dark");
+  expect(app.storage()["cursor-byok-next:appearance"]).toBeUndefined();
   expect(app.texts()).toContain("跟随系统");
   expect(calls).toEqual(["appearance:dark"]);
   await app.press("亮色");
   expect(calls).toEqual(["appearance:dark", "appearance:light"]);
   await app.press("跟随系统");
-  expect(app.storage()["cursor-byok-next:appearance"]).toBeUndefined();
+  expect(app.storage()["cursor-byok-next:appearance:dev"]).toBeUndefined();
   expect(calls).toEqual(["appearance:dark", "appearance:light", "appearance:system"]);
   expect(app.texts()).toContain("外观");
   await app.press("id:settings-language");
   await app.press("English");
   expect(app.texts()).toContain("Appearance");
   expect(app.texts()).not.toContain("外观");
+  expect(app.storage()["cursor-byok-next:locale:dev"]).toBe("en-US");
+  expect(app.storage()["cursor-byok-next:locale"]).toBeUndefined();
+});
+
+test("打包模式下外观与语言写入生产存储键", async () => {
+  const setup: OpenOptions = options(ready);
+  setup.modules = {
+    ...setup.modules,
+    nsh: {
+      ...setup.modules?.nsh,
+      appInfo: () => ({ id: "dev.cursorbyoknext.app", name: "Cursor-BYOK-Next", version: "0.0.1", build: 1, development: false }),
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.press("暗色");
+  expect(app.storage()["cursor-byok-next:appearance"]).toBe("dark");
+  expect(app.storage()["cursor-byok-next:appearance:dev"]).toBeUndefined();
+  await app.press("id:settings-language");
+  await app.press("English");
   expect(app.storage()["cursor-byok-next:locale"]).toBe("en-US");
+  expect(app.storage()["cursor-byok-next:locale:dev"]).toBeUndefined();
 });
 
 test("原生外观失败时仍保留外观选择", async () => {
@@ -1073,7 +1097,7 @@ test("原生外观失败时仍保留外观选择", async () => {
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");
   await app.press("暗色");
-  expect(app.storage()["cursor-byok-next:appearance"]).toBe("dark");
+  expect(app.storage()["cursor-byok-next:appearance:dev"]).toBe("dark");
   expect(app.texts()).toContain("外观");
   expect(app.texts()).toContain("暗色");
 });
@@ -1241,6 +1265,18 @@ test("静默启动时初始隐藏窗口并在托盘打开后恢复 Dock 状态",
   await app.host.send("tray.open", {});
   expect(app.window("main").state()?.visible).toBe(true);
   expect(calls).toEqual(["window:open"]);
+});
+
+test("开发模式下忽略静默启动且关闭窗口直接关闭而非隐藏到托盘", async () => {
+  const calls: string[] = [];
+  const setup: OpenOptions = options(ready, calls);
+  setup.host = { ...setup.host, params: { development: true } };
+  setup.host.handlers!["desktop.snapshot"] = () => ({ showDockIcon: true, silentStart: true });
+  const app = await open("./test-fixtures/App.tsx", setup);
+  expect(app.window("main").state()?.visible).toBe(true);
+  await app.window("main").pressClose();
+  expect(app.window("main").state()).toBeNull();
+  expect(calls).toEqual([]);
 });
 
 test("Windows 与 Linux 关闭窗口隐藏到托盘且可重新打开", async () => {

@@ -87,6 +87,7 @@ pub use self::proxy::{is_cursor_host, Routing as ProxyRouting, UPSTREAM_URL_HEAD
 | 停用顺序：先清 `settings.json`，再停代理 | `mod.rs:225-229` | `mod.rs:317-328` |
 | 写设置前先落意图，`enable` 幂等 | `mod.rs:155-164` | `mod.rs:186-197` + `enable` 内 `running()` 早返回 |
 | 只在设置**尚未生效**时结束 Cursor，失败不阻断 | `mod.rs:190-196` | `mod.rs:266-275` |
+| 跨实例互斥：取得机器级 `takeover.lock` 租约且确认 `settings.json` 中没有另一存活托管代理后，才允许 `terminate_cursor()` 或改写 `settings.json`；并发实例的 `restore()` / `cleanup_stale_settings()` / `disable()` 绝不抢占或误清活跃代理 | — | `harness/mod.rs` + `harness/settings.rs`（`active_managed_proxy_url`） + `storage/lock.rs` |
 | 清理残留只认“完整托管签名 + loopback + 本 harness URL”，绝不删用户/企业代理 | `settings.rs:96-111` | `settings.rs` 的 `clear_proxy_settings` |
 | 已有真实登录不覆盖；只修“本来就是本地 token”的会员缓存 | `account.rs:56-65` | `account.rs:72-81` |
 | 设置文件读 JSONC、写原子替换（temp + rename） | `settings.rs:36-60` | `settings.rs:111-137` |
