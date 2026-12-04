@@ -134,7 +134,7 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
         <If when={platform.os === "macos"}>
           <View class="shrink-0" style={{ height: titleBar().height }} desktop={{ windowDrag: true }} />
         </If>
-        <Scroll class="min-h-0 flex-1" contentClass="p-1.5">
+        <Scroll class="min-h-0 flex-1" contentClass="py-1.5 pl-1.5 pr-3">
           <View class="gap-0.5">
             <NavigationItem label={t("nav.overview")} icon="chart" disabled />
             <NavigationItem
@@ -175,8 +175,8 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
         <TakeoverDock controller={takeoverController} />
       </Surface>
 
-      <View class="min-w-0 flex-1 px-4 pb-4 pt-[env(safe-area-inset-top)]">
-        <View class="min-h-16 flex-row items-center justify-between gap-4 pb-3 pl-1" style={{ paddingRight: titleBar().right }} desktop={{ windowDrag: true }}>
+      <View class="min-w-0 flex-1 pt-[env(safe-area-inset-top)]">
+        <View class="min-h-16 flex-row items-center justify-between gap-4 pb-3 pl-5" style={{ paddingRight: 16 + titleBar().right }} desktop={{ windowDrag: true }}>
           <Text role="header" class="text-2xl font-semibold text-foreground">{title()}</Text>
           <If when={page() === "providers" && selectedProviderId() === null}>
             <View class="flex-row items-center gap-2">

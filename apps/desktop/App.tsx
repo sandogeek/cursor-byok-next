@@ -5,6 +5,7 @@ import { Cursor } from "./src/screens/Cursor";
 import { restoreLocale } from "./src/screens/Language";
 import { checkForUpdates } from "./src/screens/updates";
 import { restoreAppearance } from "./src/ui/appearance";
+import { installScrollbarTheme } from "./src/ui/ScrollArea";
 import trayIcon from "./assets/tray.svg";
 
 // Native objects own sockets and database handles; keep them for the app's lifetime.
@@ -27,6 +28,7 @@ void Promise.all([
   const development = appInfo().development;
   const silentStart = !development && desktopState.silentStart;
   let mainWindow: WindowRef | undefined;
+  installScrollbarTheme();
   mount(() => (
     <Cursor
       takeover={takeover}

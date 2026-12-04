@@ -77,7 +77,7 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
   });
 
   return (
-    <View class="min-h-0 flex-1 gap-4">
+    <View class="min-h-0 flex-1 gap-4 px-4 pb-4">
       <If when={readError()}>
         <Surface class="gap-2 p-4">
           <Text role="header" class="text-base font-semibold text-foreground">{t("calls.error.status")}</Text>
@@ -87,8 +87,8 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
       </If>
       <If when={!readError()}>
         <View class="min-h-0 flex-1 gap-4" style={reveal.style}>
-          <Surface class="min-h-0 flex-1 gap-2 p-4">
-            <View class="flex-row items-center gap-2 px-3">
+          <Surface class="min-h-0 flex-1 gap-2 overflow-hidden pt-4">
+            <View class="flex-row items-center gap-2 px-7">
               <Text class="w-24 shrink-0 text-xs text-muted-foreground">{t("calls.columns.status")}</Text>
               <Text class="min-w-40 flex-1 text-xs text-muted-foreground">{t("calls.columns.model")}</Text>
               <Text class="w-12 shrink-0 text-end text-xs text-muted-foreground">{t("calls.columns.http")}</Text>
@@ -98,13 +98,13 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
               <Text class="w-12 shrink-0 text-end text-xs text-muted-foreground">{t("calls.columns.total")}</Text>
             </View>
             <If when={loading() && calls().length === 0}>
-              <Text class="px-3 py-8 text-sm text-muted-foreground">{t("calls.loading")}</Text>
+              <Text class="px-7 py-8 text-sm text-muted-foreground">{t("calls.loading")}</Text>
             </If>
             <If when={!loading() && calls().length === 0}>
-              <Text class="px-3 py-8 text-sm text-muted-foreground">{t("calls.empty")}</Text>
+              <Text class="px-7 py-8 text-sm text-muted-foreground">{t("calls.empty")}</Text>
             </If>
             <If when={calls().length > 0}>
-              <List each={calls()} keyExtractor={(call: CallRecord) => call.callId} estimatedItemSize={56} class="min-h-0 flex-1">
+              <List each={calls()} keyExtractor={(call: CallRecord) => call.callId} estimatedItemSize={56} class="min-h-0 flex-1" contentStyle={{ paddingHorizontal: 16, paddingBottom: 16 }}>
                 {(call) => (
                   <RowButton
                     accessibilityLabel={t("calls.viewNamed", { name: call().displayName })}

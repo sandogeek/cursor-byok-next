@@ -31,13 +31,12 @@ export function ChoiceGroup(props: {
               disabled={props.disabled}
               accessibilityLabel={option().title}
               onChange={() => props.onChange(option().value)}
-              class={`min-h-7 shrink-0 flex-row items-center justify-center rounded-sm border px-2.5 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
-                selected()
+              class={`min-h-7 shrink-0 flex-row items-center justify-center rounded-sm border px-2.5 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${selected()
                   ? "border-segment-selected-border bg-segment-selected shadow-sm"
                   : props.disabled
                     ? "border-transparent"
                     : "border-transparent hover:bg-segment-hover active:bg-segment-selected/70"
-              } disabled:opacity-45`}
+                } disabled:opacity-45`}
             >
               <Text class={`text-xs ${selected() ? "font-medium text-segment-selected-foreground" : "text-muted-foreground"}`}>{option().title}</Text>
             </Radio>

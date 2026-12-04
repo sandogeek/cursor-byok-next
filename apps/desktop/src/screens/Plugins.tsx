@@ -1,4 +1,4 @@
-import { createMotion, effect, Image, resource, Scroll, signal, Text, View } from "nsh";
+import { createMotion, effect, Image, resource, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { MenuSeparator } from "nsh/base";
 import type {
@@ -14,6 +14,7 @@ import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { Menu, MenuItem } from "../ui/Menu";
+import { PageScroll } from "../ui/ScrollArea";
 import { Switch } from "../ui/Switch";
 import { localized } from "../ui/localized";
 import { colorMotion, controlMotion, motion } from "../ui/motion";
@@ -394,7 +395,7 @@ export function Plugins(props: {
         />
       </If>
       <If when={!props.view()}>
-      <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-4">
+      <PageScroll contentClass="gap-4">
         <View class="gap-4" style={reveal.style}>
         <If when={state.error()}>
           <Surface class="gap-2 p-4">
@@ -456,7 +457,7 @@ export function Plugins(props: {
           <Text role="alert" class="text-sm text-warning">{error()}</Text>
         </If>
         </View>
-      </Scroll>
+      </PageScroll>
       </If>
 
       <Dialog

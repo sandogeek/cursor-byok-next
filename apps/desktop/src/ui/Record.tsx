@@ -62,7 +62,7 @@ export function CodeBlock(props: { label: string; value: string; empty?: string 
         </If>
       </View>
       <If when={props.value}>
-        <Scroll class="max-h-80 rounded-(--radius) bg-code" contentClass="p-3">
+        <Scroll class="max-h-80 rounded-(--radius) bg-code" contentClass="py-3 pl-3 pr-4">
           <Text class="select-text font-mono text-xs text-foreground">{props.value}</Text>
         </Scroll>
       </If>

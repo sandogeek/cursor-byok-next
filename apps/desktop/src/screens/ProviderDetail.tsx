@@ -17,6 +17,7 @@ import { Dialog } from "../ui/Dialog";
 import { Field, SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { NumberField } from "../ui/NumberField";
+import { PageScroll } from "../ui/ScrollArea";
 import { SelectField } from "../ui/Select";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
@@ -487,7 +488,7 @@ export function ProviderDetail(props: {
 
   return (
     <View class="min-h-0 flex-1">
-      <Scroll class="min-h-0 flex-1" contentClass="grow gap-4 pb-4">
+      <PageScroll contentClass="grow gap-4">
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
             <Button
@@ -691,7 +692,7 @@ export function ProviderDetail(props: {
             </Each>
           </View>
         </Surface>
-      </Scroll>
+      </PageScroll>
 
       <Dialog
         open={modal()?.kind === "delete"}
@@ -762,7 +763,7 @@ export function ProviderDetail(props: {
             testID="provider-fetch-search"
             onChange={(value) => fetchSearch.set(value)}
           />
-          <Scroll class="max-h-72 rounded-(--radius) border border-border" contentClass="p-1">
+          <Scroll class="max-h-72 rounded-(--radius) border border-border" contentClass="py-1 pl-1 pr-3">
             <If when={filteredFetched().length === 0}>
               <Text class="p-4 text-center text-xs text-muted-foreground">
                 {t("providers.models.fetchDialog.empty")}

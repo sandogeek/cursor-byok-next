@@ -20,6 +20,7 @@ import type {
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
 import { restoreAppearance } from "../src/ui/appearance";
+import { installScrollbarTheme } from "../src/ui/ScrollArea";
 import trayIcon from "./tray.svg";
 
 if (host.params.colorScheme === "light" || host.params.colorScheme === "dark") {
@@ -186,6 +187,7 @@ void Promise.all([
   const development = Boolean(host.params.development);
   const silentStart = !development && desktopState.silentStart;
   let window: WindowRef | undefined;
+  installScrollbarTheme();
   mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
   if (!silentStart) window?.focus();
   host.on("tray.open", () => window?.focus());

@@ -51,7 +51,9 @@
         "segment-hover": "#f4f4f5",
         "segment-selected": "#ffffff",
         "segment-selected-border": "#d4d4d8",
-        "segment-selected-foreground": "#18181b"
+        "segment-selected-foreground": "#18181b",
+        "scrollbar-thumb": "#27272a38",
+        "scrollbar-thumb-hover": "#27272a66"
       },
       "dark": {
         "background": "#1e1e22",
@@ -90,7 +92,9 @@
         "segment-hover": "#2d2d34",
         "segment-selected": "#52525c",
         "segment-selected-border": "#767684",
-        "segment-selected-foreground": "#ffffff"
+        "segment-selected-foreground": "#ffffff",
+        "scrollbar-thumb": "#e4e4e738",
+        "scrollbar-thumb-hover": "#e4e4e766"
       }
     }
   },

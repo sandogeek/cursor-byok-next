@@ -292,7 +292,7 @@ export function PluginView(props: {
     status() === "ready" ? "success" : status() === "error" ? "warning" : "neutral";
 
   return (
-    <View class="min-h-0 flex-1 gap-3" style={reveal.style}>
+    <View class="min-h-0 flex-1 gap-3 px-4 pb-4" style={reveal.style}>
       <Surface class="flex-row flex-wrap items-center justify-between gap-2 p-3">
         <View class="flex-row items-center gap-2">
           <Button label={t("common.back")} size="sm" onPress={props.onBack} />
@@ -317,8 +317,8 @@ export function PluginView(props: {
       </If>
 
       <If when={status() !== "error" && Boolean(tree())}>
-        <Surface class="min-h-0 flex-1 overflow-hidden p-4">
-          <Scroll class="min-h-0 flex-1">
+        <Surface class="min-h-0 flex-1 overflow-hidden">
+          <Scroll class="min-h-0 flex-1" contentClass="p-4">
             <PluginViewTree tree={() => tree()} onEvent={handleEvent} />
           </Scroll>
         </Surface>

@@ -1,4 +1,4 @@
-import { appInfo, openUrl, Scroll, createMotion, resource, signal, Text, View } from "nsh";
+import { appInfo, openUrl, createMotion, resource, signal, Text, View } from "nsh";
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
@@ -10,6 +10,7 @@ import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
 import { NumberField } from "../ui/NumberField";
 import { copyText } from "../ui/Record";
+import { PageScroll } from "../ui/ScrollArea";
 import { SelectField } from "../ui/Select";
 import { SettingGroup, SettingRow } from "../ui/SettingRow";
 import { StatusBadge } from "../ui/Surface";
@@ -275,7 +276,7 @@ export function SystemSettings(props: {
     contextPresets.map((preset) => ({ value: preset, title: presetTitles[preset] }));
 
   return (
-    <Scroll class="min-h-0 flex-1" contentClass="pb-6">
+    <PageScroll bottomClass="pb-6">
       <View class="gap-6" style={reveal.style}>
         <SettingGroup label={t("settings.port.title")} detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}>
           <SettingRow
@@ -564,6 +565,6 @@ export function SystemSettings(props: {
         onCancel={() => confirmClear.set(null)}
         onConfirm={clearCaptures}
       />
-    </Scroll>
+    </PageScroll>
   );
 }

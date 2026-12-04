@@ -59,9 +59,9 @@ export function Dialog(props: {
       onCancel={props.onCancel}
       onOpenChange={({ open }) => { if (!open) props.onCancel(); }}
       backdropClass="bg-scrim"
-      class={`m-auto flex-col ${shell()} max-w-[90%] gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-lg`}
+      class={`m-auto flex-col ${shell()} max-w-[90%] gap-4 rounded-(--radius-lg) border border-border bg-popover ${wide ? "py-5" : "p-5"} shadow-lg`}
     >
-      <View class="shrink-0 flex-row items-center gap-2">
+      <View class={`shrink-0 flex-row items-center gap-2 ${wide ? "px-5" : ""}`}>
         <If when={props.titleIcon}>
           <Icon name={props.titleIcon ?? "layers"} size="lg" />
         </If>
@@ -73,14 +73,14 @@ export function Dialog(props: {
         </View>
       </View>
       <If when={wide}>
-        <Scroll class="min-h-0 flex-1" contentClass="gap-2.5 pr-1">
+        <Scroll class="min-h-0 flex-1" contentClass="gap-2.5 px-5">
           {props.children}
         </Scroll>
       </If>
       <If when={!wide}>
         {props.children}
       </If>
-      <View class="shrink-0 flex-row justify-end gap-2">
+      <View class={`shrink-0 flex-row justify-end gap-2 ${wide ? "px-5" : ""}`}>
         <Button
           label={props.cancelLabel ?? t("common.cancel")}
           testID={props.cancelTestID}

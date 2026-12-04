@@ -1,9 +1,10 @@
-import { createMotion, resource, Scroll, Text, View } from "nsh";
+import { createMotion, resource, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { CallDetail as CallDetailRecord, CallRecord } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
 import { motion } from "../ui/motion";
 import { CallStatus, CodeBlock, FieldRow, modelLabel } from "../ui/Record";
+import { PageScroll } from "../ui/ScrollArea";
 import { Surface } from "../ui/Surface";
 
 export interface CallInspector {
@@ -95,29 +96,29 @@ export function CallDetails(props: { callId: string; inspector: CallInspector; o
 
   return (
     <View class="min-h-0 flex-1 gap-4">
-      <View class="flex-row items-center gap-2">
+      <View class="flex-row items-center gap-2 px-4">
         <Button label={t("common.back")} onPress={props.onBack} />
       </View>
       <If when={state.error()}>
-        <Surface class="gap-2 p-4">
+        <Surface class="mx-4 gap-2 p-4">
           <Text role="header" class="text-base font-semibold text-foreground">{t("calls.error.detail")}</Text>
           <Text class="text-sm text-muted-foreground">{errorText(state.error())}</Text>
           <Button label={t("common.retry")} variant="primary" loading={state.loading()} onPress={() => state.refetch()} />
         </Surface>
       </If>
       <If when={state.loading() && !detail()}>
-        <Surface class="items-center gap-2 p-8">
+        <Surface class="mx-4 items-center gap-2 p-8">
           <Text class="text-sm text-muted-foreground">{t("calls.loading")}</Text>
         </Surface>
       </If>
       <If when={!state.error() && !state.loading() && !detail()}>
-        <Surface class="items-center gap-2 p-8">
+        <Surface class="mx-4 items-center gap-2 p-8">
           <Text class="text-sm text-muted-foreground">{t("calls.detail.missing")}</Text>
         </Surface>
       </If>
       <If when={detail()}>
         {(current) => (
-          <Scroll class="min-h-0 flex-1" contentClass="gap-4 pb-4">
+          <PageScroll contentClass="gap-4">
             <View class="gap-4" style={reveal.style}>
               <CallFields call={current().call} />
               <Surface class="gap-3 p-4">
@@ -148,7 +149,7 @@ export function CallDetails(props: { callId: string; inspector: CallInspector; o
                 </If>
               </Surface>
             </View>
-          </Scroll>
+          </PageScroll>
         )}
       </If>
     </View>

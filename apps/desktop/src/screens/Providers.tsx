@@ -1,4 +1,4 @@
-import { Scroll, Text, View, createMotion, effect, resource, signal } from "nsh";
+import { Text, View, createMotion, effect, resource, signal } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
@@ -8,6 +8,7 @@ import type {
 import { Button } from "../ui/Button";
 import { SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
+import { PageScroll } from "../ui/ScrollArea";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { motion } from "../ui/motion";
@@ -206,7 +207,7 @@ export function Providers(props: {
       </If>
 
       <If when={selectedProvider() === null}>
-        <Scroll class="min-h-0 flex-1" contentClass="grow gap-4 pb-4">
+        <PageScroll contentClass="grow gap-4">
           <TakeoverBanner controller={props.takeover} />
 
           <If when={state.loading() && !hasLoaded()}>
@@ -356,7 +357,7 @@ export function Providers(props: {
               </If>
             </If>
           </If>
-        </Scroll>
+        </PageScroll>
       </If>
 
       <ProviderAddDialog
