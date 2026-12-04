@@ -9,6 +9,27 @@
       "problemMatcher": []
     },
     {
+      "label": "Run: dev (nsh run)",
+      "detail": "nsh run against the isolated dev data directory (~/.cursor-byok-next-dev): its own CA, storage keys and harness state, and no real takeover of the installed Cursor.",
+      "type": "shell",
+      "command": "nsh",
+      "args": ["run"],
+      "options": {
+        "cwd": "${workspaceFolder}/apps/desktop",
+        "env": { "CURSOR_BYOK_NEXT_DATA_DIR": "${userHome}/.cursor-byok-next-dev" }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Run: production takeover (nsh run)",
+      "detail": "Quits the running packaged app (正式版), then runs the dev build against the real production data directory (~/.cursor-byok-next) so it actually takes over the installed Cursor; on exit it asks whether to relaunch the packaged app.",
+      "type": "shell",
+      "command": "node",
+      "args": ["scripts/run-production-takeover.mjs"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
       "label": "Build: built-in Magpie",
       "detail": "Type-check the SDK/bundle and write crates/builtin-magpie/ui/dist/build-receipt.json; builtin-magpie/build.rs rejects a missing or stale bundle.",
       "type": "shell",
