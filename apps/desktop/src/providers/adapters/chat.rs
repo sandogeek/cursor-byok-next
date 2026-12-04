@@ -73,7 +73,13 @@ impl ProtocolParser for Parser {
             delta
                 .get("reasoning_content")
                 .and_then(Value::as_str)
-                .or_else(|| delta.get("reasoning").and_then(Value::as_str))
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    delta
+                        .get("reasoning")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                })
         });
         if let Some(reasoning_delta) = reasoning_delta {
             if !self.thinking_open {
@@ -86,7 +92,9 @@ impl ProtocolParser for Parser {
             self.reasoning.push_str(reasoning_delta);
             emit(ModelEvent::ThinkingDelta(reasoning_delta.to_owned()));
         }
-        if let Some(content) = delta.and_then(|delta| delta.get("content").and_then(Value::as_str))
+        if let Some(content) = delta
+            .and_then(|delta| delta.get("content").and_then(Value::as_str))
+            .filter(|content| !content.is_empty())
         {
             if self.thinking_open {
                 self.thinking_open = false;
@@ -669,5 +677,37 @@ mod tests {
     fn omits_prompt_cache_key_for_non_gpt_models() {
         let body = build_body("claude-sonnet", &invocation(), &names(&invocation())).unwrap();
         assert!(body.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn ignores_empty_content_and_reasoning_deltas() {
+        let events = collect_events(
+            &mut Parser::new(ToolNames::default()),
+            &[
+                r#"{"choices":[{"delta":{"reasoning_content":"The","content":""}}]}"#,
+                r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":" fallback","content":""}}]}"#,
+                r#"{"choices":[{"delta":{"reasoning_content":"","content":"Hi"}}]}"#,
+                r#"{"choices":[{"delta":{"content":""},"finish_reason":"stop"}]}"#,
+                "[DONE]",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ModelEvent::ThinkingStart { summarized: false },
+                ModelEvent::ThinkingDelta("The".into()),
+                ModelEvent::ThinkingDelta(" fallback".into()),
+                ModelEvent::ThinkingEnd,
+                ModelEvent::TextStart,
+                ModelEvent::TextDelta("Hi".into()),
+                ModelEvent::TextEnd,
+                ModelEvent::ProviderReplayState(crate::model::ProviderReplayState {
+                    provider_kind: REPLAY_KIND.into(),
+                    value: json!({ "reasoning_content": "The fallback" }),
+                }),
+                ModelEvent::Done(FinishReason::Stop),
+            ]
+        );
     }
 }

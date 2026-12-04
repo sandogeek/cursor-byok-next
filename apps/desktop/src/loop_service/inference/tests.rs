@@ -1829,3 +1829,63 @@ async fn custom_provider_model_routes_to_local_inference_and_records_call() {
     assert_eq!(snapshot.calls[0].provider_type, "custom");
     assert_eq!(snapshot.calls[0].provider_url, format!("custom://{pid}"));
 }
+
+#[test]
+fn empty_deltas_never_emit_wire_frames_or_split_thinking() {
+    use pb::inference_stream_response::Response;
+
+    let mut encoder = ResponseEncoder::new("model".into(), "msg".into());
+    let mut frames = Vec::new();
+    let mut send = |frame: pb::InferenceStreamResponse| {
+        if let Some(response) = frame.response {
+            frames.push(response);
+        }
+    };
+    for event in [
+        ModelEvent::ThinkingStart { summarized: false },
+        ModelEvent::ThinkingDelta("first".into()),
+        ModelEvent::ThinkingDelta(String::new()),
+        ModelEvent::TextDelta(String::new()),
+        ModelEvent::ThinkingDelta(" second".into()),
+        ModelEvent::ThinkingEnd,
+        ModelEvent::TextStart,
+        ModelEvent::TextDelta("Hello".into()),
+        ModelEvent::TextDelta(String::new()),
+        ModelEvent::TextEnd,
+        ModelEvent::Done(crate::provider::FinishReason::Stop),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+
+    assert!(
+        !frames.iter().any(|response| matches!(
+            response,
+            Response::TextPart(part) if part.text.is_empty() && !part.is_final
+        )),
+        "empty TextDelta must not emit an empty non-final text_part frame"
+    );
+    assert!(
+        !frames.iter().any(|response| matches!(
+            response,
+            Response::ThinkingPart(part) if part.text.is_empty() && !part.is_final
+        )),
+        "empty ThinkingDelta must not emit an empty non-final thinking_part frame"
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|response| matches!(
+                response,
+                Response::ThinkingPart(part) if part.is_final
+            ))
+            .count(),
+        1,
+        "empty TextDelta during open thinking must not close or split the thinking block"
+    );
+
+    let info = encoder.finish().expect("turn produces response_info");
+    let parts = &info.messages[0].reasoning_parts;
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].text, "first second");
+    assert_eq!(info.messages[0].content.as_deref(), Some("Hello"));
+}

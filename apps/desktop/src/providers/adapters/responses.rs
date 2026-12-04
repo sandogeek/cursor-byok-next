@@ -221,12 +221,12 @@ impl ProtocolParser for Parser {
         let event_type = text_field(&value, "type");
         match event_type {
             Some("response.output_text.delta") => {
-                self.close_thinking(emit);
-                if !self.text_open {
-                    self.text_open = true;
-                    emit(ModelEvent::TextStart);
-                }
-                if let Some(delta) = text_field(&value, "delta") {
+                if let Some(delta) = text_field(&value, "delta").filter(|delta| !delta.is_empty()) {
+                    self.close_thinking(emit);
+                    if !self.text_open {
+                        self.text_open = true;
+                        emit(ModelEvent::TextStart);
+                    }
                     self.streamed_text.push_str(delta);
                     emit(ModelEvent::TextDelta(delta.to_owned()));
                 }
@@ -238,17 +238,17 @@ impl ProtocolParser for Parser {
                 self.close_text(emit);
             }
             Some("response.reasoning_summary_text.delta" | "response.reasoning_text.delta") => {
-                if !self.thinking_open {
-                    self.thinking_open = true;
-                    // `reasoning_text` is raw reasoning; `reasoning_summary_text`
-                    // is the provider's display summary. The flag decides what
-                    // Cursor replays, so it follows the event that opened the
-                    // block rather than a constant.
-                    emit(ModelEvent::ThinkingStart {
-                        summarized: event_type == Some("response.reasoning_summary_text.delta"),
-                    });
-                }
-                if let Some(delta) = text_field(&value, "delta") {
+                if let Some(delta) = text_field(&value, "delta").filter(|delta| !delta.is_empty()) {
+                    if !self.thinking_open {
+                        self.thinking_open = true;
+                        // `reasoning_text` is raw reasoning; `reasoning_summary_text`
+                        // is the provider's display summary. The flag decides what
+                        // Cursor replays, so it follows the event that opened the
+                        // block rather than a constant.
+                        emit(ModelEvent::ThinkingStart {
+                            summarized: event_type == Some("response.reasoning_summary_text.delta"),
+                        });
+                    }
                     emit(ModelEvent::ThinkingDelta(delta.to_owned()));
                 }
             }
@@ -830,5 +830,35 @@ mod tests {
     fn omits_prompt_cache_key_for_non_gpt_models() {
         let body = build_body("claude-sonnet", &invocation(), &names(&invocation())).unwrap();
         assert!(body.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn ignores_empty_text_and_reasoning_deltas() {
+        let events = collect_events(
+            &mut Parser::new(ToolNames::default()),
+            &[
+                r#"{"type":"response.reasoning_summary_text.delta","delta":""}"#,
+                r#"{"type":"response.reasoning_summary_text.delta","delta":"why"}"#,
+                r#"{"type":"response.output_text.delta","delta":""}"#,
+                r#"{"type":"response.reasoning_summary_text.delta","delta":" more"}"#,
+                r#"{"type":"response.output_text.delta","delta":"Hi"}"#,
+                r#"{"type":"response.output_text.delta","delta":""}"#,
+                r#"{"type":"response.completed","response":{}}"#,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ModelEvent::ThinkingStart { summarized: true },
+                ModelEvent::ThinkingDelta("why".into()),
+                ModelEvent::ThinkingDelta(" more".into()),
+                ModelEvent::ThinkingEnd,
+                ModelEvent::TextStart,
+                ModelEvent::TextDelta("Hi".into()),
+                ModelEvent::TextEnd,
+                ModelEvent::Done(FinishReason::Stop),
+            ]
+        );
     }
 }

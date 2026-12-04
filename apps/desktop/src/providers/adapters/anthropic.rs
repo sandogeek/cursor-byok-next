@@ -197,15 +197,20 @@ impl Parser {
         let index = required_index(value)?;
         let delta = value.get("delta").and_then(Value::as_object);
         let delta_kind = required_type(delta)?;
-        self.open_implicit_block(delta_kind, index, emit);
         match delta_kind {
             "text_delta" => {
-                if let Some(delta_text) = map_text_field(delta, "text") {
+                if let Some(delta_text) =
+                    map_text_field(delta, "text").filter(|text| !text.is_empty())
+                {
+                    self.open_implicit_block(delta_kind, index, emit);
                     emit(ModelEvent::TextDelta(delta_text.to_owned()));
                 }
             }
             "thinking_delta" => {
-                if let Some(delta_text) = map_text_field(delta, "thinking") {
+                if let Some(delta_text) =
+                    map_text_field(delta, "thinking").filter(|text| !text.is_empty())
+                {
+                    self.open_implicit_block(delta_kind, index, emit);
                     if let Some(BlockState::Thinking { text, .. }) = self.blocks.get_mut(&index) {
                         text.push_str(delta_text);
                     }
@@ -213,6 +218,7 @@ impl Parser {
                 }
             }
             "signature_delta" => {
+                self.open_implicit_block(delta_kind, index, emit);
                 if let Some(signature) = map_text_field(delta, "signature")
                     && let Some(BlockState::Thinking {
                         signature: slot, ..
@@ -1036,6 +1042,36 @@ mod tests {
                         { "type": "thinking", "thinking": "implicit", "signature": "sig" }
                     ] }),
                 }),
+                ModelEvent::Done(FinishReason::Stop),
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_empty_text_and_thinking_deltas() {
+        let events = collect_events(
+            &mut Parser::new(names(&invocation())),
+            &[
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"why"}}"#,
+                r#"{"type":"content_block_stop","index":0}"#,
+                r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":""}}"#,
+                r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hi"}}"#,
+                r#"{"type":"content_block_stop","index":1}"#,
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+                r#"{"type":"message_stop"}"#,
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ModelEvent::ThinkingStart { summarized: true },
+                ModelEvent::ThinkingDelta("why".into()),
+                ModelEvent::ThinkingEnd,
+                ModelEvent::TextStart,
+                ModelEvent::TextDelta("Hi".into()),
+                ModelEvent::TextEnd,
                 ModelEvent::Done(FinishReason::Stop),
             ]
         );

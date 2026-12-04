@@ -242,10 +242,16 @@ impl ResponseEncoder {
     ) {
         use pb::inference_stream_response::Response;
 
-        self.close_thinking();
         match event {
-            ModelEvent::TextStart => self.flush_open_text(),
+            ModelEvent::TextStart => {
+                self.close_thinking();
+                self.flush_open_text();
+            }
             ModelEvent::TextDelta(text) => {
+                if text.is_empty() {
+                    return;
+                }
+                self.close_thinking();
                 self.open_text.push_str(text);
                 send(stream_response(Response::TextPart(
                     pb::InferenceTextStreamPart {
@@ -255,6 +261,7 @@ impl ResponseEncoder {
                 )));
             }
             ModelEvent::TextEnd => {
+                self.close_thinking();
                 self.flush_open_text();
                 send(stream_response(Response::TextPart(
                     pb::InferenceTextStreamPart {
@@ -288,6 +295,9 @@ impl ResponseEncoder {
                 };
             }
             ModelEvent::ThinkingDelta(delta) => {
+                if delta.is_empty() {
+                    return;
+                }
                 self.flush_open_text();
                 let summarized = self.push_thinking_delta(delta);
                 send(stream_response(Response::ThinkingPart(
