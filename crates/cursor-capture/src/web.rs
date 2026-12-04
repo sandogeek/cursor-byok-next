@@ -109,8 +109,10 @@ async fn handle_exchange_list(
     Query(query): Query<ExchangeQuery>,
 ) -> Response {
     let conversation_id = query.conversation_id.unwrap_or_default();
-    match state.store.summaries(conversation_id.trim()) {
-        Ok(summaries) => axum::Json(summaries).into_response(),
+    let store = state.store.clone();
+    match tokio::task::spawn_blocking(move || store.summaries(conversation_id.trim())).await {
+        Ok(Ok(summaries)) => axum::Json(summaries).into_response(),
+        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
@@ -119,23 +121,29 @@ async fn handle_exchange_detail(
     State(state): State<DebugState>,
     Path(id): Path<String>,
 ) -> Response {
-    match state.store.get(id.trim()) {
-        Ok(Some(exchange)) => axum::Json(exchange).into_response(),
-        Ok(None) => json_error(StatusCode::NOT_FOUND, "请求记录不存在"),
+    let store = state.store.clone();
+    match tokio::task::spawn_blocking(move || store.get(id.trim())).await {
+        Ok(Ok(Some(exchange))) => axum::Json(exchange).into_response(),
+        Ok(Ok(None)) => json_error(StatusCode::NOT_FOUND, "请求记录不存在"),
+        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
 
 async fn handle_clear_exchanges(State(state): State<DebugState>) -> Response {
-    match state.store.clear() {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    let store = state.store.clone();
+    match tokio::task::spawn_blocking(move || store.clear()).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }
 
 async fn handle_conversation_list(State(state): State<DebugState>) -> Response {
-    match state.store.conversations() {
-        Ok(conversations) => axum::Json(conversations).into_response(),
+    let store = state.store.clone();
+    match tokio::task::spawn_blocking(move || store.conversations()).await {
+        Ok(Ok(conversations)) => axum::Json(conversations).into_response(),
+        Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }
 }

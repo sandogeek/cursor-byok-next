@@ -63,7 +63,7 @@ crates/cursor-capture/
 | 14 | 清空期间的在途流 | 清库后独立重置编号，回调只带编号 | 存储层在同一把锁内清库、切换捕获代次、重置编号；拒绝旧代次更新 | 保留公开编号从 1 重启的行为，不让旧流污染新记录，也不取消旧流的转发 |
 | 15 | 单帧更新 | Go 原地更新 | Rust 原地更新，帧所有权直接交给记录 | 避免每帧深拷贝已累计的 `Exchange`，保留实时可见和按需落盘的语义 |
 | 16 | 正文收尾 | 以 `Read` / `Close` 返回值收尾 | 区分正常结束、读取错误、未读完即丢弃；取消信息沿用 `error` 字段 | 不把中断误记为 `completed`，同时保持现有 Web 状态契约 |
-| 17 | 启动时的帧补齐 | 每次启动都重写全部行，无论是否真的补出帧 | `Hydration::{Changed, Unchanged}` 只在真写入或出错时返回 `Changed` | 原 bool 返回在“无帧可补”时也是 `true`，导致每次启动都重写整张表；枚举让“有没有写”只有一种读法 |
+| 17 | 启动时的帧补齐 | 每次启动都重写全部行，无论是否真的补出帧 | `Hydration::{Changed, Unchanged}` 只在真写入或出错时返回 `Changed`；且改为在 `get(id)` 读取单条记录时按需补齐并回写 `payload_json` 与 `summary_json`，`ExchangeStore::persistent` 不再在启动时扫描全表回填或预加载 `load_recent` | 原启动全表批扫（`O(N^2)`）与预加载会在数据库体积大时卡住启动；按需补齐仅在查看具体记录时触发，且无变更时不写库 |
 | 18 | 解码错误 | `Proto` / `Inflate` / `Hex` 都把底层错误压成 `String` | 变体携带 `#[source]` 的类型化错误（`hex::FromHexError` / `io::Error` / `prost::DecodeError`） | `Error::source()` 原先在这些分支恒为 `None`，日志里追不到根因；代价是 `DecodeError` 不再能 `Clone`/`Eq` |
 | 19 | 帧数上限 | `frame_count(usize) -> i32` 名字像计数器 | `clamped_i32(usize) -> i32` | 函数做的是饱和转换，被当作计数器读会让人误以为它统计了什么 |
 | 20 | `Debug` 与锁 | `Debug for ExchangeStore` 取存储锁 | 只打印 subscriber 数量 | 持锁回调里打印 `Debug` 会自锁 |
@@ -177,7 +177,7 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 | 捕获点 | `apps/desktop/src/harness/proxy.rs`：`CursorRelay` 在 MITM 解密后为所有 `*.cursor.sh` HTTP 请求挂载 `Recorder::tee_request` |
 | 归属标记 | `backend/proxy.rs` 与 `error.rs`（`Http` / `HttpStatus`）给经上游转发的响应附加内部头 `x-cursor-byok-route: upstream`，`CursorRelay` 剥离后标为 `upstream`，纯本地应答标为 `local` |
 | 录制对象 | 全部经过 MITM 的 `*.cursor.sh` 流量（本地 local loop + 转发官方 + 未进白名单的 RPC） |
-| 存储 | `~/.cursor-byok-next/cursor-proxy-debugger.db`（`storage::data_dir()` 失败时退到临时目录；打不开 SQLite 时退到内存窗口，并记日志） |
+| 存储 | `~/.cursor-byok-next/cursor-proxy-debugger.db`（使用 `ExchangeStore::persistent_lazy` 延迟到首次抓包或访问调试页时才打开 SQLite，启动路径不做 SQLite I/O；`storage::data_dir()` 失败时退到临时目录；首次打开失败时退到内存窗口并记录状态错误） |
 | 与 CLI 共用 db | 是，库文件名与路径约定相同 |
 | 调试 UI | `http://127.0.0.1:{backend_port}/__debuger__/` |
 | 运行时开关 | `Arc<AtomicBool>`，`Relaxed` 读写，无锁热切换。初值来自 `harness.json` 的 `captureEnabled`，在构造 `CursorProxy` 时注入同一 `Arc`，不是启动后再 `store(false)` |

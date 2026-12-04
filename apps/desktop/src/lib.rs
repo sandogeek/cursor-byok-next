@@ -1770,8 +1770,10 @@ fn shared_call_store() -> CallStore {
 
 /// The process-wide capture store. Production uses the same SQLite file as the
 /// standalone `cursor-capture` CLI (`cursor-proxy-debugger.db` under the app
-/// data directory). Failures fall back to an in-memory window rather than
-/// panicking on the startup path.
+/// data directory), opening it lazily on first capture or debug-UI access so
+/// `Harness::new()` and `start_backend()` never block UI startup or tokio
+/// worker threads. If opening fails on first use, it degrades to the
+/// in-memory window instead of failing startup.
 #[cfg(feature = "cursor-capture")]
 fn shared_exchange_store() -> cursor_capture::ExchangeStore {
     EXCHANGE_STORE
@@ -1783,17 +1785,7 @@ fn shared_exchange_store() -> cursor_capture::ExchangeStore {
                 },
                 |dir| dir.join("cursor-proxy-debugger.db"),
             );
-            match cursor_capture::ExchangeStore::persistent(&path, 200) {
-                Ok(store) => store,
-                Err(error) => {
-                    tracing::error!(
-                        %error,
-                        path = %path.display(),
-                        "cannot open the cursor-capture database; recording to memory"
-                    );
-                    cursor_capture::ExchangeStore::memory(200)
-                }
-            }
+            cursor_capture::ExchangeStore::persistent_lazy(&path, 200)
         })
         .clone()
 }

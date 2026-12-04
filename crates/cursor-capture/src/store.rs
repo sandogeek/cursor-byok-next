@@ -1,7 +1,7 @@
 //! In-memory capture window, SQLite persistence, and SSE notifications.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -76,10 +76,6 @@ fn refuse_reentrancy(store: &ExchangeStore, operation: &'static str) -> bool {
     true
 }
 
-/// How many exchanges the startup backfill hydrates and rewrites per batch. Small
-/// enough that a long history never sits fully decoded in memory.
-const BACKFILL_BATCH: usize = 64;
-
 /// Attaches the failed operation to a wrapped error.
 trait Context<T> {
     fn context(self, operation: &'static str) -> Result<T>;
@@ -104,11 +100,6 @@ enum Persistence {
     Write,
     /// Leave the last persisted row alone (streaming progress).
     Skip,
-}
-
-/// `inner.max` holds a validated positive count; SQLite wants it as `i64`.
-fn row_limit(max: usize) -> i64 {
-    i64::try_from(max).unwrap_or(i64::MAX)
 }
 
 /// A new exchange, as returned by `ExchangeStore::create`.
@@ -181,12 +172,19 @@ impl std::fmt::Debug for ExchangeStore {
     }
 }
 
+enum BackingDb {
+    Memory,
+    Pending(PathBuf),
+    Open(Connection),
+    Failed,
+}
+
 struct Inner {
     next_number: u64,
     max: usize,
     order: Vec<String>,
     exchanges: HashMap<String, Exchange>,
-    db: Option<Connection>,
+    db: BackingDb,
     database_path: String,
     /// The most recent persistence failure, cleared by the next success.
     last_error: Option<String>,
@@ -203,7 +201,7 @@ impl ExchangeStore {
                 max: usize::try_from(max.max(1)).unwrap_or(usize::MAX),
                 order: Vec::new(),
                 exchanges: HashMap::new(),
-                db: None,
+                db: BackingDb::Memory,
                 database_path: String::new(),
                 last_error: None,
             })),
@@ -223,154 +221,32 @@ impl ExchangeStore {
     /// read.
     pub fn persistent(path: impl AsRef<Path>, max: i32) -> Result<Self> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|source| Error::io("creating the SQLite directory", source))?;
-        }
-        let db = Connection::open(path).context("opening the database")?;
-        db.busy_timeout(SQLITE_BUSY_TIMEOUT)
-            .context("setting the busy timeout")?;
-        db.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA secure_delete = ON;
-             CREATE TABLE IF NOT EXISTS exchanges (
-                id TEXT PRIMARY KEY,
-                started_at_ms INTEGER NOT NULL,
-                conversation_id TEXT NOT NULL DEFAULT '',
-                request_id TEXT NOT NULL DEFAULT '',
-                state TEXT NOT NULL DEFAULT '',
-                request_bytes INTEGER NOT NULL DEFAULT 0,
-                response_bytes INTEGER NOT NULL DEFAULT 0,
-                payload_json BLOB NOT NULL,
-                summary_json BLOB NOT NULL DEFAULT '{}',
-                updated_at_ms INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS exchanges_conversation_started_idx
-                ON exchanges(conversation_id, started_at_ms DESC);
-             CREATE INDEX IF NOT EXISTS exchanges_request_idx ON exchanges(request_id);",
-        )
-        .context("initializing the schema")?;
-
+        let (db, next_number) = open_database(path)?;
         let store = Self::memory(max);
         {
             let mut inner = store.inner.lock();
-            let maximum: i64 = db
-                .query_row(
-                    "SELECT COALESCE(MAX(CAST(id AS INTEGER)), 0) FROM exchanges",
-                    [],
-                    |row| row.get(0),
-                )
-                .context("reading the highest exchange id")?;
-            inner.next_number = u64::try_from(maximum.max(0)).unwrap_or(u64::MAX) + 1;
-            inner.db = Some(db);
+            inner.next_number = next_number;
+            inner.db = BackingDb::Open(db);
             inner.database_path = path.display().to_string();
-            Self::backfill_decoded_exchanges(&mut inner)?;
-            Self::load_recent(&mut inner)?;
         }
         Ok(store)
     }
 
-    /// Hydrates stored exchanges in bounded batches, rewriting only those whose
-    /// decode is out of date. Without batching, a long history would be fully
-    /// deserialized into one `Vec` before any row was updated.
-    fn backfill_decoded_exchanges(inner: &mut Inner) -> Result<()> {
-        let Some(db) = inner.db.as_mut() else {
-            return Ok(());
-        };
-        let mut last_id: i64 = 0;
-        while Self::backfill_batch(db, &mut last_id)? {
-            // Keep going until a batch comes back short.
+    /// Creates a store backed by the SQLite file at `path`, deferring directory
+    /// creation, database opening, and schema setup until the first read or write.
+    ///
+    /// If opening fails on first use, the store records the error in
+    /// [`StoreStatus::last_error`] and degrades to the in-memory window.
+    #[must_use]
+    pub fn persistent_lazy(path: impl AsRef<Path>, max: i32) -> Self {
+        let path = path.as_ref();
+        let store = Self::memory(max);
+        {
+            let mut inner = store.inner.lock();
+            inner.database_path = path.display().to_string();
+            inner.db = BackingDb::Pending(path.to_path_buf());
         }
-        Ok(())
-    }
-
-    /// Hydrates the next `BACKFILL_BATCH` rows past `last_id`. Returns whether a
-    /// further batch may exist.
-    fn backfill_batch(db: &mut Connection, last_id: &mut i64) -> Result<bool> {
-        let rows = {
-            let mut stmt = db
-                .prepare(
-                    "SELECT CAST(id AS INTEGER) AS row_id, payload_json FROM exchanges
-                     WHERE CAST(id AS INTEGER) > ? ORDER BY row_id ASC LIMIT ?",
-                )
-                .context("preparing the backfill read")?;
-            let mapped = stmt
-                .query_map(params![*last_id, row_limit(BACKFILL_BATCH)], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-                })
-                .context("querying rows to backfill")?;
-            let mut collected = Vec::new();
-            for row in mapped {
-                collected.push(row.context("reading a backfill row")?);
-            }
-            collected
-        };
-        if rows.is_empty() {
-            return Ok(false);
-        }
-        let full_batch = rows.len() == BACKFILL_BATCH;
-        let mut rewrites = Vec::new();
-        for (row_id, payload) in rows {
-            *last_id = row_id;
-            let mut exchange: Exchange =
-                serde_json::from_slice(&payload).context("decoding a backfill row")?;
-            if hydrate_stored_exchange(&mut exchange).is_changed() {
-                rewrites.push(exchange);
-            }
-        }
-        if !rewrites.is_empty() {
-            let tx = db
-                .transaction()
-                .context("opening the backfill transaction")?;
-            for exchange in &rewrites {
-                let payload =
-                    serde_json::to_vec(exchange).context("encoding a backfilled exchange")?;
-                tx.execute(
-                    "UPDATE exchanges SET payload_json = ?, conversation_id = ?, request_id = ?, updated_at_ms = ? WHERE id = ?",
-                    params![
-                        payload,
-                        exchange.summary.conversation_id,
-                        exchange.summary.request_id,
-                        Utc::now().timestamp_millis(),
-                        exchange.summary.id
-                    ],
-                )
-                .context("writing a backfilled exchange")?;
-            }
-            tx.commit().context("committing the backfill")?;
-        }
-        Ok(full_batch)
-    }
-
-    fn load_recent(inner: &mut Inner) -> Result<()> {
-        let Some(db) = inner.db.as_mut() else {
-            return Ok(());
-        };
-        let mut stmt = db
-            .prepare(
-                "SELECT payload_json, conversation_id FROM exchanges
-                 ORDER BY started_at_ms DESC, id DESC LIMIT ?",
-            )
-            .context("preparing the recent-rows read")?;
-        let rows = stmt
-            .query_map([row_limit(inner.max)], |row| {
-                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
-            })
-            .context("querying recent rows")?;
-        let mut loaded = Vec::new();
-        for row in rows {
-            let (payload, conversation_id) = row.context("reading a recent row")?;
-            let mut exchange: Exchange =
-                serde_json::from_slice(&payload).context("decoding a recent row")?;
-            exchange.summary.conversation_id = conversation_id;
-            loaded.push(exchange);
-        }
-        for exchange in loaded {
-            let id = exchange.summary.id.clone();
-            inner.exchanges.insert(id.clone(), exchange);
-            inner.order.push(id);
-        }
-        Ok(())
+        store
     }
 
     /// Snapshots the current clear generation so an asynchronous capture can
@@ -385,6 +261,7 @@ impl ExchangeStore {
     pub(crate) fn create(&self, exchange: Exchange) -> CaptureId {
         let (id, event) = {
             let mut inner = self.inner.lock();
+            let _ = ensure_db_locked(&mut inner);
             Self::create_locked(&mut inner, self.generation(), exchange)
         };
         self.publish(event);
@@ -496,7 +373,7 @@ impl ExchangeStore {
         }
         let mut inner = self.inner.lock();
         let conversation = conversation_id.trim();
-        if inner.db.is_none() {
+        let Some(db) = ensure_db_locked(&mut inner) else {
             // The memory branch must apply the same filter as the SQL one, or the
             // two paths disagree for the same call.
             return Ok(inner
@@ -508,34 +385,33 @@ impl ExchangeStore {
                 })
                 .map(|item| item.summary.clone())
                 .collect());
-        }
-        let Some(db) = inner.db.as_mut() else {
-            return Ok(Vec::new());
         };
         // Only the summary columns are read: `payload_json` holds whole bodies,
         // and loading it just to summarise would scale memory with history size.
         // `summary_json` is exactly the shape `ExchangeSummary` serializes to, so
         // this path never needs to deserialize the full payload.
-        let sql = if conversation.is_empty() {
-            "SELECT id, summary_json FROM exchanges ORDER BY started_at_ms DESC, id DESC"
-        } else {
-            "SELECT id, summary_json FROM exchanges WHERE conversation_id = ?
-             ORDER BY started_at_ms DESC, id DESC"
+        let rows = {
+            let sql = if conversation.is_empty() {
+                "SELECT id, summary_json FROM exchanges ORDER BY started_at_ms DESC, id DESC"
+            } else {
+                "SELECT id, summary_json FROM exchanges WHERE conversation_id = ?
+                 ORDER BY started_at_ms DESC, id DESC"
+            };
+            let mut stmt = db.prepare(sql).context("preparing the summary read")?;
+            let read_row =
+                |row: &rusqlite::Row<'_>| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?));
+            let mapped = if conversation.is_empty() {
+                stmt.query_map([], read_row)
+            } else {
+                stmt.query_map([conversation], read_row)
+            }
+            .context("querying exchange summaries")?;
+            let mut rows = Vec::new();
+            for row in mapped {
+                rows.push(row.context("reading a summary row")?);
+            }
+            rows
         };
-        let mut stmt = db.prepare(sql).context("preparing the summary read")?;
-        let read_row =
-            |row: &rusqlite::Row<'_>| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?));
-        let mapped = if conversation.is_empty() {
-            stmt.query_map([], read_row)
-        } else {
-            stmt.query_map([conversation], read_row)
-        }
-        .context("querying exchange summaries")?;
-        let mut rows = Vec::new();
-        for row in mapped {
-            rows.push(row.context("reading a summary row")?);
-        }
-        drop(stmt);
         // Reuse the cached (authoritative, in-memory) summary when one exists;
         // otherwise decode only the small persisted summary.
         let mut result = Vec::with_capacity(rows.len());
@@ -565,9 +441,6 @@ impl ExchangeStore {
         if let Some(exchange) = inner.exchanges.get(id) {
             return Ok(Some(exchange.clone()));
         }
-        if inner.db.is_none() {
-            return Ok(None);
-        }
         load_persisted_locked(&mut inner, id)
     }
 
@@ -582,17 +455,20 @@ impl ExchangeStore {
         }
         let event = {
             let mut inner = self.inner.lock();
-            if let Some(db) = inner.db.as_mut()
-                && let Err(err) = db
+            if let Some(db) = ensure_db_locked(&mut inner) {
+                if let Err(err) = db
                     .execute("DELETE FROM exchanges", [])
                     .context("clearing rows")
-            {
-                inner.last_error = Some(err.to_string());
-                return Err(err);
+                {
+                    inner.last_error = Some(err.to_string());
+                    return Err(err);
+                }
+                inner.last_error = None;
+            } else if matches!(inner.db, BackingDb::Memory) {
+                inner.last_error = None;
             }
             inner.order.clear();
             inner.exchanges.clear();
-            inner.last_error = None;
             *self.refusals.0.lock() = None;
             self.dropped.reset();
             self.generation.fetch_add(1, Ordering::Release);
@@ -616,7 +492,7 @@ impl ExchangeStore {
             return Ok(Vec::new());
         }
         let mut inner = self.inner.lock();
-        if let Some(db) = inner.db.as_mut() {
+        if let Some(db) = ensure_db_locked(&mut inner) {
             let rows = {
                 let mut stmt = db
                     .prepare(
@@ -742,11 +618,76 @@ fn cache_exchange(inner: &mut Inner, exchange: Exchange) {
     }
 }
 
+fn open_database(path: &Path) -> Result<(Connection, u64)> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|source| Error::io("creating the SQLite directory", source))?;
+    }
+    let db = Connection::open(path).context("opening the database")?;
+    db.busy_timeout(SQLITE_BUSY_TIMEOUT)
+        .context("setting the busy timeout")?;
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA secure_delete = ON;
+         CREATE TABLE IF NOT EXISTS exchanges (
+            id TEXT PRIMARY KEY,
+            started_at_ms INTEGER NOT NULL,
+            conversation_id TEXT NOT NULL DEFAULT '',
+            request_id TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT '',
+            request_bytes INTEGER NOT NULL DEFAULT 0,
+            response_bytes INTEGER NOT NULL DEFAULT 0,
+            payload_json BLOB NOT NULL,
+            summary_json BLOB NOT NULL DEFAULT '{}',
+            updated_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS exchanges_conversation_started_idx
+            ON exchanges(conversation_id, started_at_ms DESC);
+         CREATE INDEX IF NOT EXISTS exchanges_request_idx ON exchanges(request_id);",
+    )
+    .context("initializing the schema")?;
+    let maximum: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(CAST(id AS INTEGER)), 0) FROM exchanges",
+            [],
+            |row| row.get(0),
+        )
+        .context("reading the highest exchange id")?;
+    let next_number = u64::try_from(maximum.max(0)).unwrap_or(u64::MAX) + 1;
+    Ok((db, next_number))
+}
+
+fn ensure_db_locked(inner: &mut Inner) -> Option<&mut Connection> {
+    if matches!(inner.db, BackingDb::Pending(_)) {
+        let BackingDb::Pending(path) = std::mem::replace(&mut inner.db, BackingDb::Failed) else {
+            unreachable!();
+        };
+        match open_database(&path) {
+            Ok((db, next_number)) => {
+                inner.next_number = inner.next_number.max(next_number);
+                inner.db = BackingDb::Open(db);
+            }
+            Err(err) => {
+                inner.last_error = Some(err.to_string());
+                inner.db = BackingDb::Failed;
+            }
+        }
+    }
+    match &mut inner.db {
+        BackingDb::Open(db) => Some(db),
+        BackingDb::Memory | BackingDb::Pending(_) | BackingDb::Failed => None,
+    }
+}
+
 /// Persists an exchange row: the summary columns the list API needs plus the
 /// full payload for the detail view. Both are written together so a summary
 /// never disagrees with its payload.
 fn persist_locked(inner: &mut Inner, id: &str) {
-    let (Some(db), Some(exchange)) = (inner.db.as_mut(), inner.exchanges.get(id)) else {
+    if !inner.exchanges.contains_key(id) {
+        return;
+    }
+    let _ = ensure_db_locked(inner);
+    let (BackingDb::Open(db), Some(exchange)) = (&mut inner.db, inner.exchanges.get(id)) else {
         return;
     };
     let written = (|| -> Result<()> {
@@ -789,9 +730,39 @@ fn persist_locked(inner: &mut Inner, id: &str) {
     }
 }
 
-/// Loads one exchange from SQLite into the in-memory window.
+/// Persists a row hydrated on demand during `get`.
+fn persist_hydrated_row(inner: &mut Inner, exchange: &Exchange) {
+    let Some(db) = ensure_db_locked(inner) else {
+        return;
+    };
+    let written = (|| -> Result<()> {
+        let payload = serde_json::to_vec(exchange).context("encoding a hydrated exchange")?;
+        let summary =
+            serde_json::to_vec(&exchange.summary).context("encoding a hydrated summary")?;
+        db.execute(
+            "UPDATE exchanges
+             SET payload_json = ?, summary_json = ?, conversation_id = ?, request_id = ?, updated_at_ms = ?
+             WHERE id = ?",
+            params![
+                payload,
+                summary,
+                exchange.summary.conversation_id,
+                exchange.summary.request_id,
+                Utc::now().timestamp_millis(),
+                exchange.summary.id
+            ],
+        )
+        .context("writing a hydrated exchange")
+        .map(|_changed| ())
+    })();
+    if let Err(err) = written {
+        inner.last_error = Some(err.to_string());
+    }
+}
+
+/// Loads one exchange from SQLite, hydrating legacy payloads on demand.
 fn load_persisted_locked(inner: &mut Inner, id: &str) -> Result<Option<Exchange>> {
-    let Some(db) = inner.db.as_mut() else {
+    let Some(db) = ensure_db_locked(inner) else {
         return Ok(None);
     };
     let row = db
@@ -808,6 +779,9 @@ fn load_persisted_locked(inner: &mut Inner, id: &str) -> Result<Option<Exchange>
     let mut persisted: Exchange =
         serde_json::from_slice(&payload).context("decoding a stored exchange")?;
     persisted.summary.conversation_id = conversation_id;
+    if hydrate_stored_exchange(&mut persisted).is_changed() {
+        persist_hydrated_row(inner, &persisted);
+    }
     Ok(Some(persisted))
 }
 
@@ -833,7 +807,7 @@ fn associate_conversation_locked(
         conversation_id = found;
     }
     if conversation_id.is_empty()
-        && let Some(db) = inner.db.as_mut()
+        && let Some(db) = ensure_db_locked(inner)
         && let Ok(found) = db.query_row(
             "SELECT conversation_id FROM exchanges
              WHERE request_id = ? AND conversation_id != ''
@@ -865,7 +839,7 @@ fn associate_conversation_locked(
     for id in related {
         persist_locked(inner, &id);
     }
-    if let Some(db) = inner.db.as_mut()
+    if let Some(db) = ensure_db_locked(inner)
         && let Err(err) = db
             .execute(
                 "UPDATE exchanges SET conversation_id = ?, updated_at_ms = ?

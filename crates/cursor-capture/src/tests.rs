@@ -226,6 +226,130 @@ fn store_associates_conversation_by_request_id() {
 }
 
 #[test]
+fn persistent_lazy_defers_opening_and_preserves_ids_across_reopen() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("lazy").join("capture.db");
+    let store = ExchangeStore::persistent_lazy(&path, 20);
+    assert!(!path.exists(), "lazy constructor must not touch disk");
+    assert_eq!(store.status().database_path, path.display().to_string());
+    assert!(!path.exists(), "status() must not open the database");
+
+    let _ = store.create(sample_exchange("", "conv-1", "req-1"));
+    assert!(
+        path.exists(),
+        "first write opens and initializes the database"
+    );
+    assert_eq!(store.summaries("").unwrap().len(), 1);
+
+    let reopened = ExchangeStore::persistent_lazy(&path, 20);
+    assert_eq!(reopened.summaries("").unwrap().len(), 1);
+    assert_eq!(
+        reopened.get("1").unwrap().unwrap().summary.request_id,
+        "req-1"
+    );
+    let second = reopened.create(sample_exchange("", "conv-2", "req-2"));
+    assert!(reopened.get("2").unwrap().is_some());
+    drop(second);
+}
+
+#[test]
+fn persistent_lazy_degrades_to_memory_when_database_cannot_open() {
+    let dir = TempDir::new().unwrap();
+    let blocking_file = dir.path().join("not-a-directory");
+    std::fs::write(&blocking_file, b"file").unwrap();
+    let path = blocking_file.join("capture.db");
+
+    let store = ExchangeStore::persistent_lazy(&path, 20);
+    let _ = store.create(sample_exchange("", "conv-mem", "req-mem"));
+
+    assert_eq!(store.summaries("").unwrap().len(), 1);
+    assert_eq!(
+        store.get("1").unwrap().unwrap().summary.conversation_id,
+        "conv-mem"
+    );
+    assert!(
+        store.status().last_error.is_some(),
+        "open failure should be surfaced in status().last_error"
+    );
+}
+
+#[test]
+fn persistent_open_hydrates_legacy_rows_lazily_on_get() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("legacy.db");
+    let store = ExchangeStore::persistent(&path, 20).unwrap();
+    drop(store);
+
+    let mut legacy = sample_exchange("1", "conv-legacy", "req-legacy");
+    legacy.summary.path = "/echo".into();
+    legacy.request.content_type = "application/json".into();
+    legacy.request.raw_hex = hex::encode(br#"{"ok":true}"#);
+    legacy.request.decoded_json.clear();
+    legacy.request.decoded_lang.clear();
+
+    let payload_bytes = serde_json::to_vec(&legacy).unwrap();
+    let summary_bytes = serde_json::to_vec(&legacy.summary).unwrap();
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "INSERT INTO exchanges (
+                id, started_at_ms, conversation_id, request_id, state, request_bytes,
+                response_bytes, payload_json, summary_json, updated_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                legacy.summary.id,
+                legacy.summary.started_at.timestamp_millis(),
+                legacy.summary.conversation_id,
+                legacy.summary.request_id,
+                legacy.summary.state.label(),
+                legacy.summary.request_bytes,
+                legacy.summary.response_bytes,
+                payload_bytes,
+                summary_bytes,
+                0_i64,
+            ],
+        )
+        .unwrap();
+    }
+
+    let reopened = ExchangeStore::persistent(&path, 20).unwrap();
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let raw_before: Vec<u8> = db
+            .query_row(
+                "SELECT payload_json FROM exchanges WHERE id = '1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let before_str = String::from_utf8(raw_before).unwrap();
+        assert!(
+            !before_str.contains("decodedJson"),
+            "open must not hydrate rows eagerly: {before_str}"
+        );
+    }
+
+    let fetched = reopened.get("1").unwrap().unwrap();
+    assert!(fetched.request.decoded_json.contains("\"ok\": true"));
+    assert_eq!(fetched.request.decoded_lang, "json");
+
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let (raw_after, summary_after): (Vec<u8>, Vec<u8>) = db
+            .query_row(
+                "SELECT payload_json, summary_json FROM exchanges WHERE id = '1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let hydrated: Exchange = serde_json::from_slice(&raw_after).unwrap();
+        assert!(hydrated.request.decoded_json.contains("\"ok\": true"));
+        let hydrated_summary: ExchangeSummary = serde_json::from_slice(&summary_after).unwrap();
+        assert_eq!(hydrated_summary.id, "1");
+    }
+}
+
+#[test]
 fn an_update_closure_that_reaches_back_into_the_store_is_refused_not_hung() {
     let store = ExchangeStore::memory(20);
     let id = store.create(sample_exchange("1", "conv-a", "req-a"));
