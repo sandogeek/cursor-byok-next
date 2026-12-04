@@ -9,6 +9,7 @@ import type {
   ProviderCreateResult,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
+import { Chip } from "../ui/Chip";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
 import { fieldInputClass, SecretInput } from "../ui/Field";
@@ -480,21 +481,15 @@ export function ProviderAddDialog(props: {
           </View>
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={fetchedModels()} key={(item) => item.id}>
-              {(item) => {
-                const picked = () => typedIds(modelsText()).includes(item().id);
-                return (
-                  <Button
-                    variant={picked() ? "secondary" : "ghost"}
-                    size="sm"
-                    testID={`provider-add-fetch-chip-${item().id}`}
-                    onPress={() => toggleFetched(item().id)}
-                  >
-                    <Text class={`text-xs ${picked() ? "text-foreground" : "text-muted-foreground"}`}>
-                      {item().displayName || item().id}
-                    </Text>
-                  </Button>
-                );
-              }}
+              {(item) => (
+                <Chip
+                  label={item().displayName || item().id}
+                  selected={typedIds(modelsText()).includes(item().id)}
+                  disabled={props.busy()}
+                  testID={`provider-add-fetch-chip-${item().id}`}
+                  onPress={() => toggleFetched(item().id)}
+                />
+              )}
             </Each>
           </View>
         </If>
