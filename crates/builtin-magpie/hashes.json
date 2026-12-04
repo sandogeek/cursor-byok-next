@@ -34,5 +34,14 @@
     "magpie/resources.js": "a54fa77305548ebc08c71db1e5a712187cb80b96ffd4998e90723c4e807d1518",
     "plugin.json": "c50218d688e7d6fafc5eba6977f3bfa804fab62fd7988c268cd5d664b44eb348",
     "ui/bundle.js": "a9a79089d79dc195c269d4cc4ba255bdcd1478870ae83964bee9a349adb406ec"
+  },
+  "0.4.2": {
+    "assets/magpie.svg": "61a6fb89535a57023f2b8253d0e31695d0cf1d69f0464ebd6ddb56ec1dfb7d3c",
+    "magpie/catalog.js": "30c0285276d9e284129ba0f8609c69bf24a7ae63f9ebb9416e8b40823ed9abf7",
+    "magpie/main.js": "ab26a3a33e6390d3916394a21029890c54baa16f86d08e9328e2d36e72a561b4",
+    "magpie/provider.js": "15e5b9a288f3e7f82e2d980f5f039495a61bb726c4fe78e8819ecba1dea858bb",
+    "magpie/resources.js": "a54fa77305548ebc08c71db1e5a712187cb80b96ffd4998e90723c4e807d1518",
+    "plugin.json": "27d79b8f3d487b7c7195bfdb5565e90acddb1ec588f700bbeae29d419116d6c9",
+    "ui/bundle.js": "e754c3d9bb2a7128d76d10208d86a5072eb6a882f06f549d8afa10e05f69e1b0"
   }
 }

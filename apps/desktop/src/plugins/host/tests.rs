@@ -199,6 +199,14 @@ export default defineProviderPlugin({
       },
     }],
     present(resource) { return { displayName: resource.privateData.origin }; },
+    remove(resource, context) {
+      return context.network.fetch(`${resource.privateData.origin}/revoked`, { method: "POST" })
+        .then((response) => {
+          if (response.status < 200 || response.status >= 300) {
+            throw new Error(`revoke answered HTTP ${response.status}`);
+          }
+        });
+    },
   }],
 });
 "#;
@@ -316,6 +324,61 @@ async fn a_non_magpie_plugin_gets_the_hosts_status_wording_for_its_own_catalog_p
         requested.lock().await.clone(),
         vec!["/models".to_owned(), "/api/gateway/v1/models".to_owned()],
         "the plugin chose both paths; the host followed them without changing its own behaviour"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn deleting_a_resource_runs_the_plugins_revoke_hook_and_deletes_anyway() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = PluginHost::for_test(temp.path()).unwrap();
+    let archive = temp.path().join("contract.byokplugin");
+    write_contract_plugin_archive(&archive);
+    host.install_package(&archive, super::super::RestoreRetained::Discard, None)
+        .await
+        .unwrap();
+
+    let (origin, requested, server) = status_gateway("500 Internal Server Error").await;
+    host.form_submit(
+        CONTRACT_PLUGIN,
+        "endpoint",
+        "connect",
+        serde_json::json!({ "base-url": origin, "path": "/models", "api-key": FAKE_KEY }),
+    )
+    .await
+    .unwrap();
+    let (resource_id, can_remove) = {
+        let snapshot = host.snapshot().await;
+        let plugin = snapshot
+            .plugins
+            .iter()
+            .find(|plugin| plugin.id == CONTRACT_PLUGIN)
+            .expect("the contract plugin is installed");
+        (
+            plugin.resources[0].resources[0].id.clone(),
+            plugin.resources[0].can_remove,
+        )
+    };
+    assert!(can_remove, "the plugin declares an upstream revoke hook");
+
+    host.delete_resource(CONTRACT_PLUGIN, "endpoint", &resource_id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        requested.lock().await.clone(),
+        vec!["/models".to_owned(), "/revoked".to_owned()],
+        "the host runs the declared revoke hook before deleting"
+    );
+    let after = host.snapshot().await;
+    let plugin = after
+        .plugins
+        .iter()
+        .find(|plugin| plugin.id == CONTRACT_PLUGIN)
+        .unwrap();
+    assert!(
+        plugin.resources[0].resources.is_empty(),
+        "a failing revoke does not block the local delete"
     );
     server.abort();
 }
@@ -1397,6 +1460,57 @@ async fn magpie_bundled_release_ui_renders_gateway_view_under_declarative_vm() {
     assert!(!loaded.contains("工作区备注"));
 
     host.close_view(&session_id);
+}
+
+#[tokio::test]
+async fn magpie_bundled_release_ui_offers_removal_without_a_revoke_hook() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = PluginHost::for_test(temp.path()).unwrap();
+    let (origin, _requested, server) = status_gateway("500 Internal Server Error").await;
+    host.form_submit(
+        MAGPIE,
+        "gateway",
+        "connect",
+        serde_json::json!({ "base-url": origin, "api-key": FAKE_KEY }),
+    )
+    .await
+    .unwrap();
+
+    let snapshot = host.business_snapshot(MAGPIE).await;
+    assert!(
+        !snapshot.resources[0].can_remove,
+        "Magpie has no upstream revoke hook; removal is local"
+    );
+
+    let session_id = host
+        .open_view(MAGPIE, "gateways", "light", "zh-CN")
+        .await
+        .unwrap();
+    let loaded = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut seen = String::new();
+        loop {
+            let frames = host.view_registry().poll_session(&session_id).await;
+            assert!(
+                !frames.is_empty(),
+                "view session closed before the gateway row arrived: {seen}"
+            );
+            for raw in frames {
+                seen.push_str(&raw);
+                if seen.contains("已连接网关") && seen.contains("移除") {
+                    return seen;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the connected gateway row did not render its removal button");
+    assert!(
+        loaded.contains("http://127.0.0.1"),
+        "the stored gateway is listed: {loaded}"
+    );
+
+    host.close_view(&session_id);
+    server.abort();
 }
 
 const NOTES_VIEW_MANIFEST: &[u8] = br#"{

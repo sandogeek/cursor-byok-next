@@ -66,6 +66,7 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 | 18 | 目录失败由谁判断、由谁措辞 | Magpie `catalog.ts` 请求 `/v1/models` 并自行判非 2xx；宿主只需要把插件抛出的错误字符串转给 UI | 宿主不再识别「`providerType == "magpie"`」或「`GET /v1/models`」：`host_calls::fetch` / `stream_open` 对**每次**响应只记 `observed_status`，正文原样交回插件；插件自行判断哪次请求是目录发现、响应是否有效，并只回一个 `error` 句子 | 原先按品牌与 URL 分派，导致两个后果：插件只改目录路径（如 `/models`）就落回通用「插件调用失败」，另一个实现同一 `models.list` 契约的插件却拿不到相同语义。判断在插件、措辞在宿主，换网关路径不需要改 Rust |
 | 19 | 失败文案的优先级 | 直接展示 worker 错误字符串 | `InvocationState::failure(detail)`：宿主亲见的传输/策略失败 → 亲见的 `3xx..5xx`（`plugin.error.http_status`）→ 亲见的 `2xx`（`plugin.error.invalid_response`）→ 插件自述（须过 `safe_detail`：单行、≤160 字符、不含 `/ \ @ { } < > \| ` 与引号、无超 48 字符的整词）→ `plugin.error.failed` | 保留宿主对状态、超时与脱敏的所有权（不把任意插件字符串直接上屏），同时让插件在宿主确实没观察到任何事实时仍能说清楚原因 |
 | 20 | 文案位置 | 拆字符串在 Rust 中 | `locales/{en-US,zh-CN}.yml` 的 `plugin.error.*`（`failed` / `http_status` / `invalid_response` / `network_*` / `response_too_large` / `access_denied`），Rust 走 `super::text` / `text_args` | 遵守不变量 10：用户可见文案只在 `locales/`；`invalid_response` 与 `failed` 刻意写成 provider 中性措辞，任何插件都适用 |
+| 21 | 删除资源的撤销钩子 | `delete_resource` 在 `can_remove` 时先跑 `resource.remove`，失败只记日志，随后删本地记录；桌面端 `ResourceRow` 始终显示「删除」 | 同上游：钩子先跑、失败不阻塞本地删除。插件 View 不再用 `canRemove` 隐藏移除按钮，已连接网关始终可移除 | `canRemove` 只表示「插件声明了上游撤销」，不表示「本地记录可删」。Magpie 的网关是本地配置、没有上游撤销，旧 View 把 `canRemove === false` 当成不可删除，界面上就没有移除入口；宿主这次补上钩子调用，Magpie 0.4.2 去掉视图里的错误判断 |
 
 ## 必须保持的不变量
 
@@ -81,7 +82,7 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 
 ## 验证
 
-无需外部运行时。`magpie_catalog_through_quickjs` 使用临时数据目录、实际 QuickJS collector/worker 和两个本地假网关，覆盖添加、去重与媒体过滤、稳定 ID、HTTP 503 回退与脱敏、按资源失效、移除及损坏存储。`a_non_magpie_plugin_gets_the_hosts_status_wording_for_its_own_catalog_path` 用另一个插件从 `/models` 与 `/api/gateway/v1/models` 两个自选路径取目录、网关一律 500：断言两份错误文案都落到同一句 `plugin.error.http_status (status=500)`，且不含密钥或响应体，证明换路径不需要改 Rust。`invocation.rs` 单测另固定文案优先级与 `safe_detail` 的脱敏边界。NSH 交互测试另覆盖插件加载失败重试和存储异常。
+无需外部运行时。`magpie_catalog_through_quickjs` 使用临时数据目录、实际 QuickJS collector/worker 和两个本地假网关，覆盖添加、去重与媒体过滤、稳定 ID、HTTP 503 回退与脱敏、按资源失效、移除及损坏存储。`a_non_magpie_plugin_gets_the_hosts_status_wording_for_its_own_catalog_path` 用另一个插件从 `/models` 与 `/api/gateway/v1/models` 两个自选路径取目录、网关一律 500：断言两份错误文案都落到同一句 `plugin.error.http_status (status=500)`，且不含密钥或响应体，证明换路径不需要改 Rust。`deleting_a_resource_runs_the_plugins_revoke_hook_and_deletes_anyway` 让同一插件的 `remove` 钩子先请求 `/revoked`（上游 500）：断言钩子确实被调用、失败后本地记录仍然删除。`magpie_bundled_release_ui_offers_removal_without_a_revoke_hook` 验证 `canRemove: false` 的 Magpie 网关行仍渲染「移除」。`invocation.rs` 单测另固定文案优先级与 `safe_detail` 的脱敏边界。NSH 交互测试另覆盖插件加载失败重试和存储异常。
 
 ```sh
 cargo test -p nsh-app-cursor-byok-next

@@ -504,15 +504,13 @@ function MagpieGateways() {
                     label={statusLabel(copy, item.state)}
                     tone={item.state.status === "ready" ? "success" : "warning"}
                   />
-                  {gateway?.canRemove === false ? null : (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      label={copy.remove}
-                      disabled={busy}
-                      onPress={() => setPendingRemove(item.id)}
-                    />
-                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    label={copy.remove}
+                    disabled={busy}
+                    onPress={() => setPendingRemove(item.id)}
+                  />
                 </Stack>
               )}
             </ListItem>

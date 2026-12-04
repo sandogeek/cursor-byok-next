@@ -486,6 +486,10 @@ impl PluginHost {
 
     /// Removes one stored resource and drops its cached catalog.
     ///
+    /// A resource type that declares `remove` gets its upstream revoke hook
+    /// first; a failing hook is logged and never blocks the local delete, so the
+    /// user can always drop a credential that went stale upstream.
+    ///
     /// # Errors
     ///
     /// Fails when the runtime, plugin, resource type or resource is unknown, or
@@ -498,7 +502,37 @@ impl PluginHost {
     ) -> Result<()> {
         let _operation = self.inner.operations.lock().await;
         let entry = self.find_entry(plugin_id).await?;
-        find_resource(&entry, resource_type)?;
+        let definition = find_resource(&entry, resource_type)?;
+        let record = self
+            .inner
+            .state
+            .resources(plugin_id, resource_type)
+            .await
+            .map_err(|_| Error::Storage(super::text("plugin.error.storage_remove_failed")))?
+            .into_iter()
+            .find(|record| record.id == resource_id)
+            .ok_or_else(|| Error::NotFound(format!("plugin resource {resource_id}")))?;
+        if definition.can_remove {
+            let removal = self
+                .worker(&entry)
+                .await
+                .invoke(
+                    "resource.remove",
+                    serde_json::json!({
+                        "resourceType": resource_type,
+                        "resource": record.snapshot(resource_type),
+                    }),
+                    Self::resource_origins(&entry, Some(&record)),
+                )
+                .await;
+            if let Err(error) = removal {
+                tracing::warn!(
+                    plugin = %entry.manifest.id,
+                    %error,
+                    "plugin resource remove hook failed"
+                );
+            }
+        }
         self.inner
             .state
             .remove_resource(plugin_id, resource_type, resource_id)

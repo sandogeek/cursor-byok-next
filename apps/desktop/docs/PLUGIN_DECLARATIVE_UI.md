@@ -214,7 +214,7 @@ View 里的资源与目录操作走桥接的 `plugin.business` 方法，不扩 w
 | --- | --- | --- |
 | `snapshot` | `PluginHost::business_snapshot` | 当前插件的脱敏业务快照（`runtimeReady` / `runtimeError` / `providers` / `resources`），不含 `privateData` |
 | `submit` | `PluginHost::form_submit` | 复用声明校验、origin 处理、持久化与模型目录同步 |
-| `remove` | `PluginHost::delete_resource` | 复用真实写入错误 |
+| `remove` | `PluginHost::delete_resource` | 先跑插件声明的上游撤销钩子（失败只记日志），再删本地记录；移除入口始终存在 |
 | `refresh` | `PluginHost::refresh_catalog` | 复用「请求失败写 `catalogError`，旧模型仍可用」语义；`catalogError` 的措辞由宿主决定（`PLUGIN_CATALOG.md` 差异 #19） |
 
 数据流：
@@ -239,6 +239,7 @@ Magpie ui/App.tsx
 4. **限制沿用 View 通道**：1 MiB 载荷、每 View 并发信号量、90 秒上限、View 关闭即取消、日志不记参数与响应；目录刷新自己的网络超时不被外层超时清空旧目录。
 5. **卡片摘要不轮询**：View 打开期间宿主不刷新卡片；只在 View 关闭、回到列表时重读一次 `snapshot()`。
 6. **资源状态留在 `state` 里**：`PluginBusinessSnapshot.resources[i].resources[j]` 与卡片里的 `PluginResourceView` 同形，状态是 `{ state: { status: "ready" | "cooling" | "invalid", message? } }`；View 读 `resource.state.status`，不要按扁平 `resource.status` 读。0.4.0 因扁平读取把每个可用网关都显示成「无效」，0.4.1 修正。
+7. **删除始终可用**：`canRemove` 只表示插件声明了上游撤销钩子，不表示本地记录可删。宿主删除时先调用它（失败只记日志），再删本地记录；View 不得用 `canRemove` 决定是否显示移除。Magpie 没有上游撤销，0.4.2 之前它误把 `canRemove === false` 当作「不可移除」，已连接网关因此没有移除入口。
 
 SDK 侧（`packages/plugin-ui/test/bridge.test.ts`）覆盖：`plugin.business` 的 operation/params 透传、响应形状、拒绝时抛错，以及「先订阅、再读取」时排队事件以 `seq` 较大者为准。
 
