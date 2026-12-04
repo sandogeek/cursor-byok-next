@@ -18,10 +18,13 @@ export function Dialog(props: {
   size?: "md" | "lg" | "xl";
   children?: JSX.Element;
   cancelLabel?: string;
+  cancelTestID?: string;
   confirmLabel?: string;
   confirmTestID?: string;
   confirmDisabled?: boolean;
   confirmLoading?: boolean;
+  closeOnEscape?: boolean;
+  closeOnBackdropPress?: boolean;
   onCancel: () => void;
   onConfirm?: () => void;
 }) {
@@ -30,8 +33,20 @@ export function Dialog(props: {
     const end = beginHostOverlay();
     cleanup(end);
   });
+  const wide = props.size === "xl";
   const width = () =>
-    props.size === "xl" ? "w-[680px]" : props.size === "lg" ? "w-[460px]" : "w-96";
+    wide ? "w-[680px]" : props.size === "lg" ? "w-[460px]" : "w-96";
+  // NSH Scroll has no content intrinsic size. `flex-1 min-h-0` inside a
+  // shrink-to-fit dialog therefore collapses to 0 — the add-provider form
+  // showed only its title and buttons. Magpie's framed editor gives the
+  // sheet a bounded height and lets the field list fill the middle.
+  const shell = () =>
+    wide
+      ? `${width()} h-[640px] max-h-screen overflow-hidden`
+      : `${width()} max-h-screen`;
+  // Escape / backdrop always report `onCancel`. `closeOn*` decides whether
+  // the dialog also closes natively (`onOpenChange(false)`). Dirty forms
+  // set those flags false so the attempt can ask before discarding.
   return (
     <BaseDialog
       open={props.open}
@@ -39,11 +54,14 @@ export function Dialog(props: {
       animation="fade"
       accessibilityLabel={props.title}
       accessibilityDescription={props.description}
+      closeOnEscape={props.closeOnEscape ?? true}
+      closeOnBackdropPress={props.closeOnBackdropPress ?? true}
+      onCancel={props.onCancel}
       onOpenChange={({ open }) => { if (!open) props.onCancel(); }}
       backdropClass="bg-scrim"
-      class={`m-auto ${width()} max-h-screen max-w-[90%] gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-lg`}
+      class={`m-auto flex-col ${shell()} max-w-[90%] gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-lg`}
     >
-      <View class="flex-row items-center gap-2">
+      <View class="shrink-0 flex-row items-center gap-2">
         <If when={props.titleIcon}>
           <Icon name={props.titleIcon ?? "layers"} size="lg" />
         </If>
@@ -54,16 +72,20 @@ export function Dialog(props: {
           </If>
         </View>
       </View>
-      <If when={props.size === "xl"}>
+      <If when={wide}>
         <Scroll class="min-h-0 flex-1" contentClass="gap-2.5 pr-1">
           {props.children}
         </Scroll>
       </If>
-      <If when={props.size !== "xl"}>
+      <If when={!wide}>
         {props.children}
       </If>
-      <View class="flex-row justify-end gap-2">
-        <Button label={props.cancelLabel ?? t("common.cancel")} onPress={props.onCancel} />
+      <View class="shrink-0 flex-row justify-end gap-2">
+        <Button
+          label={props.cancelLabel ?? t("common.cancel")}
+          testID={props.cancelTestID}
+          onPress={props.onCancel}
+        />
         <If when={props.confirmLabel}>
           <Button
             label={props.confirmLabel ?? ""}

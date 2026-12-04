@@ -2378,6 +2378,32 @@ test("PluginView resync 请求成功但没有任何回帧时在截止时间后�
   expect(dispatchCalls).toEqual([]);
 });
 
+test("添加自定义供应商时空表单可直接关闭，已输入内容关闭前需确认", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready));
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+
+  await app.press("id:providers-add-open");
+  expect(app.texts()).toContain("检测协议");
+  await app.press("id:provider-add-cancel");
+  expect(app.texts()).not.toContain("放弃已填写的内容？");
+  expect(app.texts()).not.toContain("检测协议");
+
+  await app.press("id:providers-add-open");
+  await app.type("id:provider-add-name", "draft-relay");
+  await app.press("id:provider-add-cancel");
+  expect(app.texts()).toContain("放弃已填写的内容？");
+  expect(app.texts()).toContain("检测协议");
+
+  await app.press("id:provider-add-discard-cancel");
+  expect(app.texts()).not.toContain("放弃已填写的内容？");
+  expect(app.texts()).toContain("检测协议");
+
+  await app.press("id:provider-add-cancel");
+  await app.press("id:provider-add-discard");
+  expect(app.texts()).not.toContain("放弃已填写的内容？");
+  expect(app.texts()).not.toContain("检测协议");
+});
+
 test("创建自定义供应商后进入详情页、展示脱敏密钥并支持保存基本配置", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));

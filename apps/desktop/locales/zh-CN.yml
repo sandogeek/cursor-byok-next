@@ -55,6 +55,10 @@ providers:
     advancedHint: 代理、超时和额外请求头将在后续版本提供。密钥备注可在保存后于详情页添加。
     moreEndpoints: 更多端点
     moreEndpointsHint: 其它协议使用同一 Base URL，按路径区分。当前选中的协议不重复列出。
+    discard:
+      title: 放弃已填写的内容？
+      body: 关闭后这些内容将丢失。
+      confirm: 放弃
   search:
     placeholder: 查找供应商
     empty: 没有匹配的供应商

@@ -55,6 +55,10 @@ providers:
     advancedHint: Proxy, timeouts and extra headers will come later. Add a key label on the detail page after saving.
     moreEndpoints: More endpoints
     moreEndpointsHint: Other protocols use this Base URL with their own path. The protocol in use is omitted.
+    discard:
+      title: Discard what you typed?
+      body: Closing loses these fields.
+      confirm: Discard
   search:
     placeholder: Search providers
     empty: No matching providers

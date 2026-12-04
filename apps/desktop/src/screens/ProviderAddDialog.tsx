@@ -98,6 +98,16 @@ export function ProviderAddDialog(props: {
   const fetchedModels = signal<FetchedModelView[]>([]);
   const fetchNote = signal<string | null>(null);
   const iconFromHost = signal(false);
+  const discardOpen = signal(false);
+
+  const dirty = () =>
+    Boolean(
+      name().trim()
+        || baseUrl().trim()
+        || keySecret().trim()
+        || modelsText().trim()
+        || detectModel().trim(),
+    );
 
   const reset = () => {
     name.set("");
@@ -117,6 +127,21 @@ export function ProviderAddDialog(props: {
     fetchedModels.set([]);
     fetchNote.set(null);
     iconFromHost.set(false);
+    discardOpen.set(false);
+  };
+
+  const requestClose = () => {
+    if (discardOpen()) return;
+    if (dirty()) {
+      discardOpen.set(true);
+      return;
+    }
+    props.onCancel();
+  };
+
+  const discard = () => {
+    discardOpen.set(false);
+    props.onCancel();
   };
 
   let wasOpen = false;
@@ -259,19 +284,23 @@ export function ProviderAddDialog(props: {
   };
 
   return (
-    <Dialog
-      open={props.open}
-      title={t("providers.add.title")}
-      titleIcon="box"
-      size="xl"
-      cancelLabel={t("common.cancel")}
-      confirmLabel={t("providers.add.submit")}
-      confirmTestID="provider-add-submit"
-      confirmLoading={props.busy()}
-      confirmDisabled={!name().trim() || !baseUrl().trim() || props.busy()}
-      onCancel={props.onCancel}
-      onConfirm={() => void submit()}
-    >
+    <>
+      <Dialog
+        open={props.open}
+        title={t("providers.add.title")}
+        titleIcon="box"
+        size="xl"
+        cancelLabel={t("common.cancel")}
+        cancelTestID="provider-add-cancel"
+        confirmLabel={t("providers.add.submit")}
+        confirmTestID="provider-add-submit"
+        confirmLoading={props.busy()}
+        confirmDisabled={!name().trim() || !baseUrl().trim() || props.busy() || discardOpen()}
+        closeOnEscape={!dirty() && !discardOpen()}
+        closeOnBackdropPress={!dirty() && !discardOpen()}
+        onCancel={requestClose}
+        onConfirm={() => void submit()}
+      >
       <FormRow label={t("providers.fields.name")}>
         <Input
           value={name()}
@@ -498,6 +527,18 @@ export function ProviderAddDialog(props: {
       <If when={formError()}>
         <Text role="alert" class="text-xs text-warning">{formError()}</Text>
       </If>
-    </Dialog>
+      </Dialog>
+      <Dialog
+        open={discardOpen()}
+        title={t("providers.add.discard.title")}
+        description={t("providers.add.discard.body")}
+        cancelLabel={t("common.cancel")}
+        cancelTestID="provider-add-discard-cancel"
+        confirmLabel={t("providers.add.discard.confirm")}
+        confirmTestID="provider-add-discard"
+        onCancel={() => discardOpen.set(false)}
+        onConfirm={discard}
+      />
+    </>
   );
 }
