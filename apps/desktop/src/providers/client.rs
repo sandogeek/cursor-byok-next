@@ -26,28 +26,59 @@ use super::{
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const STREAM_EVENT_BUFFER: usize = 4096;
+/// A probe that has no connection by then says so, as Magpie's
+/// `connectWait` does: a dead host costs one wait, not one per probe.
+const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether a client talks through the environment's proxy or straight at the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Proxied,
+    Direct,
+}
 
 #[derive(Default)]
 pub(super) struct HttpClients {
     env: OnceLock<reqwest::Client>,
     direct: OnceLock<reqwest::Client>,
+    probe_env: OnceLock<reqwest::Client>,
+    probe_direct: OnceLock<reqwest::Client>,
 }
 
 impl HttpClients {
     pub(super) fn client_for(&self, url: &Url) -> Result<reqwest::Client> {
-        let cell = if is_loopback_host(url) {
-            &self.direct
+        let (cell, route) = if is_loopback_host(url) {
+            (&self.direct, Route::Direct)
         } else {
-            &self.env
+            (&self.env, Route::Proxied)
         };
+        Self::build(cell, route, HTTP_CONNECT_TIMEOUT)
+    }
+
+    /// The client protocol detection probes with: the same proxy policy as
+    /// `client_for`, but a probe's own, shorter connection bound.
+    pub(super) fn probe_client_for(&self, url: &Url) -> Result<reqwest::Client> {
+        let (cell, route) = if is_loopback_host(url) {
+            (&self.probe_direct, Route::Direct)
+        } else {
+            (&self.probe_env, Route::Proxied)
+        };
+        Self::build(cell, route, PROBE_CONNECT_TIMEOUT)
+    }
+
+    fn build(
+        cell: &OnceLock<reqwest::Client>,
+        route: Route,
+        connect: Duration,
+    ) -> Result<reqwest::Client> {
         if let Some(client) = cell.get() {
             return Ok(client.clone());
         }
         let mut builder = reqwest::Client::builder()
-            .connect_timeout(HTTP_CONNECT_TIMEOUT)
+            .connect_timeout(connect)
             .pool_idle_timeout(HTTP_POOL_IDLE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none());
-        if is_loopback_host(url) {
+        if route == Route::Direct {
             builder = builder.no_proxy();
         }
         let built = builder

@@ -241,26 +241,23 @@ impl ProviderStore {
         let base_url = store::normalize_base_url(base_url)?;
         let url = Url::parse(&base_url)
             .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
-        let client = self.http.client_for(&url)?;
-        let mut ask = model.trim().to_owned();
-        if ask.is_empty() {
-            ask = picked
-                .iter()
-                .map(|item| item.trim())
-                .find(|item| !item.is_empty())
-                .unwrap_or("")
-                .to_owned();
+        let client = self.http.probe_client_for(&url)?;
+        let mut candidates: Vec<String> = Vec::new();
+        for candidate in std::iter::once(model).chain(picked.iter().map(String::as_str)) {
+            let id = candidate.trim();
+            if !id.is_empty() && !candidates.iter().any(|existing| existing == id) {
+                candidates.push(id.to_owned());
+            }
         }
-        if ask.is_empty()
+        // Nothing typed and nothing picked: the vendor's list is asked, under
+        // a bound of its own so it can't hold the probes up.
+        if candidates.is_empty()
             && let Ok(listed) =
-                fetch::fetch_models(&client, &base_url, ProtocolKind::OpenAiChat, secret).await
+                fetch::probe_models(&client, &base_url, ProtocolKind::OpenAiChat, secret).await
         {
-            ask = listed
-                .first()
-                .map(|item| item.id.clone())
-                .unwrap_or_default();
+            candidates.extend(listed.into_iter().map(|item| item.id));
         }
-        Ok(detect::detect_protocols(&client, &base_url, secret, &ask).await)
+        Ok(detect::detect_protocols(&client, &base_url, secret, &candidates).await)
     }
 
     pub(crate) async fn detect_models(
@@ -272,7 +269,7 @@ impl ProviderStore {
         let base_url = store::normalize_base_url(base_url)?;
         let url = Url::parse(&base_url)
             .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
-        let client = self.http.client_for(&url)?;
+        let client = self.http.probe_client_for(&url)?;
         Ok(detect::detect_models(&client, &base_url, secret, models).await)
     }
 }

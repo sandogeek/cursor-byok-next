@@ -13,6 +13,9 @@ use super::{
 };
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a detection waits for the model list it probes with: a list is
+/// one request in front of the probes, and Magpie's own list fetch waits 8s.
+const PROBE_LIST_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_MODELS_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_SNIPPET_BYTES: usize = 512;
 
@@ -42,12 +45,33 @@ pub(super) async fn fetch_models(
     protocol: ProtocolKind,
     secret: &str,
 ) -> Result<Vec<FetchedModel>> {
+    fetch_models_within(client, base_url, protocol, secret, FETCH_TIMEOUT).await
+}
+
+/// The models a detection probes with, asked with a bound that keeps the
+/// list from holding the probes up (`PROBE_LIST_TIMEOUT`).
+pub(super) async fn probe_models(
+    client: &reqwest::Client,
+    base_url: &str,
+    protocol: ProtocolKind,
+    secret: &str,
+) -> Result<Vec<FetchedModel>> {
+    fetch_models_within(client, base_url, protocol, secret, PROBE_LIST_TIMEOUT).await
+}
+
+async fn fetch_models_within(
+    client: &reqwest::Client,
+    base_url: &str,
+    protocol: ProtocolKind,
+    secret: &str,
+    timeout: Duration,
+) -> Result<Vec<FetchedModel>> {
     let endpoint = resolve_models_url(base_url)?;
     let url = Url::parse(&endpoint)
         .map_err(|error| Error::Config(format!("invalid models endpoint URL: {error}")))?;
     let mut request = client
         .get(url)
-        .timeout(FETCH_TIMEOUT)
+        .timeout(timeout)
         .header("accept", "application/json");
     for (name, value) in auth_headers(protocol, secret) {
         request = request.header(name, value);
