@@ -14,11 +14,15 @@ use tokio::sync::broadcast;
 use crate::decode::hydrate_stored_exchange;
 use crate::types::{
     ConversationSummary, Error, Exchange, ExchangeSummary, Header, Result, StoreEvent,
-    StoreEventKind,
+    StoreEventKind, SummaryPage,
 };
 
 const EVENT_CAPACITY: usize = 256;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Newest-first window the debug UI loads unless the caller asks for another size.
+pub const DEFAULT_SUMMARY_LIMIT: u32 = 500;
+/// Hard cap so `/api/exchanges` cannot dump the whole table into the browser.
+pub const MAX_SUMMARY_LIMIT: u32 = 2_000;
 
 thread_local! {
     /// How many [`ExchangeStore::apply_update`] closures are running on this
@@ -361,49 +365,69 @@ impl ExchangeStore {
         self.publish(event);
     }
 
-    /// Lists exchange summaries, filtered to `conversation_id` when non-empty.
+    /// Lists the newest [`DEFAULT_SUMMARY_LIMIT`] exchange summaries.
+    ///
+    /// Filtered to `conversation_id` when non-empty. Never returns the whole
+    /// table: use [`ExchangeStore::summaries_page`] to page further.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Database`] when the database cannot be read, and
     /// [`Error::Json`] when a stored payload cannot be decoded.
     pub fn summaries(&self, conversation_id: &str) -> Result<Vec<ExchangeSummary>> {
+        Ok(self
+            .summaries_page(conversation_id, DEFAULT_SUMMARY_LIMIT, 0)?
+            .items)
+    }
+
+    /// Lists a newest-first page of exchange summaries.
+    ///
+    /// `limit` of `0` uses [`DEFAULT_SUMMARY_LIMIT`]. The applied limit is
+    /// capped at [`MAX_SUMMARY_LIMIT`] so a caller cannot dump the whole table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Database`] when the database cannot be read, and
+    /// [`Error::Json`] when a stored payload cannot be decoded.
+    pub fn summaries_page(
+        &self,
+        conversation_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<SummaryPage> {
+        let limit = clamp_summary_limit(limit);
         if refuse_reentrancy(self, "summaries") {
-            return Ok(Vec::new());
+            return Ok(empty_summary_page(limit, offset));
         }
         let mut inner = self.inner.lock();
         let conversation = conversation_id.trim();
         let Some(db) = ensure_db_locked(&mut inner) else {
-            // The memory branch must apply the same filter as the SQL one, or the
-            // two paths disagree for the same call.
-            return Ok(inner
-                .order
-                .iter()
-                .filter_map(|id| inner.exchanges.get(id))
-                .filter(|item| {
-                    conversation.is_empty() || item.summary.conversation_id == conversation
-                })
-                .map(|item| item.summary.clone())
-                .collect());
+            // The memory branch must apply the same filter, order, and page as
+            // the SQL one, or the two paths disagree for the same call.
+            return Ok(memory_summaries(&inner, conversation, limit, offset));
         };
+        let total = count_summaries(db, conversation)?;
         // Only the summary columns are read: `payload_json` holds whole bodies,
         // and loading it just to summarise would scale memory with history size.
         // `summary_json` is exactly the shape `ExchangeSummary` serializes to, so
         // this path never needs to deserialize the full payload.
         let rows = {
             let sql = if conversation.is_empty() {
-                "SELECT id, summary_json FROM exchanges ORDER BY started_at_ms DESC, id DESC"
+                "SELECT id, summary_json FROM exchanges
+                 ORDER BY started_at_ms DESC, id DESC LIMIT ?1 OFFSET ?2"
             } else {
-                "SELECT id, summary_json FROM exchanges WHERE conversation_id = ?
-                 ORDER BY started_at_ms DESC, id DESC"
+                "SELECT id, summary_json FROM exchanges WHERE conversation_id = ?1
+                 ORDER BY started_at_ms DESC, id DESC LIMIT ?2 OFFSET ?3"
             };
             let mut stmt = db.prepare(sql).context("preparing the summary read")?;
             let read_row =
                 |row: &rusqlite::Row<'_>| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?));
+            let limit_i = i64::from(limit);
+            let offset_i = i64::from(offset);
             let mapped = if conversation.is_empty() {
-                stmt.query_map([], read_row)
+                stmt.query_map(params![limit_i, offset_i], read_row)
             } else {
-                stmt.query_map([conversation], read_row)
+                stmt.query_map(params![conversation, limit_i, offset_i], read_row)
             }
             .context("querying exchange summaries")?;
             let mut rows = Vec::new();
@@ -414,17 +438,22 @@ impl ExchangeStore {
         };
         // Reuse the cached (authoritative, in-memory) summary when one exists;
         // otherwise decode only the small persisted summary.
-        let mut result = Vec::with_capacity(rows.len());
+        let mut items = Vec::with_capacity(rows.len());
         for (id, summary_json) in rows {
             if let Some(current) = inner.exchanges.get(&id) {
-                result.push(current.summary.clone());
+                items.push(current.summary.clone());
                 continue;
             }
             let summary: ExchangeSummary =
                 serde_json::from_slice(&summary_json).context("decoding a summary row")?;
-            result.push(summary);
+            items.push(summary);
         }
-        Ok(result)
+        Ok(SummaryPage {
+            items,
+            total,
+            limit,
+            offset,
+        })
     }
 
     /// Loads one exchange, from the cache or the database.
@@ -626,26 +655,7 @@ fn open_database(path: &Path) -> Result<(Connection, u64)> {
     let db = Connection::open(path).context("opening the database")?;
     db.busy_timeout(SQLITE_BUSY_TIMEOUT)
         .context("setting the busy timeout")?;
-    db.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA secure_delete = ON;
-         CREATE TABLE IF NOT EXISTS exchanges (
-            id TEXT PRIMARY KEY,
-            started_at_ms INTEGER NOT NULL,
-            conversation_id TEXT NOT NULL DEFAULT '',
-            request_id TEXT NOT NULL DEFAULT '',
-            state TEXT NOT NULL DEFAULT '',
-            request_bytes INTEGER NOT NULL DEFAULT 0,
-            response_bytes INTEGER NOT NULL DEFAULT 0,
-            payload_json BLOB NOT NULL,
-            summary_json BLOB NOT NULL DEFAULT '{}',
-            updated_at_ms INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS exchanges_conversation_started_idx
-            ON exchanges(conversation_id, started_at_ms DESC);
-         CREATE INDEX IF NOT EXISTS exchanges_request_idx ON exchanges(request_id);",
-    )
-    .context("initializing the schema")?;
+    initialize_schema(&db)?;
     let maximum: i64 = db
         .query_row(
             "SELECT COALESCE(MAX(CAST(id AS INTEGER)), 0) FROM exchanges",
@@ -877,6 +887,108 @@ pub fn sorted_headers(headers: &http::HeaderMap) -> Vec<Header> {
         .collect();
     result.sort_by(|left, right| left.name.cmp(&right.name));
     result
+}
+
+fn clamp_summary_limit(limit: u32) -> u32 {
+    if limit == 0 {
+        DEFAULT_SUMMARY_LIMIT
+    } else {
+        limit.min(MAX_SUMMARY_LIMIT)
+    }
+}
+
+fn empty_summary_page(limit: u32, offset: u32) -> SummaryPage {
+    SummaryPage {
+        items: Vec::new(),
+        total: 0,
+        limit,
+        offset,
+    }
+}
+
+fn memory_summaries(inner: &Inner, conversation: &str, limit: u32, offset: u32) -> SummaryPage {
+    let mut items: Vec<ExchangeSummary> = inner
+        .order
+        .iter()
+        .filter_map(|id| inner.exchanges.get(id))
+        .filter(|item| conversation.is_empty() || item.summary.conversation_id == conversation)
+        .map(|item| item.summary.clone())
+        .collect();
+    items.sort_by(|left, right| {
+        right
+            .started_at
+            .cmp(&left.started_at)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    let total = u64::try_from(items.len()).unwrap_or(u64::MAX);
+    let skip = usize::try_from(offset).unwrap_or(usize::MAX);
+    let take = usize::try_from(limit).unwrap_or(usize::MAX);
+    let items = items.into_iter().skip(skip).take(take).collect();
+    SummaryPage {
+        items,
+        total,
+        limit,
+        offset,
+    }
+}
+
+fn count_summaries(db: &Connection, conversation: &str) -> Result<u64> {
+    let count: i64 = if conversation.is_empty() {
+        db.query_row("SELECT COUNT(*) FROM exchanges", [], |row| row.get(0))
+    } else {
+        db.query_row(
+            "SELECT COUNT(*) FROM exchanges WHERE conversation_id = ?",
+            [conversation],
+            |row| row.get(0),
+        )
+    }
+    .context("counting exchange summaries")?;
+    Ok(u64::try_from(count.max(0)).unwrap_or(0))
+}
+
+fn initialize_schema(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA secure_delete = ON;
+         CREATE TABLE IF NOT EXISTS exchanges (
+            id TEXT PRIMARY KEY,
+            started_at_ms INTEGER NOT NULL,
+            conversation_id TEXT NOT NULL DEFAULT '',
+            request_id TEXT NOT NULL DEFAULT '',
+            state TEXT NOT NULL DEFAULT '',
+            request_bytes INTEGER NOT NULL DEFAULT 0,
+            response_bytes INTEGER NOT NULL DEFAULT 0,
+            payload_json BLOB NOT NULL,
+            summary_json BLOB NOT NULL DEFAULT '{}',
+            updated_at_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS exchanges_request_idx ON exchanges(request_id);
+         CREATE INDEX IF NOT EXISTS exchanges_started_idx
+            ON exchanges(started_at_ms DESC, id DESC);",
+    )
+    .context("initializing the schema")?;
+    ensure_conversation_covering_index(db)
+}
+
+fn ensure_conversation_covering_index(db: &Connection) -> Result<()> {
+    let columns: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_index_info('exchanges_conversation_started_idx')",
+            [],
+            |row| row.get(0),
+        )
+        .context("inspecting the conversation index")?;
+    if columns == 4 {
+        return Ok(());
+    }
+    // Same index name as the old `(conversation_id, started_at_ms DESC)` so the
+    // count of indexes does not grow. Rebuilt only when the column set differs.
+    db.execute_batch(
+        "DROP INDEX IF EXISTS exchanges_conversation_started_idx;
+         CREATE INDEX exchanges_conversation_started_idx
+            ON exchanges(conversation_id, started_at_ms DESC, request_bytes, response_bytes);",
+    )
+    .context("replacing the conversation covering index")
 }
 
 fn is_sensitive_header(name: &str) -> bool {

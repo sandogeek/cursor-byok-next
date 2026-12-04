@@ -11,7 +11,7 @@ export function renderPauseState(state, elements) {
 }
 
 // bindEvents 绑定调试器页面的筛选、详情、暂停和布局交互。
-export function bindEvents({ state, elements, fetchJSON, refreshList, refreshDetail, renderList, renderDetail, renderBidiMessageFilter, setConnectionState, applyLocale }) {
+export function bindEvents({ state, elements, fetchJSON, refreshList, refreshDetail, loadMore, resetListWindow, renderList, renderDetail, renderBidiMessageFilter, setConnectionState, applyLocale }) {
 elements.requestList.addEventListener("click", async (event) => {
   const row = event.target.closest("tr[data-id]");
   if (!row) return;
@@ -36,6 +36,7 @@ elements.conversationSelect.addEventListener("change", async (event) => {
   state.conversationId = event.target.value;
   state.selectedId = null;
   state.selected = null;
+  resetListWindow();
   await refreshList();
   renderDetail();
 });
@@ -149,8 +150,13 @@ elements.clearButton.addEventListener("click", async () => {
   state.selectedId = null;
   state.selected = null;
   state.conversationId = "";
+  resetListWindow();
   await refreshList();
   renderDetail();
+});
+
+elements.loadMoreButton.addEventListener("click", async () => {
+  await loadMore();
 });
 
 let draggingSplitter = false;

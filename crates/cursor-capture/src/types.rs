@@ -221,6 +221,18 @@ pub struct ConversationSummary {
     pub response_bytes: i64,
 }
 
+/// One page of [`ExchangeSummary`] rows from [`crate::ExchangeStore::summaries_page`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryPage {
+    pub items: Vec<ExchangeSummary>,
+    /// Rows matching the same filter, ignoring `limit` / `offset`.
+    pub total: u64,
+    /// The limit actually applied after defaulting and capping.
+    pub limit: u32,
+    pub offset: u32,
+}
+
 /// What changed in the store, as pushed to the debug UI over SSE.
 ///
 /// The wire shape is built in [`crate::web`]; [`StoreEventKind::label`] is the

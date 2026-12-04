@@ -36,16 +36,16 @@ crates/cursor-capture/
 │   ├── main.rs     114 行  CLI 解析、监听、优雅退出
 │   ├── lib.rs       25 行  模块入口与公开导出
 │   ├── config.rs   152 行  回环校验、默认值、浏览器地址
-│   ├── types.rs    256 行  Exchange / Payload / FrameView / ExchangeRoute 的 JSON 契约（camelCase）
+│   ├── types.rs    268 行  Exchange / Payload / FrameView / ExchangeRoute / SummaryPage 的 JSON 契约（camelCase）
 │   ├── capture.rs  224 行  正文限长拷贝包装器（边转发边取样）
 │   ├── decode.rs  1322 行  Connect 帧切分、解压、prost-reflect 动态解码、历史回填
-│   ├── record.rs   901 行  统一实时流式抓包管线（Recorder / Tee）
+│   ├── record.rs   905 行  统一实时流式抓包管线（Recorder / Tee）
 │   ├── sink.rs      98 行  后台单线程有界队列
-│   ├── store.rs    913 行  内存窗口 + SQLite 持久化 + SSE 广播、会话关联
+│   ├── store.rs    999 行  内存窗口 + SQLite 持久化 + SSE 广播、会话关联、分页摘要
 │   ├── proxy.rs    271 行  axum 路由 + hyper 转发（委托 Recorder）
-│   ├── web.rs      229 行  调试 API、SSE、内嵌静态页
-│   └── tests.rs    554 行  解码 / 存储 / 流式转发 / 调试 API 测试
-└── web/           2306 行  调试界面（已适配 local loop）
+│   ├── web.rs      245 行  调试 API、SSE、内嵌静态页
+│   └── tests.rs    831 行  解码 / 存储 / 流式转发 / 调试 API 测试
+└── web/           2361 行  调试界面（已适配 local loop）
 ```
 
 行数为 `wc -l` 实测，含注释与空行，不含构建期生成的 `cursor.bin`。
@@ -103,7 +103,7 @@ JSON 字段名统一 camelCase（`startedAt` / `decodedLanguage` / `rawHex` / `r
 | 方法 | 路径 | 返回 |
 |---|---|---|
 | GET | `/__debuger__/api/status` | 监听地址、上游、数据库路径与最近一次数据库错误 |
-| GET | `/__debuger__/api/exchanges[?conversation_id=]` | `ExchangeSummary` 列表 |
+| GET | `/__debuger__/api/exchanges[?conversation_id=&limit=&offset=]` | `{items,total,limit,offset}`；默认 500 条、上限 2000 |
 | GET | `/__debuger__/api/exchanges/{id}` | 单个 `Exchange`（无则 404） |
 | GET | `/__debuger__/api/conversations` | 按会话聚合的条数、最后时间、收发字节 |
 | DELETE | `/__debuger__/api/exchanges` | 清空，204 |
@@ -117,7 +117,7 @@ JSON 字段名统一 camelCase（`startedAt` / `decodedLanguage` / `rawHex` / `r
 |---|---|
 | 内存窗口 | 最新 `max_exchanges` 条，`order` 维护插入序，超出即淘汰最旧 |
 | SQLite | `~/.cursor-byok-next/cursor-proxy-debugger.db`，WAL、`secure_delete`、5s busy timeout |
-| 表 | `exchanges(id, started_at_ms, conversation_id, request_id, state, request_bytes, response_bytes, payload_json, updated_at_ms)` 加会话/起止索引 |
+| 表 | `exchanges(...)`；`exchanges_started_idx(started_at_ms DESC, id DESC)`；覆盖索引 `exchanges_conversation_started_idx(conversation_id, started_at_ms DESC, request_bytes, response_bytes)`；`exchanges_request_idx(request_id)` |
 | 写入 | 新建、请求收尾、响应收尾各写一次；流式帧只更新内存（`update_transient`） |
 | 启动 | 按 `MAX(CAST(id AS INTEGER))` 续编号；先回填历史记录的解码字段，再载入最近 `max_exchanges` 条 |
 | 关联 | 同 `request_id` 的记录互相互补 `conversation_id`，内存与磁盘都补 |

@@ -8,10 +8,15 @@ const editorSlots = {
   response: { editor: null, model: null, host: null, token: 0, value: "", language: "plaintext" },
 };
 
+const DEFAULT_LIST_LIMIT = 500;
+
 const state = {
   status: null,
   exchanges: [],
   conversations: [],
+  listLimit: DEFAULT_LIST_LIMIT,
+  listTotal: 0,
+  appliedLimit: DEFAULT_LIST_LIMIT,
   selectedId: null,
   selected: null,
   search: "",
@@ -53,6 +58,7 @@ const elements = {
   requestCount: document.querySelector("#request-count"),
   requestList: document.querySelector("#request-list"),
   emptyState: document.querySelector("#empty-state"),
+  loadMoreButton: document.querySelector("#load-more-button"),
   selectionSummary: document.querySelector("#selection-summary"),
   requestContent: document.querySelector("#request-content"),
   responseContent: document.querySelector("#response-content"),
@@ -83,11 +89,18 @@ async function loadStatus() {
 }
 
 async function refreshList() {
-  const query = state.conversationId ? `?conversation_id=${encodeURIComponent(state.conversationId)}` : "";
-  [state.exchanges, state.conversations] = await Promise.all([
+  const params = new URLSearchParams();
+  if (state.conversationId) params.set("conversation_id", state.conversationId);
+  params.set("limit", String(state.listLimit));
+  const query = `?${params.toString()}`;
+  const [page, conversations] = await Promise.all([
     fetchJSON(`api/exchanges${query}`),
     fetchJSON("api/conversations"),
   ]);
+  state.exchanges = Array.isArray(page?.items) ? page.items : [];
+  state.listTotal = Number(page?.total) || 0;
+  state.appliedLimit = Number(page?.limit) || state.listLimit;
+  state.conversations = conversations;
   renderConversationOptions();
   renderBidiMessageFilter();
   renderList();
@@ -99,6 +112,16 @@ async function refreshList() {
     state.selected = null;
     renderDetail();
   }
+}
+
+function resetListWindow() {
+  state.listLimit = DEFAULT_LIST_LIMIT;
+  state.appliedLimit = DEFAULT_LIST_LIMIT;
+}
+
+async function loadMore() {
+  state.listLimit += DEFAULT_LIST_LIMIT;
+  await refreshList();
 }
 
 function renderConversationOptions() {
@@ -216,8 +239,13 @@ function renderBidiMessageFilter() {
 
 function renderList() {
   const exchanges = filteredExchanges();
-  elements.requestCount.textContent = t("count.requests", { count: exchanges.length });
+  const truncated = state.exchanges.length < state.listTotal;
+  elements.requestCount.textContent = truncated
+    ? t("count.requestsWindow", { count: exchanges.length, loaded: state.exchanges.length, total: state.listTotal })
+    : t("count.requests", { count: exchanges.length });
   elements.emptyState.classList.toggle("hidden", exchanges.length > 0);
+  const capped = state.appliedLimit < state.listLimit;
+  elements.loadMoreButton.hidden = !truncated || capped;
   const groups = new Map();
   for (const item of exchanges) {
     const conversationID = item.conversationId || "";
@@ -252,7 +280,10 @@ function renderList() {
 }
 
 function renderTrafficSummary() {
-  const totals = state.exchanges.reduce(
+  const source = state.conversationId
+    ? state.conversations.filter((item) => item.conversationId === state.conversationId)
+    : state.conversations;
+  const totals = source.reduce(
     (result, item) => {
       result.up += item.requestBytes || 0;
       result.down += item.responseBytes || 0;
@@ -501,6 +532,8 @@ bindEvents({
   fetchJSON,
   refreshList,
   refreshDetail,
+  loadMore,
+  resetListWindow,
   renderList,
   renderDetail,
   renderBidiMessageFilter,

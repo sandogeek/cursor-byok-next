@@ -225,6 +225,130 @@ fn store_associates_conversation_by_request_id() {
     assert_eq!(conversations[0].exchange_count, 3);
 }
 
+fn seed_timed_exchanges(store: &ExchangeStore, count: i32) {
+    let base = Utc::now();
+    for index in 0..count {
+        let conversation = if index % 2 == 0 { "conv-a" } else { "conv-b" };
+        let mut exchange = sample_exchange("", conversation, &format!("req-{index}"));
+        exchange.summary.started_at = base + chrono::Duration::milliseconds(i64::from(index));
+        let _ = store.create(exchange);
+    }
+}
+
+fn assert_newest_page(store: &ExchangeStore) {
+    let page = store.summaries_page("", 2, 0).unwrap();
+    assert_eq!(page.total, 5, "{page:?}");
+    assert_eq!(page.limit, 2);
+    assert_eq!(page.offset, 0);
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["5", "4"]
+    );
+
+    let next = store.summaries_page("", 2, 2).unwrap();
+    assert_eq!(
+        next.items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["3", "2"]
+    );
+
+    let conversation = store.summaries_page("conv-a", 10, 0).unwrap();
+    assert_eq!(conversation.total, 3);
+    assert_eq!(
+        conversation
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["5", "3", "1"]
+    );
+
+    let capped = store.summaries_page("", 50_000, 0).unwrap();
+    assert_eq!(capped.limit, crate::MAX_SUMMARY_LIMIT);
+    assert_eq!(capped.items.len(), 5);
+}
+
+#[test]
+fn summaries_page_limits_memory_and_sqlite_the_same_way() {
+    let memory = ExchangeStore::memory(20);
+    seed_timed_exchanges(&memory, 5);
+    assert_newest_page(&memory);
+
+    let dir = TempDir::new().unwrap();
+    let sqlite = ExchangeStore::persistent(dir.path().join("page.db"), 20).unwrap();
+    seed_timed_exchanges(&sqlite, 5);
+    assert_newest_page(&sqlite);
+}
+
+#[test]
+fn persistent_store_replaces_conversation_index_with_covering_columns() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("legacy-index.db");
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE exchanges (
+                id TEXT PRIMARY KEY,
+                started_at_ms INTEGER NOT NULL,
+                conversation_id TEXT NOT NULL DEFAULT '',
+                request_id TEXT NOT NULL DEFAULT '',
+                state TEXT NOT NULL DEFAULT '',
+                request_bytes INTEGER NOT NULL DEFAULT 0,
+                response_bytes INTEGER NOT NULL DEFAULT 0,
+                payload_json BLOB NOT NULL,
+                summary_json BLOB NOT NULL DEFAULT '{}',
+                updated_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX exchanges_conversation_started_idx
+                ON exchanges(conversation_id, started_at_ms DESC);
+            CREATE INDEX exchanges_request_idx ON exchanges(request_id);",
+        )
+        .unwrap();
+        let columns: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_index_info('exchanges_conversation_started_idx')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 2);
+    }
+
+    let store = ExchangeStore::persistent(&path, 20).unwrap();
+    drop(store);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let conversation_columns: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_index_info('exchanges_conversation_started_idx')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(conversation_columns, 4);
+    let started: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'exchanges_started_idx'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(started, 1);
+    let conversation_indexes: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'exchanges_conversation%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(conversation_indexes, 1);
+}
+
 #[test]
 fn persistent_lazy_defers_opening_and_preserves_ids_across_reopen() {
     let dir = TempDir::new().unwrap();
@@ -502,12 +626,41 @@ async fn debug_api_serves_original_ui_and_status() {
         )
         .await
         .unwrap();
-    let exchanges: Vec<Value> =
+    let payload: Value =
         serde_json::from_slice(&list.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let exchanges = payload["items"].as_array().expect("paged items");
     assert_eq!(exchanges.len(), 1);
+    assert_eq!(payload["total"], 1);
+    assert_eq!(payload["limit"], crate::DEFAULT_SUMMARY_LIMIT);
+    assert_eq!(payload["offset"], 0);
     assert_eq!(exchanges[0]["path"], "/echo");
     assert_eq!(exchanges[0]["method"], "POST");
     assert_eq!(exchanges[0]["state"], "completed");
+}
+
+#[tokio::test]
+async fn debug_api_pages_exchange_summaries() {
+    let store = ExchangeStore::memory(20);
+    seed_timed_exchanges(&store, 5);
+    let app = crate::debug_router(store);
+    let list = app
+        .oneshot(
+            Request::builder()
+                .uri("/__debuger__/api/exchanges?limit=2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let payload: Value =
+        serde_json::from_slice(&list.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(payload["total"], 5);
+    assert_eq!(payload["limit"], 2);
+    assert_eq!(payload["offset"], 0);
+    let items = payload["items"].as_array().expect("paged items");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "5");
+    assert_eq!(items[1]["id"], "4");
 }
 
 #[tokio::test]

@@ -102,6 +102,8 @@ async fn handle_status(State(state): State<DebugState>) -> impl IntoResponse {
 #[derive(Deserialize)]
 struct ExchangeQuery {
     conversation_id: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
 }
 
 async fn handle_exchange_list(
@@ -109,9 +111,15 @@ async fn handle_exchange_list(
     Query(query): Query<ExchangeQuery>,
 ) -> Response {
     let conversation_id = query.conversation_id.unwrap_or_default();
+    let limit = query.limit.unwrap_or(0);
+    let offset = query.offset.unwrap_or(0);
     let store = state.store.clone();
-    match tokio::task::spawn_blocking(move || store.summaries(conversation_id.trim())).await {
-        Ok(Ok(summaries)) => axum::Json(summaries).into_response(),
+    match tokio::task::spawn_blocking(move || {
+        store.summaries_page(conversation_id.trim(), limit, offset)
+    })
+    .await
+    {
+        Ok(Ok(page)) => axum::Json(page).into_response(),
         Ok(Err(err)) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
     }

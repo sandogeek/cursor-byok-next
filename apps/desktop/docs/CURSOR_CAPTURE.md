@@ -1,7 +1,7 @@
 # 移植记录：Cursor 协议调试器（Go cursor-capture → Rust）
 
 上游实现：`cursor-byok/support/cursor-capture/`（2338 行 Go + 2179 行原版 web，无 Go 单测）。
-本移植：`crates/cursor-capture/`（5059 行 Rust，含单测 + 204 行 build.rs；web 适配 local loop，2306 行）。
+本移植：`crates/cursor-capture/`（5454 行 Rust，含单测 + 204 行 build.rs；web 适配 local loop，2361 行）。
 
 范围原来只有一件事：**独立进程把 Cursor API 流量转到 `api2.cursor.sh`，边转发边抓包，并用调试页查看**。独立 CLI 仍是这个模型（不改 harness MITM）。桌面应用在可选 Cargo feature `cursor-capture` 下把同一套流式抓包管线接入 `harness/proxy.rs` MITM `CursorRelay`，调试页挂在 backend 同一端口的 `/__debuger__/`，见文末「桌面接入」。
 
@@ -26,17 +26,17 @@ crates/cursor-capture/
 │   ├── main.rs         114 行  CLI（`--no-open`）
 │   ├── lib.rs           25 行  模块入口
 │   ├── config.rs       152 行  回环地址与默认值
-│   ├── types.rs        256 行  JSON 契约（含 ExchangeRoute）
+│   ├── types.rs        268 行  JSON 契约（含 ExchangeRoute、SummaryPage）
 │   ├── capture.rs      224 行  http_body 限长拷贝与收尾状态
 │   ├── decode.rs      1322 行  Connect 帧 + prost-reflect
-│   ├── record.rs       901 行  统一实时流式抓包管线（Recorder / Tee）
+│   ├── record.rs       905 行  统一实时流式抓包管线（Recorder / Tee）
 │   ├── sink.rs          98 行  后台单线程有界队列
-│   ├── store.rs        913 行  捕获编号、内存窗口 + rusqlite
+│   ├── store.rs        999 行  捕获编号、内存窗口 + rusqlite
 │   ├── proxy.rs        271 行  axum 转发（委托 Recorder）
-│   ├── web.rs          229 行  调试 API / SSE / rust-embed
-│   └── tests.rs        554 行  解码 / 存储 / 流式转发 / 调试 API
+│   ├── web.rs          245 行  调试 API / SSE / rust-embed
+│   └── tests.rs        831 行  解码 / 存储 / 流式转发 / 调试 API
 ├── build.rs            204 行  清洗提取 proto 再编 FileDescriptorSet
-└── web/               2306 行  调试界面（已适配 local loop）
+└── web/               2361 行  调试界面（已适配 local loop）
 ```
 
 行数为 `wc -l` 实测。web 在原版基础上已移除 `RunSSE` 过滤并适配 `RunInferenceSSE`、`Local`/`Upstream` 来源筛选与隐藏 `heartbeat` 帧开关。
@@ -71,12 +71,14 @@ crates/cursor-capture/
 | 22 | 正文收尾的执行域 | `poll_frame` / `Close` 内同步解码并写 SQLite | poll / Drop 只往有界队列（256 项）交一个任务，专用线程 `cursor-capture-store` 拥有解码器与 `Connection` | 在转发线程里做 JSON 序列化和 `busy_timeout=5s` 的同步写会卡住代理；析构里做递归重活也违反“析构不阻塞”。队列满是显式 `note_error`，转发照常 |
 | 23 | 慢订阅者 | 无（Go 侧无回放队列） | 每订阅者有界队列（1024 帧），满了就断开该订阅者；历史同时受 4096 帧和 64 MiB 限制 | 无界积压的 `Bytes` 只能靠历史裁剪释放，慢读者会让内存随捕获增长 |
 | 24 | 摘要查询 | 反序列化整行 `Exchange` 再取 summary | 只读 `summary_json` 轻量列，命中内存缓存时优先用它 | 摘要列表不该把正文与帧读进内存，历史越长暂停越久 |
-| 25 | 摘要过滤 | memory 与 SQLite 两条路径行为不同 | 两条路径都按 `conversation_id` 过滤 | 同一个 API 在不同后端给出不同结果是隐藏的契约分叉 |
+| 25 | 摘要过滤 | memory 与 SQLite 两条路径行为不同 | 两条路径都按 `conversation_id` 过滤，并按 `started_at_ms DESC, id DESC` 分页 | 同一个 API 在不同后端给出不同结果是隐藏的契约分叉 |
 | 26 | 更新闭包 | — | 闭包仍在锁内执行，但用线程局部深度标记拒绝回调 `get`/`status`/`summaries`/`conversations`/`clear`，拒绝原因写入独立的 `refusals`（不进 `last_error`，因为随后一次成功写会清掉它） | 非重入锁内回调 store 会自锁；不能只靠注释约束内部 API |
 | 27 | 未压缩帧 | 每帧复制 payload | 未压缩帧直接用调用方的切片；只有解压分支拥有 `Vec` | 统一分支返回类型不值得给每帧一次整段副本（单帧上限 64 MiB） |
 | 28 | 清空代数读取 | 无（Go 同步写库，无代次） | 转发路径 `AtomicU64` Acquire 读；`create_in_generation` 仍在锁内校验 | 后台写入持 store 锁做 SQLite I/O 时，读代数不能再抢同一把锁，否则请求在发往上游前等待上次落盘 |
 | 29 | 丢包计数 | 无独立计数 | `note_error` 只碰独立的 `AtomicU64` + 短锁；`status` 把丢包文案并进 `databaseError`，成功写库不清掉它 | 队列满时若同步写 `inner.last_error`，会和慢数据库抢锁；成功持久化也不该把丢包藏起来 |
 | 30 | 调试页耗时 | 收尾时 `now - startedAt` | 转发完成 / 失败 / 取消时用 `Instant` 钉死 `duration_ms`，再随记录入队 | 积压时后台解码和队列等待会把上游很快的请求显示成高延迟 |
+| 31 | 摘要列表 | 无 LIMIT，全表 `ORDER BY` 后整表返回 | 默认 LIMIT 500、上限 2000；`GET /api/exchanges?limit=&offset=` 返回 `{items,total,limit,offset}`；调试页「加载更多」扩大窗口。不给 `state` / `route` / `path` / `method` / `requestKind` 建索引（前端内存过滤，选择性极低） | 行数一多，慢的是全表排序再吐给前端，不是缺过滤索引；会话筛选仍走 `conversation_id` |
+| 32 | 列表索引 | `(conversation_id, started_at_ms DESC)` | 补 `exchanges_started_idx(started_at_ms DESC, id DESC)`；同名替换会话索引为覆盖 `(conversation_id, started_at_ms DESC, request_bytes, response_bytes)`，不增加索引数量 | `ORDER BY started_at_ms` 的 LIMIT 走 started 索引；`conversations()` 聚合可只扫覆盖索引。旧库按 `pragma_index_info` 列数重建一次，启动不每次 DROP |
 
 启动后的正文收尾与流式帧都在 `cursor-capture-store` 线程上完成；转发路径只做有界入队。2 MiB 限制的是每方向原始正文副本，不是解码后帧的总内存；`max_exchanges` 也仅限制内存窗口，不限制磁盘保留量。
 
@@ -100,7 +102,7 @@ crates/cursor-capture/
 调试 API 路径与上游相同：
 
 - `GET /__debuger__/api/status`
-- `GET /__debuger__/api/exchanges[?conversation_id=]`
+- `GET /__debuger__/api/exchanges[?conversation_id=&limit=&offset=]`（`{items,total,limit,offset}`，默认 limit 500、上限 2000）
 - `GET /__debuger__/api/exchanges/{id}`
 - `GET /__debuger__/api/conversations`
 - `DELETE /__debuger__/api/exchanges`
@@ -135,6 +137,9 @@ cargo clippy -p cursor-capture --all-targets -- -D warnings
 | `record_buffered_keeps_pinned_duration_after_a_delayed_flush` | 入队前钉死的耗时不随后台解码等待膨胀 |
 | `a_full_queue_is_reported_instead_of_blocking` | 抓包队列满时拒绝而非阻塞转发 |
 | `store_associates_conversation_by_request_id`（memory 与 SQLite 各自运行） | 摘要过滤在两条路径上一致 |
+| `summaries_page_limits_memory_and_sqlite_the_same_way` | 默认不再全表返回；limit/offset 与会话过滤在内存和 SQLite 上一致 |
+| `persistent_store_replaces_conversation_index_with_covering_columns` | 旧的两列会话索引升级为覆盖索引，并补 `exchanges_started_idx`，不增加会话索引数量 |
+| `debug_api_pages_exchange_summaries` | `/api/exchanges?limit=` 返回分页对象而不是全量数组 |
 
 正文收尾是异步的，所以读取存储的测试先调 `Server::flush_captures()`（仅测试构建）把队列排空。
 
@@ -157,14 +162,14 @@ cargo run -p cursor-capture -- --addr 127.0.0.1:9090
 
 ### 与独立 CLI 的差异
 
-原差异清单 1–30 只比较上游 Go 与本仓库的独立 Rust CLI。下面几行是 **独立 CLI 对桌面 feature** 的差异；编号接着写，避免覆盖已有行。
+原差异清单 1–32 只比较上游 Go 与本仓库的独立 Rust CLI。下面几行是 **独立 CLI 对桌面 feature** 的差异；编号接着写，避免覆盖已有行。
 
 | # | 主题 | 独立 CLI | 桌面 feature | 原因 |
 |---|---|---|---|---|
-| 31 | 进程边界 | 独立进程监听自己的端口 | feature 条件编译进 desktop，与 backend 同进程，省 IPC、共享 backend 端口 | 计划原拟 14 |
-| 32 | upstream 来源 | 拦截发往该进程的全部 HTTP | 在 `harness/proxy.rs` 的 `CursorRelay` 录制全部解密后的 `*.cursor.sh` 流量，并与 `backend/proxy.rs` 通过内部响应头区分 `local` / `upstream` | 覆盖 local loop 本地应答与未进白名单的 RPC，不遗漏也不重复录制 |
-| 33 | 开关 | CLI 参数，进程级 | `harness.json` 的 `captureEnabled` + 设置页 Switch，`AtomicBool` 无锁热切换 | 计划原拟 16 |
-| 34 | debug UI 端口 | 独立 loopback 端口上的 `/__debuger__/` | 与 backend 同端口，前缀 `/__debuger__/` | 计划原拟 17 |
+| 33 | 进程边界 | 独立进程监听自己的端口 | feature 条件编译进 desktop，与 backend 同进程，省 IPC、共享 backend 端口 | 计划原拟 14 |
+| 34 | upstream 来源 | 拦截发往该进程的全部 HTTP | 在 `harness/proxy.rs` 的 `CursorRelay` 录制全部解密后的 `*.cursor.sh` 流量，并与 `backend/proxy.rs` 通过内部响应头区分 `local` / `upstream` | 覆盖 local loop 本地应答与未进白名单的 RPC，不遗漏也不重复录制 |
+| 35 | 开关 | CLI 参数，进程级 | `harness.json` 的 `captureEnabled` + 设置页 Switch，`AtomicBool` 无锁热切换 | 计划原拟 16 |
+| 36 | debug UI 端口 | 独立 loopback 端口上的 `/__debuger__/` | 与 backend 同端口，前缀 `/__debuger__/` | 计划原拟 17 |
 
 `ExchangeStore` 本身是廉价 `Clone`（内部已是 `Arc`），所以公开的 `debug_router(store)` 直接接受 `ExchangeStore` 而不是 `Arc<ExchangeStore>`。需要把真实监听地址写进 status 页时用 `debug_router_with`。
 

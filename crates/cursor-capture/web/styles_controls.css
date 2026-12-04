@@ -206,6 +206,17 @@
   display: none;
 }
 
+.load-more {
+  display: flex;
+  justify-content: center;
+  width: calc(100% - 16px);
+  margin: 8px;
+}
+
+.load-more[hidden] {
+  display: none;
+}
+
 .horizontal-splitter {
   cursor: row-resize;
   background: #343737;
