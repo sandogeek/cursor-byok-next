@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import type { CallDetail, CallRecord, CallsSnapshot } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
 import { motion } from "../ui/motion";
-import { CallStatus, modelLabel, RowButton } from "../ui/Record";
+import { CallStatus, RowButton } from "../ui/Record";
 import { Surface } from "../ui/Surface";
 import { SnapshotSync } from "./callSync";
 export interface CallLog {
@@ -96,7 +96,6 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
               <Text class="w-12 shrink-0 text-end text-xs text-muted-foreground">{t("calls.columns.input")}</Text>
               <Text class="w-12 shrink-0 text-end text-xs text-muted-foreground">{t("calls.columns.output")}</Text>
               <Text class="w-12 shrink-0 text-end text-xs text-muted-foreground">{t("calls.columns.total")}</Text>
-              <Text class="w-28 shrink-0 text-xs text-muted-foreground">{t("calls.columns.error")}</Text>
             </View>
             <If when={loading() && calls().length === 0}>
               <Text class="px-3 py-8 text-sm text-muted-foreground">{t("calls.loading")}</Text>
@@ -116,7 +115,6 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
                     </View>
                     <View class="min-w-40 flex-1 overflow-hidden gap-0.5">
                       <Text class="truncate text-sm text-foreground">{call().displayName}</Text>
-                      <Text class="truncate font-mono text-xs text-muted-foreground">{modelLabel(call().modelId)}</Text>
                       <Text class="truncate text-xs text-muted-foreground">{formatTime(call().createdAtMs)}</Text>
                     </View>
                     <Text class="w-12 shrink-0 text-end font-mono text-xs tabular-nums text-muted-foreground">{formatCount(call().httpStatus ?? undefined)}</Text>
@@ -124,7 +122,6 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
                     <Text class="w-12 shrink-0 text-end font-mono text-xs tabular-nums text-muted-foreground">{formatCount(call().inputTokens ?? undefined)}</Text>
                     <Text class="w-12 shrink-0 text-end font-mono text-xs tabular-nums text-muted-foreground">{formatCount(call().outputTokens ?? undefined)}</Text>
                     <Text class="w-12 shrink-0 text-end font-mono text-xs tabular-nums text-muted-foreground">{formatCount(call().totalTokens ?? undefined)}</Text>
-                    <Text class={`w-28 shrink-0 truncate text-xs ${call().errorMessage ? "text-warning" : "text-muted-foreground"}`}>{call().errorMessage || t("calls.none")}</Text>
                   </RowButton>
                 )}
               </List>

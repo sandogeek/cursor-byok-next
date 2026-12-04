@@ -302,7 +302,6 @@ calls:
     input: 输入
     output: 输出
     total: 合计
-    error: 错误
   detail:
     title: 调用详情
     missing: 找不到这条调用。

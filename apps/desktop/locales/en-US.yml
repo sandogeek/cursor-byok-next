@@ -302,7 +302,6 @@ calls:
     input: Input
     output: Output
     total: Total
-    error: Error
   detail:
     title: Call details
     missing: This call was not found.
