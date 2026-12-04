@@ -17,9 +17,14 @@ nav:
   calls: 调用详细
   modelConfig: 模型配置
   settings: 设置
-  cursor: Cursor
+  providers: 供应商
   plugins: 插件配置
   systemSettings: 系统设置
+
+providers:
+  empty:
+    title: 自定义供应商
+    body: 后续将在这里管理自定义模型供应商与可用模型。
 
 language:
   system: 跟随系统
@@ -29,12 +34,26 @@ takeover:
     enabled: 已接管
     disabled: 未接管
     degraded: 状态异常
+    needsCa: 需配置 CA
+    unknown: 状态未知
   switch:
     enable: 开启接管 Cursor
     disable: 关闭接管 Cursor
   error:
     status: 暂时无法读取接管状态
     copy: "复制失败：%{message}"
+  dock:
+    title: "Cursor · %{status}"
+    open: "Cursor 接管：%{status}，查看详情"
+    missing: 未初始化本地 CA
+    untrusted: 等待信任本地 CA
+    invalid: 本地 CA 无效
+    degraded: 配置不一致，点击修复
+    error: 无法读取状态
+  banner:
+    missing: 配置好的供应商暂无法接入 Cursor，请先初始化本地 CA。
+    untrusted: 需要在系统中信任本地 CA 后才能接管 Cursor。
+    disabled: 开启接管后，Cursor 才会使用本地代理与已配置的模型。
   ca:
     missing:
       title: 需要先初始化本地 CA
@@ -53,10 +72,20 @@ takeover:
     enabled: Cursor 接管已生效
     disabled: 本地 CA 已就绪
     body:
-      enabled: Cursor 正在通过本地代理连接。模型配置将在后续接入。
-      disabled: 开启右上角接管开关后，Cursor 才会使用本地代理。
+      enabled: Cursor 正在通过本地代理连接。
+      disabled: 开启接管后，Cursor 才会使用本地代理。
       degraded: 本地代理与 Cursor 配置不一致，请刷新状态或重新开启接管。
   dialog:
+    detail:
+      title: Cursor 接管
+      status: 接管状态
+      proxy: 本地代理
+      portLabel: 代理端口
+      portAuto: "自动分配（当前 %{port}）"
+      portAutoUnbound: 自动分配
+      portReuse: 沿用上次端口
+      portFixed: "指定端口 %{port}"
+      changePort: 前往设置
     disable:
       title: 关闭接管 Cursor？
       body: 关闭后将移除本应用写入的 Cursor 本地代理配置，其他代理设置不受影响。

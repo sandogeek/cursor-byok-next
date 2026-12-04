@@ -17,9 +17,14 @@ nav:
   calls: Calls
   modelConfig: Models
   settings: Settings
-  cursor: Cursor
+  providers: Providers
   plugins: Plugins
   systemSettings: System settings
+
+providers:
+  empty:
+    title: Custom providers
+    body: Manage custom model providers and exposed models here in a future update.
 
 language:
   system: Follow system
@@ -29,12 +34,26 @@ takeover:
     enabled: Taking over
     disabled: Not taking over
     degraded: Degraded
+    needsCa: CA setup needed
+    unknown: Status unknown
   switch:
     enable: Take over Cursor
     disable: Stop taking over Cursor
   error:
     status: Could not read takeover state
     copy: "Copy failed: %{message}"
+  dock:
+    title: "Cursor · %{status}"
+    open: "Cursor takeover: %{status}, view details"
+    missing: Local CA not initialized
+    untrusted: Waiting to trust local CA
+    invalid: Local CA invalid
+    degraded: Settings disagree, click to fix
+    error: Could not read status
+  banner:
+    missing: Configured providers cannot reach Cursor until the local CA is initialized.
+    untrusted: Trust the local CA in your system before taking over Cursor.
+    disabled: Turn on takeover before Cursor routes through the local proxy.
   ca:
     missing:
       title: Initialize the local CA first
@@ -53,10 +72,20 @@ takeover:
     enabled: Cursor takeover is active
     disabled: The local CA is ready
     body:
-      enabled: Cursor is connecting through the local proxy. Model settings come next.
-      disabled: Turn on takeover in the top right before Cursor uses the local proxy.
+      enabled: Cursor is connecting through the local proxy.
+      disabled: Turn on takeover before Cursor uses the local proxy.
       degraded: The proxy and Cursor's settings disagree. Refresh, or turn takeover off and on again.
   dialog:
+    detail:
+      title: Cursor takeover
+      status: Takeover status
+      proxy: Local proxy
+      portLabel: Proxy port
+      portAuto: "Automatic (now %{port})"
+      portAutoUnbound: Automatic
+      portReuse: Reuse last port
+      portFixed: "Fixed port %{port}"
+      changePort: Settings
     disable:
       title: Stop taking over Cursor?
       body: This removes the proxy settings this app wrote. Other proxy settings stay as they are.

@@ -13,6 +13,7 @@ export function Dialog(props: {
   open: boolean;
   title: string;
   description?: string;
+  size?: "md" | "lg";
   children?: JSX.Element;
   cancelLabel?: string;
   confirmLabel?: string;
@@ -35,7 +36,7 @@ export function Dialog(props: {
       accessibilityDescription={props.description}
       onOpenChange={({ open }) => { if (!open) props.onCancel(); }}
       backdropClass="bg-scrim"
-      class="m-auto w-96 max-w-[90%] gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-lg"
+      class={`m-auto ${props.size === "lg" ? "w-[460px]" : "w-96"} max-w-[90%] gap-4 rounded-(--radius-lg) border border-border bg-popover p-5 shadow-lg`}
     >
       <View class="gap-2">
         <Text role="header" class="text-lg font-semibold text-popover-foreground">{props.title}</Text>

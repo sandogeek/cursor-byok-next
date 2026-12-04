@@ -47,15 +47,6 @@ function captureControls(takeover: object): CaptureControls | null {
   return null;
 }
 
-const initialTracking: HarnessState = {
-  platform: "unknown",
-  ca: "missing",
-  integration: "disabled",
-  settingsApplied: false,
-  preferredProxyPort: null,
-  dataDir: "",
-};
-
 const emptyCalls: CallsSnapshot = {
   calls: [],
   detailed: false,
@@ -81,9 +72,14 @@ function parsePort(text: string): number | null | undefined {
   return port <= 65_535 ? port : undefined;
 }
 
-export function SystemSettings(props: { takeover: CursorTakeover; calls: SettingsCallLog; desktop: DesktopPreferences; models: ModelPreferences }) {
-  /** The takeover state holds the port the user chose and the app's data dir. */
-  const tracking = resource(() => props.takeover.status(), { initialValue: initialTracking });
+export function SystemSettings(props: {
+  takeover: CursorTakeover;
+  takeoverState: () => HarnessState;
+  onTakeoverState: (next: HarnessState) => void;
+  calls: SettingsCallLog;
+  desktop: DesktopPreferences;
+  models: ModelPreferences;
+}) {
   const calls = resource(() => props.calls.snapshot(), { initialValue: emptyCalls });
   const models = resource(() => props.models.snapshot(), { initialValue: initialModels });
   const isDev = () => appInfo().development;
@@ -111,7 +107,7 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
     if (focused && !isDev()) autostart.refetch();
   });
 
-  const current = () => tracking() ?? initialTracking;
+  const current = () => props.takeoverState();
   const log = () => calls() ?? emptyCalls;
   const modelSettings = () => models() ?? initialModels;
   /** The edit, or the saved port while the user has not typed. */
@@ -157,7 +153,7 @@ export function SystemSettings(props: { takeover: CursorTakeover; calls: Setting
     const port = parsePort(portText());
     if (port === undefined) return;
     void perform(async () => {
-      tracking.mutate(await props.takeover.setPreferredPort(port));
+      props.onTakeoverState(await props.takeover.setPreferredPort(port));
       portDraft.set(null);
       portNotice.set(t("settings.port.saved"));
     });

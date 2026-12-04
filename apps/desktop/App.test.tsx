@@ -329,9 +329,14 @@ test("复刻接管壳，CA 未信任时不能开启接管", async () => {
   expect(app.texts()).toContain("数据概览");
   expect(app.texts()).toContain("调用详细");
   expect(app.texts()).toContain("模型配置");
+  expect(app.texts()).toContain("供应商");
   expect(app.texts()).toContain("插件配置");
+  expect(app.texts()).toContain("Cursor · 需配置 CA");
   expect(app.texts()).toContain("需要先初始化本地 CA");
+  await app.press("id:takeover-dock-button");
+  expect(app.texts()).toContain("Cursor 接管");
   expect(app.enabled("开启接管 Cursor")).toBe(false);
+  await app.press("关闭");
   await app.press("初始化 CA");
   expect(app.texts()).toContain("安装本地 CA");
   expect(calls).toEqual(["initializeCa"]);
@@ -359,23 +364,57 @@ test("剪贴板拒绝写入时报告失败，平台不回传结果时仍视为�
 test("关闭接管先确认，再调用真实状态边界", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(enabled, calls));
-  expect(app.texts()).toContain("已接管");
-  expect(app.texts()).toContain("Cursor 接管已生效");
-  await app.press("关闭接管 Cursor");
+  expect(app.texts()).toContain("Cursor · 已接管");
+  expect(app.texts()).toContain("127.0.0.1:39831");
+  expect(app.texts()).not.toContain("本地 CA 已就绪");
+  await app.press("id:takeover-dock-switch");
   expect(app.texts()).toContain("关闭接管 Cursor？");
   expect(calls).toEqual([]);
   await app.press("取消");
   expect(calls).toEqual([]);
-  await app.press("关闭接管 Cursor");
+  await app.press("id:takeover-dock-switch");
   await app.press("关闭接管");
   expect(calls).toEqual(["disable"]);
+  expect(app.texts()).toContain("Cursor · 未接管");
   expect(app.texts()).toContain("本地 CA 已就绪");
 });
 
 test("代理与设置不一致时显示降级状态", async () => {
   const app = await open("./test-fixtures/App.tsx", options({ ...ready, integration: "degraded", proxyUrl: "http://127.0.0.1:39831" }));
-  expect(app.texts()).toContain("状态异常");
+  expect(app.texts()).toContain("Cursor · 状态异常");
   expect(app.texts()).toContain("本地代理与 Cursor 配置不一致，请刷新状态或重新开启接管。");
+});
+
+test("侧栏接管状态卡跨页面可查看详情、复制代理并替换弹窗关闭接管", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(enabled, calls));
+  await app.press("插件配置");
+  expect(app.texts()).toContain("Cursor · 已接管");
+  await app.press("id:takeover-dock-button");
+  expect(app.texts()).toContain("Cursor 接管");
+  expect(app.texts()).toContain("http://127.0.0.1:39831");
+  await app.press("复制");
+  expect(calls).toContain("copy:http://127.0.0.1:39831");
+  expect(app.texts()).toContain("已复制");
+  await app.press("id:takeover-dialog-switch");
+  expect(app.texts()).toContain("关闭接管 Cursor？");
+  expect(app.texts()).not.toContain("Cursor 接管");
+  await app.press("关闭接管");
+  expect(calls).toContain("disable");
+  expect(app.texts()).toContain("Cursor · 未接管");
+});
+
+test("接管详情与系统设置共享代理端口状态", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(enabled));
+  await app.press("id:takeover-dock-button");
+  await app.press("前往设置");
+  expect(app.texts()).toContain("代理端口");
+  expect(app.texts()).not.toContain("Cursor 接管");
+  await app.clear("id:settings-port");
+  await app.type("id:settings-port", "41234");
+  await app.press("保存端口");
+  await app.press("id:takeover-dock-button");
+  expect(app.texts()).toContain("指定端口 41234");
 });
 
 test("插件卡片按状态显示胶囊、计数、作者与声明入口", async () => {

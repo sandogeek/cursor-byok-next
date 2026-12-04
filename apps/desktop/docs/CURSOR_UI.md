@@ -10,13 +10,14 @@
 
 ```text
 Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
-├── shell/AppLayout.tsx        应用壳          ├── App.tsx                  只负责挂载 Cursor 页
-├── features/models/           模型与门禁      ├── src/screens/Cursor.tsx   接管页、状态镜像、操作编排
-│   ├── CursorSettingsPage.tsx                 ├── src/ui/
-│   └── CursorGates.tsx                        │   ├── Button.tsx          按钮、图标按钮
-├── shared/ui/Switch.tsx       开关            │   ├── Switch.tsx         完整轨道 / 滑块样式
-├── shared/ui/ConfirmDialog.tsx 确认弹窗       │   ├── Dialog.tsx         原生键盘 / 焦点 / Escape
-└── shared/ui/Controls.module.scss             │   ├── Surface.tsx        卡片、状态徽章、导航项
+├── shell/AppLayout.tsx        应用壳          ├── App.tsx                  只负责挂载应用壳
+├── features/models/           模型与门禁      ├── src/screens/Cursor.tsx   应用壳、导航编排、供应商占位
+│   ├── CursorSettingsPage.tsx                 ├── src/screens/Takeover.tsx 接管状态机、侧栏底卡、条件横幅、详情弹窗
+│   └── CursorGates.tsx                        ├── src/ui/
+├── shared/ui/Switch.tsx       开关            │   ├── Button.tsx          按钮、图标按钮
+├── shared/ui/ConfirmDialog.tsx 确认弹窗       │   ├── Switch.tsx         完整轨道 / 滑块样式
+└── shared/ui/Controls.module.scss             │   ├── Dialog.tsx         原生键盘 / 焦点 / Escape
+                                               │   ├── Surface.tsx        卡片、状态徽章、导航项
                                                │   ├── Icon.tsx           单色线型图标
                                                │   └── motion.ts         动效令牌
                                                ├── test-fixtures/        测试清单、隔离接管与纯视觉夹具
@@ -35,13 +36,9 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 |---|---|---|---|
 | 应用壳 | 浮动卡片侧栏（距窗口左/底 8px）+ 独立浮动操作条 | 侧栏贴紧窗口左缘并顶底拉满，右侧细线分隔；操作条仍浮动 | 根布局 `p-4` 把导航从左缘推开 16pt；贴边侧栏符合桌面 sidebar workspace，不再用外层 padding 冒充浮动卡片 |
 | 窗口 chrome | Tauri `titleBarStyle: Overlay` + `hidden_title`，网页内容画到窗口顶边，交通灯浮在内容上 | `nsh.json` 的 `"window": { "titleBar": { "style": "hidden" } }`；macOS 侧栏顶部留 `titleBar().height` 的空白带（`windowDrag`），页头右侧留 `titleBar().right`（Windows / GTK 的按钮） | 与上游同一形态：系统不画标题栏，应用内容顶到窗口边缘；用启动默认值而不是挂载后再 `set`，避免首帧前闪一条系统标题栏 |
-| 导航 | 数据概览 / 调用详细 / 模型配置 / Cursor / 设置分组 | 同样顺序与中文文案；调用详细与插件配置可进页，其余未移植项禁用 | 复刻壳子，不承诺未实现功能 |
-| Cursor 行 | 图标 + Cursor + 已接管 / 未接管胶囊 | 保留，状态取 `integration` | 同时表达代理与设置不一致的降级状态 |
-| 操作栏 | 状态 + 开关 + 刷新；添加模型按钮 | 保留前三项；不加无功能的添加按钮 | 本步只做接管页 |
-| CA 门禁 | 虚线圆角区，居中标题 / 描述 / 主按钮 | 保留；`missing`、`untrusted`、`invalid` 和读取失败均有文案 | NSH 状态还包含证书无效 |
-| 安装 CA | 自动复制后弹窗，可打开终端 | 弹窗内显式“复制命令”；刷新状态 | 当前边界只允许复制，不执行安装命令 |
-| 测试入口 | 无独立入口 | `test-fixtures/` 声明独立宿主能力与同一套主题，页面通过窄接口接内存替身 | 避免读取 / 改写真实 Cursor；正式入口不增加宿主权限，清单不继承主题故显式同步 |
-| 状态读取 | 全应用 `refresh()` 轮询 | `resource` 初始读取 + 用户主动刷新；失败保留最后状态 | 本步只有单页，无需引入全局 store 或额外定时请求 |
+| 导航 | 数据概览 / 调用详细 / 模型配置 / Cursor / 设置分组 | 模型配置下改为 `供应商`，接管迁至侧栏底部固定区 `TakeoverDock`；调用详细与插件配置可进页，数据概览仍禁用 | 主区留给供应商列表，接管作为全局通道在任意页面可见 |
+| 接管状态与入口 | 独立 Cursor 页内全屏空态 + 顶栏右侧开关胶囊 | `TakeoverDock`（侧栏底卡，左区打开详情、右区独立 Switch）+ `TakeoverBanner`（供应商页顶部，仅未就绪或未启用时出现）+ `TakeoverDialog`（单层详情与确认弹窗互斥切换） | 避免接管后整页只剩占位卡，同时不阻塞先配供应商；不在单层弹窗上再叠 CA 命令弹窗 |
+| 状态读取 | 全应用 `refresh()` 轮询 | 外壳 `createTakeoverController` 持有唯一一份 `HarnessState` 镜像并传入 `SystemSettings`；失败保留最后状态 | 改完端口或切换开关后全局同步，避免多份 `resource` 状态漂移 |
 | 关闭接管 | 二次确认，说明会清代理设置 | 保留确认；精简说明 | 真实写入仍完全由 Rust 控制 |
 | 样式 | VS Code CSS 变量与 SCSS | NSH 语义 token、Tailwind 尺度 | 统一明暗主题，不在屏幕写颜色 |
 | 图标 | Iconify / Cursor SVG | `ui/Icon` 内联 16pt 单色线型 SVG，`tintColor` 跟主题 token | 文字符号大小和笔画不齐；内联 data URI 才能让正式入口和 `test-fixtures/` 共用同一套图标，不越过 NSH 的资源目录边界 |
