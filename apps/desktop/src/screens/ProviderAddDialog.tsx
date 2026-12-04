@@ -483,7 +483,7 @@ export function ProviderAddDialog(props: {
             <Each of={fetchedModels()} key={(item) => item.id}>
               {(item) => (
                 <Chip
-                  label={item().displayName || item().id}
+                  label={item().id}
                   selected={typedIds(modelsText()).includes(item().id)}
                   disabled={props.busy()}
                   testID={`provider-add-fetch-chip-${item().id}`}
