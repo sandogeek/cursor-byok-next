@@ -35,28 +35,3 @@ export function typedIds(raw: string): string[] {
   }
   return ids;
 }
-
-export function endpointFor(raw: string, protocol: ProtocolKind): string {
-  const trimmed = respellUrl(raw, protocol).replace(/\/+$/, "");
-  if (!trimmed) return "";
-  const suffix =
-    protocol === "openai-chat"
-      ? "/chat/completions"
-      : protocol === "openai-responses"
-        ? "/responses"
-        : "/messages";
-  if (trimmed.endsWith(suffix)) return trimmed;
-  try {
-    const path = new URL(trimmed).pathname.replace(/\/+$/, "");
-    if (!path) return `${trimmed}/v1${suffix}`;
-    return `${trimmed}${suffix}`;
-  } catch {
-    return trimmed;
-  }
-}
-
-export const ALL_PROTOCOLS: ProtocolKind[] = [
-  "openai-chat",
-  "openai-responses",
-  "anthropic",
-];

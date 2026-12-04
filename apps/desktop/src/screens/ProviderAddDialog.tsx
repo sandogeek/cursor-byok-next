@@ -18,40 +18,10 @@ import { LetterMark } from "../ui/LetterMark";
 import { Menu, MenuItem } from "../ui/Menu";
 import { colorMotion } from "../ui/motion";
 import { protocolOptions, protocolTitle, type CustomProvidersCatalog } from "./ProviderDetail";
-import {
-  ALL_PROTOCOLS,
-  endpointFor,
-  respellUrl,
-  typedIds,
-  urlHint,
-} from "./providerForm";
+import { respellUrl, typedIds, urlHint } from "./providerForm";
 
 const errorText = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
-
-function Fold(props: {
-  label: string;
-  open: boolean;
-  testID: string;
-  onToggle: () => void;
-}) {
-  return (
-    <Button
-      variant="ghost"
-      size="sm"
-      testID={props.testID}
-      accessibilityLabel={props.label}
-      onPress={props.onToggle}
-    >
-      <Text class="text-xs text-muted-foreground">{props.label}</Text>
-      <Icon
-        name={props.open ? "chevronDown" : "chevronRight"}
-        size="xs"
-        tone="muted"
-      />
-    </Button>
-  );
-}
 
 function DetectionLine(props: { item: () => DetectionView }) {
   const item = () => props.item();
@@ -87,8 +57,6 @@ export function ProviderAddDialog(props: {
   const keySecret = signal("");
   const modelsText = signal("");
   const detectModel = signal("");
-  const advancedOpen = signal(false);
-  const moreOpen = signal(false);
   const formError = signal<string | null>(null);
   const detecting = signal(false);
   const detectingEach = signal(false);
@@ -116,8 +84,6 @@ export function ProviderAddDialog(props: {
     keySecret.set("");
     modelsText.set("");
     detectModel.set("");
-    advancedOpen.set(false);
-    moreOpen.set(false);
     formError.set(null);
     detecting.set(false);
     detectingEach.set(false);
@@ -168,8 +134,6 @@ export function ProviderAddDialog(props: {
     if (current) baseUrl.set(respellUrl(current, next));
     protocol.set(next);
   };
-
-  const otherProtocols = () => ALL_PROTOCOLS.filter((item) => item !== protocol());
 
   const runDetect = async (each: boolean) => {
     const url = baseUrl().trim();
@@ -489,40 +453,6 @@ export function ProviderAddDialog(props: {
           </View>
         </If>
       </FormRow>
-
-      <Fold
-        label={t("providers.add.advanced")}
-        open={advancedOpen()}
-        testID="provider-add-advanced"
-        onToggle={() => advancedOpen.update((value) => !value)}
-      />
-      <If when={advancedOpen()}>
-        <Text class="text-xs text-muted-foreground">{t("providers.add.advancedHint")}</Text>
-      </If>
-
-      <Fold
-        label={t("providers.add.moreEndpoints")}
-        open={moreOpen()}
-        testID="provider-add-more"
-        onToggle={() => moreOpen.update((value) => !value)}
-      />
-      <If when={moreOpen()}>
-        <View class="gap-1.5">
-          <Text class="text-xs text-muted-foreground">{t("providers.add.moreEndpointsHint")}</Text>
-          <Each of={otherProtocols()} key={(item) => item}>
-            {(item) => (
-              <View class="flex-row items-center gap-2">
-                <Text class="w-28 shrink-0 text-xs text-muted-foreground">
-                  {protocolTitle(item())}
-                </Text>
-                <Text class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                  {endpointFor(baseUrl(), item()) || "—"}
-                </Text>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
 
       <If when={formError()}>
         <Text role="alert" class="text-xs text-warning">{formError()}</Text>

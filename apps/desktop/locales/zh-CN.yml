@@ -51,10 +51,6 @@ providers:
     fetchModels: 获取模型
     fetchEmpty: 供应商的列表是空的。请改为填写模型 ID。
     fetchPicked: "已选 %{n} / %{all}"
-    advanced: 高级
-    advancedHint: 代理、超时和额外请求头将在后续版本提供。密钥备注可在保存后于详情页添加。
-    moreEndpoints: 更多端点
-    moreEndpointsHint: 其它协议使用同一 Base URL，按路径区分。当前选中的协议不重复列出。
     discard:
       title: 放弃已填写的内容？
       body: 关闭后这些内容将丢失。
