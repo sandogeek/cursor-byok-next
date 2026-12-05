@@ -8,8 +8,8 @@ body:
     id: environment
     attributes:
       label: Environment / 使用环境
-      description: Include OS and architecture, Cursor version, Cursor-BYOK-Next version, model ID, and API protocol.
-      placeholder: "macOS arm64 / Cursor 3.x / Cursor-BYOK-Next 1.0.0 / model / Anthropic Messages"
+      description: Include OS and architecture, Grok Build version, Cursor-BYOK-Next version, model ID, and API protocol.
+      placeholder: "macOS arm64 / Grok Build 3.x / Cursor-BYOK-Next 1.0.0 / model / Anthropic Messages"
     validations:
       required: true
   - type: textarea
