@@ -66,6 +66,41 @@ const sampleCall: CallRecord = {
   responseTruncated: false,
 };
 
+const emptyOverview = {
+  metrics: {
+    llmCalls: 0,
+    successfulCalls: 0,
+    failedCalls: 0,
+    tokenUsage: 0,
+    promptTokens: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+  },
+  tokenUsageGranularity: "day" as const,
+  tokenUsageSeries: [],
+};
+
+const sampleOverview = {
+  ...emptyOverview,
+  metrics: {
+    ...emptyOverview.metrics,
+    llmCalls: 4,
+    successfulCalls: 3,
+    failedCalls: 1,
+    tokenUsage: 1200,
+    promptTokens: 900,
+    inputTokens: 700,
+    cacheReadTokens: 150,
+    cacheWriteTokens: 50,
+    outputTokens: 300,
+  },
+  tokenUsageSeries: [
+    { bucketStartMs: 1_700_000_000_000, inputTokens: 700, cacheReadTokens: 150, cacheWriteTokens: 50, outputTokens: 300 },
+  ],
+};
+
 const emptyCalls: CallsSnapshot = {
   calls: [],
   detailed: false,
@@ -169,6 +204,7 @@ function options(
           return models;
         },
         "calls.snapshot": () => log,
+        "calls.overview": () => sampleOverview,
         "calls.detail": ({ callId }: { callId: string }) => {
           calls.push(`detail:${callId}`);
           return sampleDetail;
@@ -960,6 +996,21 @@ test("清空端口字段表示沿用上次绑定的端口", async () => {
   expect(app.enabled("保存端口")).toBe(true);
   await app.press("保存端口");
   expect(calls).toEqual(["port:null"]);
+});
+
+test("数据概览页显示用量与时间范围", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready));
+  await app.press("数据概览");
+  expect(app.texts()).toContain("Token 用量");
+  expect(app.texts()).toContain("LLM 调用");
+  expect(app.texts()).toContain("缓存命中率");
+  expect(app.texts()).toContain("价值估算");
+  expect(app.texts()).toContain("过去一年的 Token 用量");
+  await app.press("id:overview-preset-week");
+  expect(app.texts()).toContain("近一周");
+  await app.press("id:overview-custom");
+  expect(app.texts()).toContain("开始时间");
+  await app.press("应用");
 });
 
 test("调用详细空状态与英文文案", async () => {

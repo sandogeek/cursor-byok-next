@@ -36,7 +36,7 @@ cursor-byok-nsh/
         ├── harness/               # 上游 server/src/local_app 的移植
         ├── providers/             # 自定义供应商、存储、协议适配器与模型目录拉取
         ├── calls/                 # 调用记录 SQLite 与生命周期
-        ├── screens/               # Cursor / Providers / ProviderDetail / Calls / CallDetails / SystemSettings / Language
+        ├── screens/               # Cursor / Overview / Providers / ProviderDetail / Calls / CallDetails / SystemSettings / Language
         └── ui/                    # 样式控件（Button / Field / NumberField / Select / ChoiceGroup / SettingRow / Surface …）
 ```
 

@@ -1,6 +1,6 @@
 import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, ProvidersSnapshot } from "cursor-byok-next/native";
+import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, Overview, ProvidersSnapshot } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
 import trayIcon from "./tray.svg";
@@ -60,8 +60,26 @@ const recordedCalls: CallsSnapshot = {
   storage: { callCount: 1, requestCount: 1, chunkCount: 1 },
   degraded: false,
 };
+const sampleOverview: Overview = {
+  metrics: {
+    llmCalls: 4,
+    successfulCalls: 3,
+    failedCalls: 1,
+    tokenUsage: 1200,
+    promptTokens: 900,
+    inputTokens: 700,
+    cacheReadTokens: 150,
+    cacheWriteTokens: 50,
+    outputTokens: 300,
+  },
+  tokenUsageGranularity: "day",
+  tokenUsageSeries: [
+    { bucketStartMs: 1_700_000_000_000, inputTokens: 700, cacheReadTokens: 150, cacheWriteTokens: 50, outputTokens: 300 },
+  ],
+};
 const calls = {
   snapshot: async (): Promise<CallsSnapshot> => recordedCalls,
+  overview: async (): Promise<Overview> => sampleOverview,
   detail: async (): Promise<CallDetail | null> => ({
     call: sampleCall,
     request: {

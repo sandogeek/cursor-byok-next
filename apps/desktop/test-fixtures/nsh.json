@@ -53,7 +53,15 @@
         "segment-selected-border": "#d4d4d8",
         "segment-selected-foreground": "#18181b",
         "scrollbar-thumb": "#27272a38",
-        "scrollbar-thumb-hover": "#27272a66"
+        "scrollbar-thumb-hover": "#27272a66",
+        "chart-input": "#2563eb",
+        "chart-cache-read": "#16a34a",
+        "chart-cache-write": "#4f46e5",
+        "chart-output": "#ca8a04",
+        "chart-calendar-1": "#bbf7d0",
+        "chart-calendar-2": "#4ade80",
+        "chart-calendar-3": "#22c55e",
+        "chart-calendar-4": "#15803d"
       },
       "dark": {
         "background": "#1e1e22",
@@ -94,7 +102,15 @@
         "segment-selected-border": "#767684",
         "segment-selected-foreground": "#ffffff",
         "scrollbar-thumb": "#e4e4e738",
-        "scrollbar-thumb-hover": "#e4e4e766"
+        "scrollbar-thumb-hover": "#e4e4e766",
+        "chart-input": "#60a5fa",
+        "chart-cache-read": "#4ade80",
+        "chart-cache-write": "#818cf8",
+        "chart-output": "#facc15",
+        "chart-calendar-1": "#166534",
+        "chart-calendar-2": "#22c55e",
+        "chart-calendar-3": "#4ade80",
+        "chart-calendar-4": "#86efac"
       }
     }
   },

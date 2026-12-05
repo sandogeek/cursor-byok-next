@@ -31,7 +31,7 @@ use tokio::sync::watch;
 use self::backend::Backend;
 pub use self::calls::{
     CallChunkRecord, CallDetail, CallRecord, CallRequestRecord, CallStatusView, CallStorageInfo,
-    CallsSnapshot,
+    CallsSnapshot, Overview, OverviewMetrics, TokenUsageBucket, TokenUsageGranularity,
 };
 use self::calls::{CallStore, PayloadStorage};
 pub use self::desktop::{AppAppearance, WindowPresence};
@@ -725,6 +725,22 @@ impl Calls {
         let prices = call_price_store();
         let snapshot = this.with(|calls| calls.store.clone()).clear_all().await?;
         Ok(calls_with_costs(snapshot, prices.as_ref()))
+    }
+
+    /// Usage totals and a filled token series for the selected range.
+    ///
+    /// An unreadable store returns zeros and an empty series; the calls
+    /// snapshot then reports `degraded`.
+    pub async fn overview(
+        this: Instance<Self>,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+        model_hashes: Vec<String>,
+        bucket_ms: Option<i64>,
+    ) -> Overview {
+        this.with(|calls| calls.store.clone())
+            .overview(start_ms, end_ms, &model_hashes, bucket_ms)
+            .await
     }
 }
 

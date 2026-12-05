@@ -13,6 +13,10 @@ for (const colorScheme of ["light", "dark"] as const) {
       host: { params: { colorScheme } },
     });
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}.png`);
+    await app.press("数据概览");
+    expect(app.texts()).toContain("Token 用量");
+    expect(app.texts()).toContain("LLM 调用");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-overview.png`);
     await app.press("安装本地 CA…");
     expect(app.texts()).toContain("安装本地 CA");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-dialog.png`);

@@ -826,6 +826,55 @@ impl CallStore {
         self.try_snapshot(DEFAULT_LIST_LIMIT).await
     }
 
+    /// Usage totals and a filled token series for the overview screen.
+    ///
+    /// Read failures are logged and reported as an empty overview; the
+    /// store is marked degraded so the calls screen can say the log is
+    /// incomplete.
+    pub async fn overview(
+        &self,
+        start_ms: Option<i64>,
+        end_ms: Option<i64>,
+        model_hashes: &[String],
+        bucket_ms: Option<i64>,
+    ) -> super::overview::Overview {
+        match self.connected().await {
+            Ok(connected) => match super::overview::query(
+                &connected.pool,
+                start_ms,
+                end_ms,
+                model_hashes,
+                bucket_ms,
+            )
+            .await
+            {
+                Ok(overview) => overview,
+                Err(error) => {
+                    tracing::warn!(%error, "cannot aggregate usage");
+                    self.mark_degraded();
+                    super::overview::Overview::default()
+                }
+            },
+            Err(error) => {
+                tracing::warn!(%error, "cannot open the call store for usage");
+                self.mark_degraded();
+                super::overview::Overview::default()
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn rewrite_created_at(&self, call_id: &str, created_at_ms: i64) -> Result<()> {
+        let connected = self.connected().await?;
+        sqlx::query("UPDATE llm_calls SET created_at_ms = ? WHERE call_id = ?")
+            .bind(created_at_ms)
+            .bind(call_id)
+            .execute(&connected.pool)
+            .await
+            .map_err(|error| self.fail("backdating a call", error))?;
+        Ok(())
+    }
+
     async fn connected(&self) -> Result<&Connected> {
         self.connected.get_or_try_init(|| connect(&self.path)).await
     }

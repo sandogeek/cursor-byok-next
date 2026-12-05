@@ -10,6 +10,7 @@ import { NavigationGroup, NavigationItem, Surface } from "../ui/Surface";
 import type { Appearance } from "../ui/appearance";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
+import { Overview } from "./Overview";
 import { Providers, type CustomProvidersCatalog } from "./Providers";
 import { SystemSettings } from "./SystemSettings";
 import {
@@ -22,7 +23,7 @@ import {
 
 export type { CursorTakeover };
 
-type Page = "providers" | "calls" | "settings";
+type Page = "overview" | "providers" | "calls" | "settings";
 
 export interface DesktopPreferences {
   snapshot(): Promise<DesktopState>;
@@ -99,7 +100,8 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   const providersRefresh = signal(0);
   const takeoverController = createTakeoverController(props.takeover);
   const title = () =>
-    page() === "calls" ? t("nav.calls")
+    page() === "overview" ? t("nav.overview")
+      : page() === "calls" ? t("nav.calls")
       : page() === "settings" ? t("nav.systemSettings")
         : t("nav.providers");
   const go = (next: Page) => {
@@ -122,7 +124,12 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         </If>
         <Scroll class="min-h-0 flex-1" contentClass="py-1.5 pl-1.5 pr-3">
           <View class="gap-0.5">
-            <NavigationItem label={t("nav.overview")} icon="chart" disabled />
+            <NavigationItem
+              label={t("nav.overview")}
+              icon="chart"
+              selected={page() === "overview"}
+              onPress={() => go("overview")}
+            />
             <NavigationItem
               label={t("nav.calls")}
               icon="list"
@@ -177,6 +184,9 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
           </If>
         </View>
 
+        <If when={page() === "overview"}>
+          <Overview log={props.calls} providers={props.providers} />
+        </If>
         <If when={page() === "settings"}>
           <SystemSettings
             takeover={props.takeover}

@@ -366,6 +366,72 @@ calls:
       headers: Request headers
       body: Request body
 
+overview:
+  loading: Summarizing usage…
+  error:
+    status: Could not read usage
+  empty:
+    chart: No token usage in this range.
+  range:
+    label: Overview range
+    hour: Last hour
+    today: Today
+    tenMinutes: Last 10 minutes
+    week: Last week
+    month: Last month
+    custom: Custom
+    fourHours: Last 4 hours
+    twentyFourHours: Last 24 hours
+    start: Start
+    end: End
+    startPlaceholder: e.g. 2026-08-23 09:00, 1 hour ago
+    endPlaceholder: e.g. now, 2026-08-23 18:00
+    apply: Apply
+    models: Models
+    modelsEmpty: No models to filter yet.
+    groupToggle: Select or clear %{group}
+  chart:
+    title: Token usage
+    input: Input (uncached)
+    cacheRead: Cache read
+    cacheWrite: Cache write
+    output: Output
+    saturday: Sat
+    sunday: Sun
+  metrics:
+    title: Call stats
+    cacheHit: Cache hit rate
+    cacheHitRate: Cache hit rate %{rate}
+    calls: LLM calls
+    tokens: Tokens
+    cost: Estimated value
+    noData: No data
+    successFailed: "%{successful} ok / %{failed} failed"
+    prompt: "Prompt %{tokens}"
+    cacheCost: "Cache %{cost}"
+    explain: About %{name}
+  calendar:
+    title: Token usage over the past year
+    tokens: "%{date} · %{tokens} tokens"
+  tooltip:
+    cacheCurrent: "Now: %{rate}"
+    cacheFormula: "Formula: cache read / (cache read + uncached input)"
+    cacheModes: "Default %{defaultRate} / including writes %{reuseRate}"
+    callsIntro: Finished LLM calls only. In-flight calls are omitted.
+    callsTotal: "Total: %{count}"
+    callsSuccess: "Succeeded: %{count}"
+    callsFailed: "Failed: %{count}"
+    tokensIntro: Total tokens include the prompt and the model output.
+    tokensTotal: "Total: %{tokens}"
+    tokensPrompt: "Prompt: %{tokens}"
+    tokensOutput: "Output: %{tokens}"
+    costIntro: Estimated from the default token prices.
+    costInput: "Input: %{tokens} × $%{price}/1M = %{cost}"
+    costOutput: "Output: %{tokens} × $%{price}/1M = %{cost}"
+    costCacheRead: "Cache read: %{tokens} × $%{price}/1M = %{cost}"
+    costCacheWrite: "Cache write: %{tokens} × $%{price}/1M = %{cost}"
+    costTotal: "Total: %{cost}"
+
 tray:
   open: Open Cursor-BYOK-Next
 settings:

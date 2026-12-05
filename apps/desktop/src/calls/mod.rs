@@ -1,9 +1,11 @@
 //! Records Magpie provider calls for the Calls screen.
 
+mod overview;
 mod recorder;
 mod store;
 pub(crate) mod view;
 
+pub use overview::{Overview, OverviewMetrics, TokenUsageBucket, TokenUsageGranularity};
 pub use recorder::CallRecorder;
 pub use store::{
     CallOutcome, CallSnapshot, CallStatus, CallStorage, CallStore, DEFAULT_LIST_LIMIT,

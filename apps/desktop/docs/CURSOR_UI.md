@@ -28,7 +28,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 
 ## 本步边界
 
-复刻桌面壳、导航分组、Cursor 当前项及状态标签、右侧接管开关和刷新、CA 门禁、安装命令弹窗。调用详细、插件配置、系统设置已另步接入；数据概览仍为禁用导航占位。禁用项不假装有页面，不跳路由。
+复刻桌面壳、导航分组、Cursor 当前项及状态标签、右侧接管开关和刷新、CA 门禁、安装命令弹窗。调用详细、插件配置、系统设置、数据概览已另步接入。
 
 接管开关、CA 初始化、刷新接 `cursor-byok-next/native` 的真实 `Harness`，不是演示状态。CA 未 `ready` 时不能启用；停用先弹确认。`caInstallCommand` 只能由用户点击复制，应用不打开终端、不执行命令、不申请 sudo。TSX 的 `HarnessState` 是 Rust 真实状态的镜像，写入只走 Rust 方法。
 
@@ -38,7 +38,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 |---|---|---|---|
 | 应用壳 | 浮动卡片侧栏（距窗口左/底 8px）+ 独立浮动操作条 | 侧栏贴紧窗口左缘并顶底拉满，右侧细线分隔；操作条仍浮动 | 根布局 `p-4` 把导航从左缘推开 16pt；贴边侧栏符合桌面 sidebar workspace，不再用外层 padding 冒充浮动卡片 |
 | 窗口 chrome | Tauri `titleBarStyle: Overlay` + `hidden_title`，网页内容画到窗口顶边，交通灯浮在内容上 | `nsh.json` 的 `"window": { "titleBar": { "style": "hidden" } }`；macOS 侧栏顶部留 `titleBar().height` 的空白带（`windowDrag`），页头右侧留 `titleBar().right`（Windows / GTK 的按钮） | 与上游同一形态：系统不画标题栏，应用内容顶到窗口边缘；用启动默认值而不是挂载后再 `set`，避免首帧前闪一条系统标题栏 |
-| 导航 | 数据概览 / 调用详细 / 模型配置 / Cursor / 设置分组 | 模型配置下改为 `供应商`，接管迁至侧栏底部固定区 `TakeoverDock`；调用详细与插件配置可进页，数据概览仍禁用 | 主区留给供应商列表，接管作为全局通道在任意页面可见 |
+| 导航 | 数据概览 / 调用详细 / 模型配置 / Cursor / 设置分组 | 模型配置下改为 `供应商`，接管迁至侧栏底部固定区 `TakeoverDock`；调用详细、数据概览与插件配置可进页 | 主区留给供应商列表，接管作为全局通道在任意页面可见 |
 | 接管状态与入口 | 独立 Cursor 页内全屏空态 + 顶栏右侧开关胶囊 | `TakeoverDock`（侧栏底卡，左区打开详情、右区独立 Switch）+ `TakeoverBanner`（供应商页顶部，仅未就绪或未启用时出现）+ `TakeoverDialog`（单层详情与确认弹窗互斥切换） | 避免接管后整页只剩占位卡，同时不阻塞先配供应商；不在单层弹窗上再叠 CA 命令弹窗 |
 | 状态读取 | 全应用 `refresh()` 轮询 | 外壳 `createTakeoverController` 持有唯一一份 `HarnessState` 镜像并传入 `SystemSettings`；失败保留最后状态 | 改完端口或切换开关后全局同步，避免多份 `resource` 状态漂移 |
 | 关闭接管 | 二次确认，说明会清代理设置 | 保留确认；精简说明 | 真实写入仍完全由 Rust 控制 |
@@ -77,7 +77,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 - 对齐：侧栏贴窗口左/顶/底边，与主区共享顶安全区；操作栏与标题共享中线，内容区为唯一滚动所有者，虚线边界贴合主区。
 - 颜色：展示代码不含原始颜色或调色板类；明暗截图中前景、辅助文本、按钮和代码块可辨识，成功 / 警告同时有文字。
 - hover / pressed / focus：控件具有语义按钮或开关、原生 focus-visible ring、颜色过渡与按压反馈；禁用项无操作反馈。
-- 状态：缺失、未信任、就绪、无效、降级、加载、错误、复制反馈均有可见文案；未实现导航明确禁用。
+- 状态：缺失、未信任、就绪、无效、降级、加载、错误、复制反馈均有可见文案。
 
 ### 未完成验证 / 已知限制
 

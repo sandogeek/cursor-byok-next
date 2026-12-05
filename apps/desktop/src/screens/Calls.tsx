@@ -1,6 +1,6 @@
 import { List, cleanup, createMotion, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import type { CallDetail, CallRecord, CallsSnapshot } from "cursor-byok-next/native";
+import type { CallDetail, CallRecord, CallsSnapshot, Overview } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
 import { motion } from "../ui/motion";
 import { CallStatus, RowButton } from "../ui/Record";
@@ -8,6 +8,12 @@ import { Surface } from "../ui/Surface";
 import { SnapshotSync } from "./callSync";
 export interface CallLog {
   snapshot(): Promise<CallsSnapshot>;
+  overview(
+    startMs: number | null,
+    endMs: number | null,
+    modelHashes: string[],
+    bucketMs: number | null,
+  ): Promise<Overview>;
   detail(callId: string): Promise<CallDetail | null>;
   setDetailed(enabled: boolean): Promise<CallsSnapshot>;
   clearDetails(): Promise<CallsSnapshot>;

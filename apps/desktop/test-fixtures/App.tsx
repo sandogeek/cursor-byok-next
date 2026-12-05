@@ -10,6 +10,7 @@ import type {
   FetchedModelView,
   HarnessState,
   ModelsState,
+  Overview,
   ProtocolKind,
   ProviderCreateResult,
   ProvidersSnapshot,
@@ -64,6 +65,12 @@ const takeover =
 
 const calls = {
   snapshot: () => host.call<CallsSnapshot>("calls.snapshot"),
+  overview: (
+    startMs: number | null,
+    endMs: number | null,
+    modelHashes: string[],
+    bucketMs: number | null,
+  ) => host.call<Overview>("calls.overview", { startMs, endMs, modelHashes, bucketMs }),
   detail: (callId: string) => host.call<CallDetail | null>("calls.detail", { callId }),
   setDetailed: (enabled: boolean) => host.call<CallsSnapshot>("calls.setDetailed", { enabled }),
   clearDetails: () => host.call<CallsSnapshot>("calls.clearDetails"),

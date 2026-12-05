@@ -3,7 +3,7 @@
 上游实现：`cursor-byok/server/src/{provider/recorder,store/llm_calls,plugin/worker}.rs` + `apps/desktop/src/features/calls/`。
 本移植：`apps/desktop/src/calls/` + `plugins/{host,host_calls,worker}.rs` + `loop_service/inference/` + `src/screens/{Calls,CallDetails}.tsx`。
 
-范围只有一件事：**记录 Cursor local loop 里每次 Magpie `InvokeModel` 的生命周期、用量和可选原始请求/响应**。不记录官方模型、不移植首页统计图表、不引入 HTTP 控制 API。
+范围只有一件事：**记录 Cursor local loop 里每次 Magpie `InvokeModel` 的生命周期、用量和可选原始请求/响应**。不记录官方模型。首页统计图表见 [OVERVIEW.md](./OVERVIEW.md)。
 
 ## 目录映射
 
@@ -46,7 +46,7 @@ InvokeModel
 |---|---|---|---|---|
 | 1 | 来源 | 内置 Provider + Magpie + 外部 API + 官方 trace | 只 Magpie local loop | AGENTS.md：只做 agent local loop |
 | 2 | 查询边界 | `/__byok-api__/api/llm-calls` | `Calls` native class | mixed 应用状态走 Rust 方法，不另开 HTTP |
-| 3 | 首页概览 | `overview` 图表 | 不做 | 本步只做调用记录 |
+| 3 | 首页概览 | `overview` 图表 | 见 [OVERVIEW.md](./OVERVIEW.md) | 调用记录之后另步移植 |
 | 4 | 数据库 | 主库 migrations 0001/0002/0005/0007 | 独立 `calls.db`，`0001_calls.sql` 一次建最终 schema | 本仓库没有上游主库；当前不兼容开发期旧库，删除旧 `calls.db` 后重建 |
 | 5 | 观测失败 | 部分路径可失败上抛 | 记日志并 `degraded`，不阻断模型 | 不变量 7：状态只读不抛；调用本身仍要完成 |
 | 6 | 详细模式 | 调用开始快照 | 相同 | 在途调用不被后来的开关改写 |
