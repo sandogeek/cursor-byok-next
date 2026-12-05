@@ -676,7 +676,7 @@ pub(super) struct Store {
 impl Store {
     pub(super) fn managed() -> Result<Self> {
         let dir = crate::storage::data_dir()?;
-        Self::open(dir.join(STORE_FILENAME))
+        Ok(Self::open(dir.join(STORE_FILENAME))?.with_local_magpie())
     }
 
     pub(super) fn open(path: PathBuf) -> Result<Self> {
@@ -931,47 +931,29 @@ impl Store {
             .map(|item| (item.name.clone(), item.enabled))
     }
 
-    pub(super) fn create_local_magpie(
-        &self,
-        name: Option<&str>,
-        config_dir: Option<&str>,
-        cache_dir: Option<&str>,
-    ) -> Result<(String, ProvidersSnapshotData)> {
-        let name = name
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(LOCAL_MAGPIE_DEFAULT_NAME)
-            .to_owned();
-        let config_dir = clean_optional_dir(config_dir);
-        let cache_dir = clean_optional_dir(cache_dir);
-        let now = crate::time::now_ms();
-        let id = LOCAL_MAGPIE_PROVIDER_ID.to_owned();
-        let record = CustomProviderRecord {
-            id: id.clone(),
-            name,
-            kind: ProviderKind::LocalMagpie,
-            base_url: LOCAL_MAGPIE_DEFAULT_URL.to_owned(),
-            protocol: ProtocolKind::OpenAiChat,
-            enabled: true,
-            magpie_config_dir: config_dir,
-            magpie_cache_dir: cache_dir,
-            keys: Vec::new(),
-            models: Vec::new(),
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
-        let snapshot = self.mutate(|file| {
-            if file
-                .providers
-                .iter()
-                .any(|item| item.kind == ProviderKind::LocalMagpie || item.id == id)
-            {
-                return Err(Error::Config("Local Magpie provider already exists".into()));
-            }
-            file.providers.push(record);
-            Ok(())
-        })?;
-        Ok((id, snapshot))
+    pub(super) fn with_local_magpie(mut self) -> Self {
+        let providers = &mut self.file.get_mut().providers;
+        if !providers
+            .iter()
+            .any(|item| item.kind == ProviderKind::LocalMagpie)
+        {
+            let now = crate::time::now_ms();
+            providers.push(CustomProviderRecord {
+                id: LOCAL_MAGPIE_PROVIDER_ID.to_owned(),
+                name: LOCAL_MAGPIE_DEFAULT_NAME.to_owned(),
+                kind: ProviderKind::LocalMagpie,
+                base_url: LOCAL_MAGPIE_DEFAULT_URL.to_owned(),
+                protocol: ProtocolKind::OpenAiChat,
+                enabled: false,
+                magpie_config_dir: None,
+                magpie_cache_dir: None,
+                keys: Vec::new(),
+                models: Vec::new(),
+                created_at_ms: now,
+                updated_at_ms: now,
+            });
+        }
+        self
     }
 
     pub(super) fn update_local_magpie(
@@ -1034,13 +1016,8 @@ impl Store {
 
     pub(super) fn delete_provider(&self, provider_id: &str) -> Result<ProvidersSnapshotData> {
         let snapshot = self.mutate(|file| {
-            let before = file.providers.len();
+            reject_read_only_provider(find_provider_mut(file, provider_id)?)?;
             file.providers.retain(|item| item.id != provider_id);
-            if file.providers.len() == before {
-                return Err(Error::NotFound(format!(
-                    "custom provider '{provider_id}' not found"
-                )));
-            }
             Ok(())
         })?;
         self.round_robin.lock().remove(provider_id);
@@ -1574,6 +1551,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("providers.json")).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn builtin_local_magpie_defaults_off_and_keeps_its_saved_switch() {
+        let (dir, store) = temp_store();
+        let store = store.with_local_magpie();
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.providers.len(), 1);
+        assert_eq!(snapshot.providers[0].id, LOCAL_MAGPIE_PROVIDER_ID);
+        assert!(!snapshot.providers[0].enabled);
+
+        store
+            .set_provider_enabled(LOCAL_MAGPIE_PROVIDER_ID, Toggle::Enabled)
+            .unwrap();
+        let reopened = Store::open(dir.path().join("providers.json"))
+            .unwrap()
+            .with_local_magpie();
+        let snapshot = reopened.snapshot();
+        assert_eq!(snapshot.providers.len(), 1);
+        assert!(snapshot.providers[0].enabled);
     }
 
     #[test]

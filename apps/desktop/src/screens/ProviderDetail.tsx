@@ -37,11 +37,6 @@ export interface CustomProvidersCatalog {
     initialKeyLabel?: string | null,
     initialKeySecret?: string | null,
   ): Promise<ProviderCreateResult>;
-  createLocalMagpie(
-    name?: string | null,
-    configDir?: string | null,
-    cacheDir?: string | null,
-  ): Promise<ProviderCreateResult>;
   updateProvider(
     providerId: string,
     name: string,
@@ -797,17 +792,19 @@ export function ProviderDetail(props: {
                 )
               }
             />
-            <Button
-              variant="ghost"
-              size="sm"
-              label={t("providers.detail.delete")}
-              testID="provider-detail-delete"
-              disabled={busy()}
-              onPress={() => {
-                modalError.set(null);
-                modal.set({ kind: "delete" });
-              }}
-            />
+            <If when={!isLocalMagpie()}>
+              <Button
+                variant="ghost"
+                size="sm"
+                label={t("providers.detail.delete")}
+                testID="provider-detail-delete"
+                disabled={busy()}
+                onPress={() => {
+                  modalError.set(null);
+                  modal.set({ kind: "delete" });
+                }}
+              />
+            </If>
           </View>
         </View>
 

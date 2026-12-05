@@ -99,12 +99,6 @@ const providers = {
       initialKeyLabel: initialKeyLabel ?? null,
       initialKeySecret: initialKeySecret ?? null,
     }),
-  createLocalMagpie: (name?: string | null, configDir?: string | null, cacheDir?: string | null) =>
-    host.call<ProviderCreateResult>("providers.createLocalMagpie", {
-      name: name ?? null,
-      configDir: configDir ?? null,
-      cacheDir: cacheDir ?? null,
-    }),
   updateLocalMagpie: (
     providerId: string,
     name: string,

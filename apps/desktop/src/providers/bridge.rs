@@ -360,23 +360,6 @@ impl Providers {
         })
     }
 
-    /// Creates the special read-only Local Magpie provider that watches Magpie's local files.
-    pub async fn create_local_magpie(
-        this: Instance<Self>,
-        name: Option<String>,
-        config_dir: Option<String>,
-        cache_dir: Option<String>,
-    ) -> Result<ProviderCreateResult, Error> {
-        let store = this.with(|providers| providers.store.clone());
-        let (provider_id, snapshot) = store
-            .create_local_magpie(name.as_deref(), config_dir.as_deref(), cache_dir.as_deref())
-            .await?;
-        Ok(ProviderCreateResult {
-            provider_id,
-            snapshot: snapshot.into(),
-        })
-    }
-
     /// Updates Local Magpie's display name or optional Magpie directory overrides.
     pub async fn update_local_magpie(
         this: Instance<Self>,
@@ -430,11 +413,10 @@ impl Providers {
         enabled: bool,
     ) -> Result<ProvidersSnapshot, Error> {
         let store = this.with(|providers| providers.store.clone());
-        run_store(store, move |store| {
-            store.set_provider_enabled(&provider_id, Toggle::from(enabled))
-        })
-        .await
-        .map(Into::into)
+        store
+            .set_provider_enabled(&provider_id, Toggle::from(enabled))
+            .await
+            .map(Into::into)
     }
 
     /// Permanently removes a custom provider and all of its keys and models.

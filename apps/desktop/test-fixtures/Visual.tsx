@@ -185,6 +185,24 @@ const sampleProviders: ProvidersSnapshot = {
       ],
     },
     {
+      id: "local-magpie",
+      name: "Local Magpie",
+      kind: "local-magpie",
+      baseUrl: "http://127.0.0.1:3425",
+      host: "127.0.0.1:3425",
+      protocol: "openai-chat",
+      enabled: false,
+      keys: [],
+      models: [],
+      localMagpie: {
+        configDir: "/Users/test/.config/magpie",
+        cacheDir: "/Users/test/.cache/magpie",
+        gatewayUrl: "http://127.0.0.1:3425",
+        syncedAtMs: 1_700_000_000_000,
+        error: null,
+      },
+    },
+    {
       id: "copilot",
       name: "Copilot",
       kind: "custom",
@@ -201,7 +219,6 @@ const sampleProviders: ProvidersSnapshot = {
 const providers = {
   snapshot: async () => sampleProviders,
   createProvider: async () => ({ providerId: "aihub-openai", snapshot: sampleProviders }),
-  createLocalMagpie: async () => ({ providerId: "local-magpie", snapshot: sampleProviders }),
   updateLocalMagpie: async () => sampleProviders,
   syncLocalMagpie: async () => sampleProviders,
   updateProvider: async () => sampleProviders,

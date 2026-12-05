@@ -67,7 +67,14 @@ impl ProviderStore {
         let http = Arc::new(HttpClients::default());
         let local_magpie = Arc::new(LocalMagpie::new(Arc::clone(&http)));
         if let Some(config) = store.local_magpie_config() {
-            local_magpie.configure(Some(config));
+            if store
+                .local_magpie_meta()
+                .is_some_and(|(_, enabled)| enabled)
+            {
+                local_magpie.configure(config);
+            } else {
+                local_magpie.remember(config);
+            }
         }
         Self {
             store: Arc::new(store),
@@ -85,6 +92,28 @@ impl ProviderStore {
     #[cfg(test)]
     pub(crate) fn at(path: std::path::PathBuf) -> Result<Self> {
         Ok(Self::build(Store::open(path)?))
+    }
+
+    /// Opens the built-in Local Magpie provider with isolated test directories.
+    #[cfg(test)]
+    fn at_with_local_magpie(
+        path: std::path::PathBuf,
+        config_dir: &str,
+        cache_dir: &str,
+    ) -> Result<Self> {
+        let store = Store::open(path)?.with_local_magpie();
+        store.update_local_magpie(
+            store::LOCAL_MAGPIE_PROVIDER_ID,
+            store::LOCAL_MAGPIE_DEFAULT_NAME,
+            Some(config_dir),
+            Some(cache_dir),
+        )?;
+        Ok(Self::build(store))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn local_magpie_watching(&self) -> bool {
+        self.local_magpie.is_watching()
     }
 
     pub(crate) fn snapshot(&self) -> ProvidersSnapshotData {
@@ -210,22 +239,6 @@ impl ProviderStore {
             .update_provider(provider_id, name, base_url, protocol)
     }
 
-    pub(crate) async fn create_local_magpie(
-        &self,
-        name: Option<&str>,
-        config_dir: Option<&str>,
-        cache_dir: Option<&str>,
-    ) -> Result<(String, ProvidersSnapshotData)> {
-        let (provider_id, _) = self
-            .store
-            .create_local_magpie(name, config_dir, cache_dir)?;
-        if let Some(config) = self.store.local_magpie_config() {
-            self.local_magpie.configure(Some(config));
-        }
-        self.local_magpie.reload_now().await;
-        Ok((provider_id, self.snapshot()))
-    }
-
     pub(crate) async fn update_local_magpie(
         &self,
         provider_id: &str,
@@ -235,35 +248,54 @@ impl ProviderStore {
     ) -> Result<ProvidersSnapshotData> {
         self.store
             .update_local_magpie(provider_id, name, config_dir, cache_dir)?;
-        if let Some(config) = self.store.local_magpie_config() {
-            self.local_magpie.configure(Some(config));
-        }
-        self.local_magpie.reload_now().await;
+        self.apply_local_magpie_runtime().await;
         Ok(self.snapshot())
     }
 
     pub(crate) async fn sync_local_magpie(&self) -> Result<ProvidersSnapshotData> {
-        if self.store.local_magpie_config().is_some() {
+        if let Some(config) = self.store.local_magpie_config() {
+            if !self.local_magpie_enabled() {
+                self.local_magpie.remember(config);
+            }
             self.local_magpie.reload_now().await;
         }
         Ok(self.snapshot())
     }
 
-    pub(crate) fn set_provider_enabled(
+    pub(crate) async fn set_provider_enabled(
         &self,
         provider_id: &str,
         state: Toggle,
     ) -> Result<ProvidersSnapshotData> {
         self.store.set_provider_enabled(provider_id, state)?;
+        if provider_id == store::LOCAL_MAGPIE_PROVIDER_ID {
+            self.apply_local_magpie_runtime().await;
+        }
         Ok(self.snapshot())
     }
 
-    pub(crate) fn delete_provider(&self, provider_id: &str) -> Result<ProvidersSnapshotData> {
-        let snapshot = self.store.delete_provider(provider_id)?;
-        if provider_id == store::LOCAL_MAGPIE_PROVIDER_ID {
-            self.local_magpie.configure(None);
+    fn local_magpie_enabled(&self) -> bool {
+        self.store
+            .local_magpie_meta()
+            .is_some_and(|(_, enabled)| enabled)
+    }
+
+    async fn apply_local_magpie_runtime(&self) {
+        let Some(config) = self.store.local_magpie_config() else {
+            return;
+        };
+        if self.local_magpie_enabled() {
+            self.local_magpie.configure(config);
+            self.local_magpie.reload_now().await;
+        } else {
+            self.local_magpie.remember(config);
+            self.local_magpie.stop_watch();
         }
-        Ok(snapshot)
+    }
+
+    pub(crate) fn delete_provider(&self, provider_id: &str) -> Result<ProvidersSnapshotData> {
+        self.store.delete_provider(provider_id)?;
+        Ok(self.snapshot())
     }
 
     pub(crate) fn add_key(

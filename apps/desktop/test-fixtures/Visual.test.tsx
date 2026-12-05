@@ -26,6 +26,9 @@ for (const colorScheme of ["light", "dark"] as const) {
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-call-details.png`);
     await app.press("返回");
     await app.press("供应商");
+    await app.waitUntil(() => app.texts().includes("Local Magpie"));
+    expect(app.texts()).toContain("127.0.0.1:3425 · 0 个模型 · 只读同步");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-providers.png`);
     await app.press("id:providers-add-open");
     await app.waitUntil(() => app.texts().includes("自定义供应商"));
     await app.press("OpenAI Responses");

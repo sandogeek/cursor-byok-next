@@ -153,7 +153,7 @@ export function Providers(props: {
     const tick = props.refreshTick?.() ?? 0;
     if (tick !== lastTick) {
       lastTick = tick;
-      if (hasLocalMagpie()) {
+      if (localMagpieEnabled()) {
         void props.catalog
           .syncLocalMagpie()
           .then((next) => applySnapshot(next))
@@ -176,11 +176,11 @@ export function Providers(props: {
     return live ?? cached();
   };
 
-  const hasLocalMagpie = () =>
-    current().providers.some((p) => p.kind === "local-magpie");
+  const localMagpieEnabled = () =>
+    current().providers.some((p) => p.kind === "local-magpie" && p.enabled);
 
   const pollTimer = setInterval(() => {
-    if (hasLocalMagpie() && !busy()) {
+    if (localMagpieEnabled() && !busy()) {
       void props.catalog
         .snapshot()
         .then((next) => applySnapshot(next))
@@ -402,7 +402,6 @@ export function Providers(props: {
         open={props.addOpen()}
         busy={() => busy()}
         catalog={props.catalog}
-        hasLocalMagpie={hasLocalMagpie}
         onBusy={(next) => busy.set(next)}
         onCancel={() => props.onAddOpenChange(false)}
         onCreated={(created) => {

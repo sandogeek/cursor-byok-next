@@ -132,16 +132,37 @@ impl LocalMagpie {
         }
     }
 
-    pub(super) fn configure(&self, config: Option<LocalMagpieConfig>) {
+    pub(super) fn remember(&self, config: LocalMagpieConfig) {
+        match resolve_paths(&config) {
+            Ok(paths) => {
+                let mut state = self.state.write();
+                state.config = Some(config);
+                state.config_dir = paths.config_dir.display().to_string();
+                state.cache_dir = paths.cache_dir.display().to_string();
+                if state.gateway_url.is_empty() {
+                    LOCAL_MAGPIE_DEFAULT_URL.clone_into(&mut state.gateway_url);
+                }
+            }
+            Err(error) => {
+                let mut state = self.state.write();
+                state.config = Some(config);
+                state.error = Some(error.to_string());
+            }
+        }
+    }
+
+    pub(super) fn stop_watch(&self) {
+        self.watcher.lock().take();
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_watching(&self) -> bool {
+        self.watcher.lock().is_some()
+    }
+
+    pub(super) fn configure(&self, config: LocalMagpieConfig) {
         // Stop the old watcher first so no stale events race the new config.
         self.watcher.lock().take();
-        let Some(config) = config else {
-            *self.state.write() = LocalMagpieState {
-                gateway_url: LOCAL_MAGPIE_DEFAULT_URL.to_owned(),
-                ..LocalMagpieState::default()
-            };
-            return;
-        };
 
         let paths = match resolve_paths(&config) {
             Ok(paths) => paths,
@@ -1361,16 +1382,23 @@ mod tests {
         let state_v1 = r#"{"version":"1","providers":{"providers":[{"id":"p1","name":"P1","ready":true,"speaks":["chat"],"models":[{"id":"m1","name":"Model 1","on":true}]}],"gateway":{"url":"http://127.0.0.1:3425","groups":[]}}}"#;
         fs::write(cache_dir.join("providers-state.json"), state_v1).unwrap();
 
-        let store = ProviderStore::at(providers_path.clone()).unwrap();
-        let (id, snap) = store
-            .create_local_magpie(
-                None,
-                Some(cfg_dir.to_str().unwrap()),
-                Some(cache_dir.to_str().unwrap()),
-            )
+        let store = ProviderStore::at_with_local_magpie(
+            providers_path.clone(),
+            cfg_dir.to_str().unwrap(),
+            cache_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let snap = store.snapshot();
+        assert_eq!(snap.providers[0].id, LOCAL_MAGPIE_PROVIDER_ID);
+        assert!(!snap.providers[0].enabled);
+        assert!(snap.providers[0].models.is_empty());
+        assert!(store.configured_models().is_empty());
+        assert!(!store.local_magpie_watching());
+        let snap = store
+            .set_provider_enabled(LOCAL_MAGPIE_PROVIDER_ID, crate::providers::Toggle::Enabled)
             .await
             .unwrap();
-        assert_eq!(id, LOCAL_MAGPIE_PROVIDER_ID);
+        assert!(store.local_magpie_watching());
         assert_eq!(snap.providers[0].models.len(), 1);
         assert_eq!(snap.providers[0].models[0].id, "p1/m1");
 
@@ -1396,6 +1424,22 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+
+        store
+            .set_provider_enabled(LOCAL_MAGPIE_PROVIDER_ID, crate::providers::Toggle::Disabled)
+            .await
+            .unwrap();
+        assert!(!store.local_magpie_watching());
+        assert_eq!(store.snapshot().providers[0].models.len(), 2);
+        assert!(store.configured_models().is_empty());
+
+        let state_v3 = r#"{"version":"1","providers":{"providers":[{"id":"p1","name":"P1","ready":true,"speaks":["chat"],"models":[{"id":"m1","name":"Model 1","on":true},{"id":"m2","name":"Model 2","on":true},{"id":"m3","name":"Model 3","on":true}]}],"gateway":{"url":"http://127.0.0.1:3425","groups":[]}}}"#;
+        let tmp = cache_dir.join("providers-state.json.tmp");
+        fs::write(&tmp, state_v3).unwrap();
+        fs::rename(&tmp, cache_dir.join("providers-state.json")).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(store.snapshot().providers[0].models.len(), 2);
+        assert!(!store.local_magpie_watching());
     }
 
     #[tokio::test]
@@ -1439,15 +1483,15 @@ mod tests {
         )
         .unwrap();
 
-        let store = ProviderStore::at(dir.path().join("providers.json")).unwrap();
-        let (_id, snap) = store
-            .create_local_magpie(
-                None,
-                Some(cfg_dir.to_str().unwrap()),
-                Some(cache_dir.to_str().unwrap()),
-            )
-            .await
-            .unwrap();
+        let store = ProviderStore::at_with_local_magpie(
+            dir.path().join("providers.json"),
+            cfg_dir.to_str().unwrap(),
+            cache_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(!store.local_magpie_watching());
+        let snap = store.sync_local_magpie().await.unwrap();
+        assert!(!store.local_magpie_watching());
 
         assert_eq!(snap.providers[0].models.len(), 1);
         let model = &snap.providers[0].models[0];
@@ -1495,13 +1539,15 @@ mod tests {
         )
         .unwrap();
 
-        let store = ProviderStore::at(dir.path().join("providers.json")).unwrap();
-        let (pid, _) = store
-            .create_local_magpie(
-                None,
-                Some(cfg_dir.to_str().unwrap()),
-                Some(cache_dir.to_str().unwrap()),
-            )
+        let store = ProviderStore::at_with_local_magpie(
+            dir.path().join("providers.json"),
+            cfg_dir.to_str().unwrap(),
+            cache_dir.to_str().unwrap(),
+        )
+        .unwrap();
+        let pid = LOCAL_MAGPIE_PROVIDER_ID.to_owned();
+        store
+            .set_provider_enabled(&pid, crate::providers::Toggle::Enabled)
             .await
             .unwrap();
         (dir, store, pid)
@@ -1513,7 +1559,7 @@ mod tests {
 
         let (_dir, store, pid) = setup_temp_local_magpie_store(None).await;
 
-        assert!(store.create_local_magpie(None, None, None).await.is_err());
+        assert!(store.delete_provider(&pid).is_err());
         assert!(
             store
                 .update_provider(

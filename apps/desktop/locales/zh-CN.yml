@@ -33,10 +33,6 @@ providers:
     open: 添加供应商
     title: 自定义供应商
     submit: 添加
-    kind:
-      label: 类型
-      custom: 自定义供应商
-      localMagpie: Local Magpie
     detect: 检测协议
     detecting: 正在检测…
     detectModel: 试用的模型，留空则从供应商的模型列表中挑选
@@ -215,8 +211,6 @@ providers:
     syncNow: 立即同步
     notSyncedYet: 等待同步
     errorShort: 同步异常
-    addHint: 监控本机 Magpie 的模型存储文件并自动同步到内存。导入的模型为只读，不支持在此修改。
-    alreadyExists: 已添加 Local Magpie，仅支持存在一个实例。
     configDir: Magpie 配置目录（可选）
     configDirPlaceholder: 留空自动检测 ~/.config/magpie
     cacheDir: Magpie 缓存目录（可选）

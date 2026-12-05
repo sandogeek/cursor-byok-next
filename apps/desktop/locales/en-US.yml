@@ -33,10 +33,6 @@ providers:
     open: Add provider
     title: Custom provider
     submit: Add
-    kind:
-      label: Type
-      custom: Custom provider
-      localMagpie: Local Magpie
     detect: Detect APIs
     detecting: Asking each API…
     detectModel: model to try · empty picks one from the vendor's list
@@ -215,8 +211,6 @@ providers:
     syncNow: Sync now
     notSyncedYet: Waiting to sync
     errorShort: Sync error
-    addHint: Watches local Magpie model storage files and syncs them into memory. Imported models are read-only and cannot be modified here.
-    alreadyExists: Local Magpie is already added. Only one instance is supported.
     configDir: Magpie config dir (optional)
     configDirPlaceholder: Leave blank to auto-detect ~/.config/magpie
     cacheDir: Magpie cache dir (optional)
