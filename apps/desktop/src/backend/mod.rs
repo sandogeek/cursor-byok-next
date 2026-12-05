@@ -9,7 +9,7 @@ mod knowledge;
 mod proxy;
 mod server_config;
 
-pub use context::ContextPreset;
+pub use context::{ContextChoice, ContextPreset};
 
 use std::{net::SocketAddr, sync::Arc};
 

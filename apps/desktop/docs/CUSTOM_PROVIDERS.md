@@ -116,7 +116,7 @@ apps/desktop/src/
 `ModelSettingsDialog` 字段（2c 全量）：
 名称、只读模型 ID、协议覆盖、上下文窗口、最大输出 Token、接受图片、提供 Fast、推理档位（low / medium / high / xhigh / max）、价格（输入 / 输出 / 缓存读 / 缓存写 / 缓存写 1h，每 1M Token）+ 长上下文价格档（`above` 起）、系统提示词（追加到 Cursor 的 instructions 之前）、请求头（名称 / 值）。
 
-Rust 侧对应字段：`CustomModelRecord` / `ProviderModelSnapshot` 新增 `context_window`、`price`（`ModelPrice` + `ModelPriceTier`）、`efforts`、`fast`、`system_prompt`、`headers`（`ModelHeader`，`Debug` 脱敏 value）。`CatalogModel` 同步携带 `context_window` / `efforts` / `fast`，`backend/catalog.rs` 据此收窄 picker 的上下文档位、推理档位与 Fast 变体。
+Rust 侧对应字段：`CustomModelRecord` / `ProviderModelSnapshot` 新增 `context_window`、`price`（`ModelPrice` + `ModelPriceTier`）、`efforts`、`fast`、`system_prompt`、`headers`（`ModelHeader`，`Debug` 脱敏 value）。`CatalogModel` 同步携带 `context_window` / `efforts` / `fast`，`backend/catalog.rs` 据此收窄 picker 的上下文档位、推理档位与 Fast 变体。窗口不等于固定档位时，picker 另给一行该窗口本身的自定义档（见下节）。
 
 价格消费方：`CallRecord.estimated_cost_usd` 在读取 `calls.db` 时按模型当前价格与 token 数计算（长上下文档按输入 token 命中的最高 `above` 档），不写回 SQLite；调用详细页显示「预估费用」，无价格显示 `—`。
 
@@ -228,3 +228,26 @@ nsh test
 | camelCase 别名 | 补充 `displayName`、`maxOutputTokens`、`nativeEndpoints` 别名，兼容不同网关 JSON 风格 |
 
 同时移除了旧 `plugin:<plugin_id>/...` 模型 ID 前缀解析与回退逻辑，目录与调用记录只保留 `custom:<provider_id>/<upstream_model_id>` 与 `provider_request_url`（`custom://...`）。
+
+## 模型窗口不是预设档位时的自定义档（2026-12-05）
+
+问题：`/models` 回报 GPT-6.2 Astra 的 `context_window` 是 922000（`providers/local_magpie.rs` 的解析测试以此为样例），而 picker 的 Context 菜单只来自固定的 200k / 356k / 500k / 800k / 1m 五个档位。922K 的模型只能选到 800K，选不到它实际能吃的 922K。
+
+上游 `server/src/cursor/services/model_catalog.rs` 的 `context_options` 已给出做法：若模型的窗口不等于任何固定档位，就在预设之后追加一行 `<格式化大小> (Custom)`，值是该窗口的 token 数。本次把这一行补进 nsh 的 `backend/catalog.rs`：
+
+| 层 | 改动 |
+|---|---|
+| `backend/context.rs` | 新增 `ContextChoice`：一行 Context 菜单，要么是 `ContextPreset`，要么是模型窗口（`ContextChoice::window(922_000)` → 值 `"922000"`、标签 `"922K (Custom)"`）；`format_tokens` 按 `922K` / `2M` / 原始数的顺序命名 |
+| `backend/catalog.rs` | `allowed_contexts` 返回 `Vec<ContextChoice>`：先放 `preset.tokens() <= context_window` 的预设，窗口不等于任何预设时再追加窗口本身；`parameter_definitions` 的 `context` 枚举与所有变体都读这一份列表 |
+| `backend/catalog.rs` 变体命名 | 默认档的判断改成比较 token 数：自定义档永远不等于全局默认档，因此变体名会带 `922K (Custom)` 后缀，和 `800K` / `1M` 的处理一致 |
+
+与上游的差异及原因：
+
+| 上游 | nsh | 原因 |
+|---|---|---|
+| 固定五档全部发出，再按需追加自定义档 | 只发 `<= context_window` 的预设，再追加自定义档 | Cursor 的变体网格会把这些档位当作可选窗口；发出模型吃不下的大档位等于让用户选一个必然溢出的值。窗口小于 200K 时只剩自定义档（如 `100K (Custom)`），不会退回五档全给 |
+| 插件模型走 `context_options(None)`，没有自定义档 | 自定义供应商模型带 `context_window`，因此有自定义档 | nsh 没有独立插件层，自定义供应商的模型就是 picker 里的全部插件模型；`/models` 已经给出窗口，丢掉它才会让 922K 无法选择 |
+
+选中的值由 Cursor 原样作为 `context` 参数回传，本地 loop 侧 `loop_service/project.rs` 的 `parse_token_count` 已接受 `"922000"` 与 `"922k"` 两种写法，无需改动。
+
+验证：`backend/context.rs` 覆盖自定义档的值 / 标签与 `format_tokens`；`backend/catalog.rs` 覆盖 922000 窗口得到 `["200k","356k","500k","800k","922000"]` 与 `922K (Custom)` 标签、100000 窗口只剩 `100K (Custom)`、窗口恰好等于预设时（800000）不重复追加。

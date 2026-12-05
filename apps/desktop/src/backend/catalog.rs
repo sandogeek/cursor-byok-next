@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Result,
-    backend::ContextPreset,
     backend::proxy::{self, CursorProxy},
+    backend::{ContextChoice, ContextPreset},
     model::CatalogModel,
     protocol::{self, proto::agent::v1 as agent},
     providers::ProviderStore,
@@ -528,9 +528,9 @@ fn model_parameters(model: &CatalogModel) -> Vec<ModelParameterDefinition> {
             enum_parameter: Some(EnumParameter {
                 values: allowed_contexts(model)
                     .into_iter()
-                    .map(|preset| EnumParameterValue {
-                        value: preset.value().into(),
-                        display_name: Some(preset.label().into()),
+                    .map(|choice| EnumParameterValue {
+                        value: choice.value().into(),
+                        display_name: Some(choice.label().into()),
                     })
                     .collect(),
             }),
@@ -584,21 +584,29 @@ fn model_parameters(model: &CatalogModel) -> Vec<ModelParameterDefinition> {
     parameters
 }
 
-/// The context presets that fit a model's own window.
-fn allowed_contexts(model: &CatalogModel) -> Vec<ContextPreset> {
-    let allowed: Vec<ContextPreset> = ContextPreset::ALL
+/// The context choices the picker offers for a model.
+///
+/// The presets that fit the model's window come first. When that window is not
+/// one of them, it follows as the picker's custom row, so the fullest size the
+/// model accepts stays selectable (a 922K model gets `922K (Custom)`).
+fn allowed_contexts(model: &CatalogModel) -> Vec<ContextChoice> {
+    let mut choices: Vec<ContextChoice> = ContextPreset::ALL
         .into_iter()
         .filter(|preset| {
             model
                 .context_window
                 .is_none_or(|tokens| preset.tokens() <= tokens)
         })
+        .map(ContextChoice::preset)
         .collect();
-    if allowed.is_empty() {
-        ContextPreset::ALL.to_vec()
-    } else {
-        allowed
+    if let Some(tokens) = model.context_window
+        && !ContextPreset::ALL
+            .iter()
+            .any(|preset| preset.tokens() == tokens)
+    {
+        choices.push(ContextChoice::window(tokens));
     }
+    choices
 }
 
 /// The reasoning levels a model offers, in the picker's canonical order.
@@ -622,7 +630,7 @@ fn allowed_efforts(model: &CatalogModel) -> Vec<(&'static str, &'static str)> {
 struct VariantLabels<'a> {
     name: &'a str,
     display_name: &'a str,
-    context: ContextPreset,
+    context: &'a ContextChoice,
     /// The preset marked default; its variant carries the bare model name.
     default_context: ContextPreset,
 }
@@ -647,7 +655,7 @@ fn model_variants(
         vec![FastMode::Off]
     };
     let mut variants = Vec::with_capacity(contexts.len() * efforts.len() * fast_modes.len());
-    for context in contexts {
+    for context in &contexts {
         let labels = VariantLabels {
             name: &model.id,
             display_name: &model.display_name,
@@ -687,7 +695,7 @@ fn model_variant(
     let context = preset.value();
     let fast = fast.is_on();
     let mut suffix = Vec::with_capacity(3);
-    if preset != default_context {
+    if preset.tokens() != default_context.tokens() {
         suffix.push(preset.label());
     }
     suffix.push(effort_name);
@@ -702,7 +710,7 @@ fn model_variant(
             "{display_name} <span style=\"color: var(--cursor-text-tertiary);\">{suffix}</span>"
         )
     };
-    let is_default = preset == default_context && !fast && effort == "high";
+    let is_default = preset.tokens() == default_context.tokens() && !fast && effort == "high";
     let parameter_values = vec![
         ModelParameterValue {
             id: "context".into(),
@@ -859,6 +867,79 @@ mod tests {
 
         let unlimited = available_plugin_model(&descriptor(), ContextPreset::K200);
         assert_eq!(unlimited.variants.len(), ContextPreset::ALL.len() * 5 * 2);
+    }
+
+    fn parameter_labels(model: &AvailableModel, parameter: &str) -> Vec<String> {
+        model
+            .parameter_definitions
+            .iter()
+            .find(|definition| definition.id == parameter)
+            .and_then(|definition| definition.parameter_type.as_ref())
+            .and_then(|parameter_type| parameter_type.enum_parameter.as_ref())
+            .map(|enum_parameter| {
+                enum_parameter
+                    .values
+                    .iter()
+                    .filter_map(|value| value.display_name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_window_that_is_no_preset_is_offered_as_its_own_custom_choice() {
+        let mut model = descriptor();
+        model.context_window = Some(922_000);
+        let available = available_plugin_model(&model, ContextPreset::K200);
+        assert_eq!(
+            parameter_values(&available, "context"),
+            ["200k", "356k", "500k", "800k", "922000"]
+        );
+        assert_eq!(
+            parameter_labels(&available, "context"),
+            ["200K", "356K", "500K", "800K", "922K (Custom)"]
+        );
+        let custom = available
+            .variants
+            .iter()
+            .find(|variant| {
+                variant
+                    .parameter_values
+                    .iter()
+                    .any(|value| value.id == "context" && value.value == "922000")
+                    && variant.display_name.contains("High")
+                    && !variant.display_name.contains("Fast")
+            })
+            .expect("the custom window keeps its own variants");
+        assert!(custom.display_name.contains("922K (Custom)"), "{custom:?}");
+        assert_eq!(
+            available.variants.len(),
+            5 * EFFORTS.len() * FastMode::ALL.len()
+        );
+    }
+
+    #[test]
+    fn a_window_below_every_preset_is_offered_alone() {
+        let mut model = descriptor();
+        model.context_window = Some(100_000);
+        let available = available_plugin_model(&model, ContextPreset::K200);
+        assert_eq!(parameter_values(&available, "context"), ["100000"]);
+        assert_eq!(parameter_labels(&available, "context"), ["100K (Custom)"]);
+    }
+
+    #[test]
+    fn a_window_that_is_a_preset_is_not_offered_twice() {
+        let mut model = descriptor();
+        model.context_window = Some(800_000);
+        let available = available_plugin_model(&model, ContextPreset::K800);
+        assert_eq!(
+            parameter_values(&available, "context"),
+            ["200k", "356k", "500k", "800k"]
+        );
+        assert_eq!(
+            parameter_labels(&available, "context"),
+            ["200K", "356K", "500K", "800K"]
+        );
     }
 
     #[test]
