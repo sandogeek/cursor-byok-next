@@ -17,6 +17,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     expect(app.texts()).toContain("Token 用量");
     expect(app.texts()).toContain("LLM 调用");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-overview.png`);
+    await app.press("供应商");
     await app.press("安装本地 CA…");
     expect(app.texts()).toContain("安装本地 CA");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-dialog.png`);

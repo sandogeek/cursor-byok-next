@@ -6,11 +6,13 @@
   "ellipsis": "ellipsis",
   "eye": "eye",
   "eyeOff": "eye-off",
+  "info": "info",
   "layers": "layers",
   "list": "list",
   "plus": "plus",
   "refresh": "refresh-cw",
   "search": "search",
   "settings": "settings",
-  "trash": "trash"
+  "trash": "trash",
+  "x": "x"
 }

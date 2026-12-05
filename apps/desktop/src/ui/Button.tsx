@@ -2,6 +2,7 @@ import { Text, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { Button as BaseButton } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
+import { Tooltip } from "./Tooltip";
 import { colorMotion, controlMotion } from "./motion";
 
 export interface ButtonProps {
@@ -36,17 +37,28 @@ export function Button(props: ButtonProps) {
 export function IconButton(props: {
   label: string;
   icon: IconName;
+  size?: "sm" | "md";
   disabled?: boolean;
   loading?: boolean;
+  testID?: string;
   onPress?: () => void;
 }) {
+  const sizeClass = () =>
+    props.size === "md"
+      ? "size-8 border border-border bg-card hover:bg-muted active:bg-secondary"
+      : "size-6 hover:bg-muted active:bg-accent";
   return (
     <BaseButton
       accessibilityLabel={props.label}
-      tooltip={<Text class="text-xs text-popover-foreground">{props.label}</Text>}
+      testID={props.testID}
+      tooltip={
+        <Tooltip>
+          <Text class="text-xs text-popover-foreground">{props.label}</Text>
+        </Tooltip>
+      }
       disabled={props.disabled || props.loading}
       onPress={props.onPress}
-      class={`size-6 items-center justify-center rounded-(--radius) text-muted-foreground ${controlMotion} hover:bg-muted hover:text-foreground active:scale-95 active:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100`}
+      class={`items-center justify-center rounded-(--radius) text-muted-foreground ${controlMotion} hover:text-foreground active:scale-95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100 ${sizeClass()}`}
     >
       <Icon name={props.loading ? "ellipsis" : props.icon} size="sm" tone="muted" />
     </BaseButton>

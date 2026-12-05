@@ -380,18 +380,24 @@ overview:
     week: Last week
     month: Last month
     custom: Custom
+    customCount: "Custom · %{count}"
+    selectedModels: "%{count} models"
+    clearModels: Clear filter
     fourHours: Last 4 hours
     twentyFourHours: Last 24 hours
     start: Start
     end: End
     startPlaceholder: e.g. 2026-08-23 09:00, 1 hour ago
     endPlaceholder: e.g. now, 2026-08-23 18:00
+    invalid: Enter valid start and end times with start before end.
     apply: Apply
     models: Models
     modelsEmpty: No models to filter yet.
     groupToggle: Select or clear %{group}
   chart:
     title: Token usage
+    total: Total
+    average: "Avg %{tokens}"
     input: Input (uncached)
     cacheRead: Cache read
     cacheWrite: Cache write
@@ -413,6 +419,22 @@ overview:
   calendar:
     title: Token usage over the past year
     tokens: "%{date} · %{tokens} tokens"
+    tooltipTokens: "Tokens: %{tokens}"
+    less: Less
+    more: More
+    months:
+      m1: Jan
+      m2: Feb
+      m3: Mar
+      m4: Apr
+      m5: May
+      m6: Jun
+      m7: Jul
+      m8: Aug
+      m9: Sep
+      m10: Oct
+      m11: Nov
+      m12: Dec
   tooltip:
     cacheCurrent: "Now: %{rate}"
     cacheFormula: "Formula: cache read / (cache read + uncached input)"
@@ -421,11 +443,17 @@ overview:
     callsTotal: "Total: %{count}"
     callsSuccess: "Succeeded: %{count}"
     callsFailed: "Failed: %{count}"
+    callsSuccessRate: "Success rate: %{rate}"
     tokensIntro: Total tokens include the prompt and the model output.
     tokensTotal: "Total: %{tokens}"
     tokensPrompt: "Prompt: %{tokens}"
     tokensOutput: "Output: %{tokens}"
+    tokensInput: "Uncached input: %{tokens}"
+    tokensCacheRead: "Cache read: %{tokens}"
+    tokensCacheWrite: "Cache write: %{tokens}"
+    tokensCacheNote: Cache read and write are included in prompt tokens.
     costIntro: Estimated from the default token prices.
+    costStrategy: "Cache mode: default (%{rate})"
     costInput: "Input: %{tokens} × $%{price}/1M = %{cost}"
     costOutput: "Output: %{tokens} × $%{price}/1M = %{cost}"
     costCacheRead: "Cache read: %{tokens} × $%{price}/1M = %{cost}"

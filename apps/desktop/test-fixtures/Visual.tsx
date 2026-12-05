@@ -60,26 +60,87 @@ const recordedCalls: CallsSnapshot = {
   storage: { callCount: 1, requestCount: 1, chunkCount: 1 },
   degraded: false,
 };
-const sampleOverview: Overview = {
-  metrics: {
-    llmCalls: 4,
-    successfulCalls: 3,
-    failedCalls: 1,
-    tokenUsage: 1200,
-    promptTokens: 900,
-    inputTokens: 700,
-    cacheReadTokens: 150,
-    cacheWriteTokens: 50,
-    outputTokens: 300,
-  },
-  tokenUsageGranularity: "day",
-  tokenUsageSeries: [
-    { bucketStartMs: 1_700_000_000_000, inputTokens: 700, cacheReadTokens: 150, cacheWriteTokens: 50, outputTokens: 300 },
-  ],
+const DAY_MS = 24 * 60 * 60_000;
+const todayUtcMs = (() => {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  return d.getTime();
+})();
+
+const yearActivity: Array<{ daysAgo: number; scale: number }> = [
+  { daysAgo: 1, scale: 3 },
+  { daysAgo: 2, scale: 2 },
+  { daysAgo: 4, scale: 4 },
+  { daysAgo: 5, scale: 1 },
+  { daysAgo: 7, scale: 3 },
+  { daysAgo: 9, scale: 2 },
+  { daysAgo: 10, scale: 4 },
+  { daysAgo: 12, scale: 1 },
+  { daysAgo: 15, scale: 3 },
+  { daysAgo: 18, scale: 2 },
+  { daysAgo: 21, scale: 4 },
+  { daysAgo: 24, scale: 1 },
+  { daysAgo: 27, scale: 2 },
+  { daysAgo: 35, scale: 3 },
+  { daysAgo: 42, scale: 1 },
+  { daysAgo: 58, scale: 2 },
+  { daysAgo: 74, scale: 4 },
+  { daysAgo: 96, scale: 2 },
+  { daysAgo: 120, scale: 3 },
+  { daysAgo: 145, scale: 1 },
+  { daysAgo: 182, scale: 3 },
+  { daysAgo: 215, scale: 2 },
+  { daysAgo: 260, scale: 4 },
+  { daysAgo: 310, scale: 1 },
+  { daysAgo: 340, scale: 2 },
+];
+
+function makeBucket(daysAgo: number, scale: number) {
+  return {
+    bucketStartMs: todayUtcMs - daysAgo * DAY_MS,
+    inputTokens: 180 * scale,
+    cacheReadTokens: 140 * scale,
+    cacheWriteTokens: 45 * scale,
+    outputTokens: 90 * scale,
+  };
+}
+
+const sampleSeries = Array.from({ length: 30 }, (_, offset) => {
+  const daysAgo = 29 - offset;
+  const hit = yearActivity.find((item) => item.daysAgo === daysAgo);
+  return hit ? makeBucket(daysAgo, hit.scale) : makeBucket(daysAgo, 0);
+});
+
+const sampleYearSeries = yearActivity.map((item) => makeBucket(item.daysAgo, item.scale));
+
+const sampleMetrics = {
+  llmCalls: 42,
+  successfulCalls: 39,
+  failedCalls: 3,
+  tokenUsage: 28_400,
+  promptTokens: 21_200,
+  inputTokens: 9_800,
+  cacheReadTokens: 8_900,
+  cacheWriteTokens: 2_500,
+  outputTokens: 7_200,
 };
+
+const sampleOverview: Overview = {
+  metrics: sampleMetrics,
+  tokenUsageGranularity: "day",
+  tokenUsageSeries: sampleSeries,
+};
+
+const sampleYearOverview: Overview = {
+  metrics: sampleMetrics,
+  tokenUsageGranularity: "day",
+  tokenUsageSeries: sampleYearSeries,
+};
+
 const calls = {
   snapshot: async (): Promise<CallsSnapshot> => recordedCalls,
-  overview: async (): Promise<Overview> => sampleOverview,
+  overview: async (startMs: number | null, endMs: number | null): Promise<Overview> =>
+    startMs === null && endMs === null ? sampleYearOverview : sampleOverview,
   detail: async (): Promise<CallDetail | null> => ({
     call: sampleCall,
     request: {

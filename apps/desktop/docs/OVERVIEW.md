@@ -52,7 +52,8 @@ cursor-byok/apps/desktop/src/features/home/     apps/desktop/src/screens/
 | 7 | 新鲜输入 | `request_type = 'anthropic'` 不减缓存 | 同样认 `'anthropic'`，并在 `input < cache_read + cache_write` 时视为已是独占输入 | nsh 的 `request_type` 目前一律是 `"custom"`，Anthropic 适配器写入的 input 已不含缓存 |
 | 8 | 空柱占位 | 无用量日画灰色矮柱 | 不画占位柱，轴上仍有对应桶 | plot 的 stack 不需要假高度；hover 文案已能说明当天为零 |
 | 9 | 读取失败 | HTTP 500 | 返回全零 Overview，store 标 `degraded` | 不变量 7：状态只读不向 UI 抛 |
-| 10 | 日历实现 | zrender 自绘格子 | `Cell` + sequential `colorScale` | 同一套 plot 指针、键盘与减少动态效果 |
+| 10 | 日历实现 | zrender 自绘 5 档离散色阶（0 为中性灰，1–4 按上限分档） | `Cell` + ordinal 5 档 `colorScale`（`chart-calendar-0`..`4`），独立查询全年序列与月份轴 | 解决全零时 `sequential` 退化变绿的问题，同时不让短时间预设清空全年日历 |
+| 11 | 预设排序与浮层提示 | `ten-minutes`..`month` 递增排列；原生悬浮 tooltip | 同样递增排列；`Tooltip` / `InfoTip` 与 `Plot` `tooltipContent` 浮层 | 保持时间跨度语义顺序，并把详细分项收进浮层而非挤占卡片标题 |
 
 ## 必须保持的不变量
 
@@ -79,8 +80,8 @@ Rust 覆盖：无范围的 365 日空序列、running 不计次数但仍累计 T
 
 - 圆角：卡片 `--radius-lg`，柱与日历格 2pt，按钮 `--radius`。
 - 字体：标题 / 正文 / 辅助 / 指标数字 `tabular-nums`。
-- 间距：主区 16pt，卡片 16pt，图例 12pt。
-- 对齐：四格指标同一行；数字用表列数字。
-- 颜色：系列色来自主题 `chart-*` token；日历用 sequential 绿阶。
-- hover / pressed / focus：预设 ChoiceGroup、自定义按钮、刷新；plot 十字与淡化其它柱。
-- 状态：加载、读取失败、无用量、自定义时间非法时禁用应用。
+- 间距：主区 12pt，卡片 16pt，图例 12pt，适配 1100×720 一屏完整展示。
+- 对齐：四格指标同一行，标题与数字共享左对齐脊线，仅卡片之间画竖线；数字用表列数字。
+- 颜色：系列色来自主题 `chart-*` token；日历用离散 5 档（`chart-calendar-0` 为零用量中性灰，`chart-calendar-1..4` 为绿阶）。
+- hover / pressed / focus：预设 ChoiceGroup、自定义按钮、刷新；plot 十字、淡化其它柱、悬浮分项 tooltip 与 `focus-visible` 环。
+- 状态：加载、读取失败、全零用量空态、自定义时间非法提示与禁用应用、模型筛选徽标与一键清除。

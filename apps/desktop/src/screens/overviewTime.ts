@@ -105,6 +105,12 @@ export function formatCompactInteger(value: number) {
   return `${trimTrailingZeros(scaled.toFixed(fractionDigits))}${unit.suffix}`;
 }
 
+export function formatMetricValue(value: number) {
+  const full = formatInteger(value);
+  const compact = formatCompactInteger(value);
+  return full === compact ? full : `${full} (${compact})`;
+}
+
 export function formatUSD(value: number) {
   return `$${value.toFixed(2)}`;
 }
@@ -115,4 +121,121 @@ export function formatRate(value: number | null) {
 
 export function calculateRate(numerator: number, denominator: number) {
   return denominator > 0 ? numerator / denominator : null;
+}
+
+export type CalendarLevel = "0" | "1" | "2" | "3" | "4";
+
+export interface CalendarSeriesBucket {
+  bucketStartMs: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+}
+
+export interface CalendarCell {
+  week: string;
+  weekIndex: number;
+  weekday: string;
+  date: string;
+  tokens: number;
+  level: CalendarLevel;
+}
+
+export interface CalendarMonthTick {
+  weekIndex: number;
+  monthIndex: number;
+}
+
+export interface ContributionCalendarData {
+  cells: CalendarCell[];
+  weeks: string[];
+  monthTicks: CalendarMonthTick[];
+}
+
+const CALENDAR_DAYS = 365;
+const DAY_MS = 24 * 60 * 60_000;
+const MIN_MONTH_TICK_COLUMN_GAP = 4;
+
+function mondayIndex(date: Date) {
+  return (date.getUTCDay() + 6) % 7;
+}
+
+/**
+ * Builds the 365-day Monday-first contribution grid with discrete 0..4 levels
+ * matching upstream `ContributionCalendarChart` (0 tokens always maps to `"0"`).
+ */
+export function buildContributionCalendar(
+  series: ReadonlyArray<CalendarSeriesBucket>,
+  endMs: number,
+): ContributionCalendarData {
+  const tokensByDate = new Map<string, number>();
+  for (const bucket of series) {
+    const date = new Date(bucket.bucketStartMs).toISOString().slice(0, 10);
+    const tokens =
+      bucket.inputTokens +
+      bucket.cacheReadTokens +
+      bucket.cacheWriteTokens +
+      bucket.outputTokens;
+    tokensByDate.set(date, (tokensByDate.get(date) ?? 0) + tokens);
+  }
+
+  const lastDay = new Date(Math.max(0, endMs - 1));
+  lastDay.setUTCHours(0, 0, 0, 0);
+  const firstDayMs = lastDay.getTime() - (CALENDAR_DAYS - 1) * DAY_MS;
+  const calendarStart = new Date(
+    firstDayMs - mondayIndex(new Date(firstDayMs)) * DAY_MS,
+  );
+
+  const days = Array.from({ length: CALENDAR_DAYS }, (_, offset) => {
+    const date = new Date(firstDayMs + offset * DAY_MS);
+    const key = date.toISOString().slice(0, 10);
+    const daysFromStart = Math.round(
+      (date.getTime() - calendarStart.getTime()) / DAY_MS,
+    );
+    const weekIndex = Math.floor(daysFromStart / 7);
+    return {
+      week: `w${weekIndex}`,
+      weekIndex,
+      weekday: String(mondayIndex(date)),
+      date: key,
+      monthKey: `${date.getUTCFullYear()}-${date.getUTCMonth()}`,
+      monthIndex: date.getUTCMonth(),
+      tokens: tokensByDate.get(key) ?? 0,
+    };
+  });
+
+  const maximum = Math.max(1, ...days.map((day) => day.tokens));
+  const cells: CalendarCell[] = days.map((day) => {
+    const level: CalendarLevel =
+      day.tokens === 0
+        ? "0"
+        : (String(
+            Math.max(1, Math.min(4, Math.ceil((day.tokens / maximum) * 4))),
+          ) as CalendarLevel);
+    return {
+      week: day.week,
+      weekIndex: day.weekIndex,
+      weekday: day.weekday,
+      date: day.date,
+      tokens: day.tokens,
+      level,
+    };
+  });
+
+  const weekCount = (cells.at(-1)?.weekIndex ?? 0) + 1;
+  const weeks = Array.from({ length: weekCount }, (_, index) => `w${index}`);
+
+  const monthTicks: CalendarMonthTick[] = [];
+  let seenMonthKey = "";
+  let lastKeptWeek = -Infinity;
+  for (const day of days) {
+    if (day.monthKey === seenMonthKey) continue;
+    seenMonthKey = day.monthKey;
+    if (day.weekIndex - lastKeptWeek < MIN_MONTH_TICK_COLUMN_GAP) continue;
+    lastKeptWeek = day.weekIndex;
+    monthTicks.push({ weekIndex: day.weekIndex, monthIndex: day.monthIndex });
+  }
+
+  return { cells, weeks, monthTicks };
 }

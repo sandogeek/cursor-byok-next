@@ -1013,6 +1013,101 @@ test("数据概览页显示用量与时间范围", async () => {
   await app.press("应用");
 });
 
+test("数据概览页分别查询时间范围与过去一年日历，零用量桶时显示空状态", async () => {
+  const overviewRequests: Array<{ startMs: number | null; endMs: number | null; modelHashes: string[] }> = [];
+  const setup = options(ready);
+  (setup.host.handlers as Record<string, unknown>)["calls.overview"] = ({
+    startMs,
+    endMs,
+    modelHashes,
+  }: {
+    startMs: number | null;
+    endMs: number | null;
+    modelHashes: string[];
+  }) => {
+    overviewRequests.push({ startMs, endMs, modelHashes });
+    return {
+      ...emptyOverview,
+      tokenUsageSeries: [
+        { bucketStartMs: 1_700_000_000_000, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+      ],
+    };
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("数据概览");
+  await app.waitUntil(() => overviewRequests.length >= 2);
+  expect(app.texts()).toContain("这段时间没有 Token 用量。");
+  expect(overviewRequests.some((req) => req.startMs !== null && req.endMs !== null)).toBe(true);
+  expect(overviewRequests.some((req) => req.startMs === null && req.endMs === null)).toBe(true);
+
+  const yearCountBefore = overviewRequests.filter((req) => req.startMs === null && req.endMs === null).length;
+  await app.press("id:overview-preset-week");
+  await app.waitUntil(() => overviewRequests.length >= 3);
+  const yearCountAfter = overviewRequests.filter((req) => req.startMs === null && req.endMs === null).length;
+  expect(yearCountAfter).toBe(yearCountBefore);
+});
+
+test("数据概览页支持按模型筛选并一键清除筛选", async () => {
+  const overviewRequests: Array<{ startMs: number | null; endMs: number | null; modelHashes: string[] }> = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "aihub-openai",
+      name: "aihub-openai",
+      kind: "custom",
+      baseUrl: "https://aihub.dog/v1",
+      host: "aihub.dog",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k-1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "gpt-5",
+          displayName: "GPT-5",
+          protocol: null,
+          images: true,
+          maxOutputTokens: null,
+          contextWindow: 1_000_000,
+          price: null,
+          efforts: null,
+          fast: true,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+  const setup = options(ready, [], emptyCalls, seed);
+  (setup.host.handlers as Record<string, unknown>)["calls.overview"] = ({
+    startMs,
+    endMs,
+    modelHashes,
+  }: {
+    startMs: number | null;
+    endMs: number | null;
+    modelHashes: string[];
+  }) => {
+    overviewRequests.push({ startMs, endMs, modelHashes });
+    return sampleOverview;
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("数据概览");
+  await app.waitUntil(() => overviewRequests.length >= 2);
+
+  await app.press("id:overview-custom");
+  await app.waitUntil(() => app.texts().includes("GPT-5"));
+  await app.press("GPT-5");
+  await app.press("id:overview-custom-apply");
+  await app.waitUntil(() => app.texts().includes("已筛选 1 个模型"));
+  expect(overviewRequests.some((req) => req.modelHashes.includes("custom:aihub-openai/gpt-5"))).toBe(true);
+
+  const countBeforeClear = overviewRequests.length;
+  await app.press("id:overview-clear-models");
+  await app.waitUntil(() => !app.texts().includes("已筛选 1 个模型"));
+  await app.waitUntil(() => overviewRequests.length > countBeforeClear);
+  expect(overviewRequests.at(-1)?.modelHashes).toEqual([]);
+});
+
 test("调用详细空状态与英文文案", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.press("调用详细");
