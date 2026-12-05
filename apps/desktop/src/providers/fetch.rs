@@ -9,7 +9,7 @@ use url::Url;
 use crate::{Error, Result};
 
 use super::{
-    ModelPrice,
+    ModelPrice, ModelPriceTier,
     adapters::ProtocolKind,
     client::{auth_headers, resolve_models_url},
 };
@@ -18,6 +18,7 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a detection waits for the model list it probes with: a list is
 /// one request in front of the probes, and Magpie's own list fetch waits 8s.
 const PROBE_LIST_TIMEOUT: Duration = Duration::from_secs(8);
+const MAGPIE_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_MODELS_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_SNIPPET_BYTES: usize = 512;
 
@@ -83,6 +84,44 @@ struct RawModelEntry {
     /// The upstream paths the model answers on, e.g. `/v1/chat/completions`.
     #[serde(default, alias = "nativeEndpoints")]
     native_endpoints: Vec<String>,
+    /// Magpie's preferred upstream path when relaying from another Magpie.
+    #[serde(default)]
+    magpie_prefers: Option<String>,
+    /// Magpie's per-million-token pricing (already in USD / 1M tokens).
+    #[serde(default)]
+    magpie_price: Option<RawMagpiePrice>,
+}
+
+/// Per-million-token price shape used in Magpie's `providers-state.json` and `magpie_price`.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(super) struct RawMagpiePrice {
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+    #[serde(default, alias = "cacheRead")]
+    pub cache_read: f64,
+    #[serde(default, alias = "cacheWrite")]
+    pub cache_write: f64,
+    #[serde(default, alias = "cacheWrite1h")]
+    pub cache_write_1h: Option<f64>,
+    #[serde(default)]
+    pub tiers: Vec<RawMagpiePriceTier>,
+}
+
+/// Long-context price tier in Magpie's price objects.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(super) struct RawMagpiePriceTier {
+    #[serde(default)]
+    pub above: u64,
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+    #[serde(default, alias = "cacheRead")]
+    pub cache_read: f64,
+    #[serde(default, alias = "cacheWrite")]
+    pub cache_write: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,13 +143,28 @@ struct RawPricing {
     input_cache_write: Option<Value>,
 }
 
+#[derive(Clone, Copy)]
+enum ModelOrder {
+    Sorted,
+    Preserve,
+}
+
 pub(super) async fn fetch_models(
     client: &reqwest::Client,
     base_url: &str,
     protocol: ProtocolKind,
     secret: &str,
 ) -> Result<Vec<FetchedModel>> {
-    fetch_models_within(client, base_url, protocol, secret, FETCH_TIMEOUT).await
+    fetch_models_within(
+        client,
+        base_url,
+        protocol,
+        secret,
+        FETCH_TIMEOUT,
+        &[],
+        ModelOrder::Sorted,
+    )
+    .await
 }
 
 /// The models a detection probes with, asked with a bound that keeps the
@@ -121,7 +175,35 @@ pub(super) async fn probe_models(
     protocol: ProtocolKind,
     secret: &str,
 ) -> Result<Vec<FetchedModel>> {
-    fetch_models_within(client, base_url, protocol, secret, PROBE_LIST_TIMEOUT).await
+    fetch_models_within(
+        client,
+        base_url,
+        protocol,
+        secret,
+        PROBE_LIST_TIMEOUT,
+        &[],
+        ModelOrder::Sorted,
+    )
+    .await
+}
+
+/// Fallback fetch against a local Magpie gateway `/v1/models` with pricing
+/// metadata, preserving Magpie's routing-group-first order.
+pub(super) async fn fetch_magpie_models(
+    client: &reqwest::Client,
+    base_url: &str,
+    secret: &str,
+) -> Result<Vec<FetchedModel>> {
+    fetch_models_within(
+        client,
+        base_url,
+        ProtocolKind::OpenAiChat,
+        secret,
+        MAGPIE_FETCH_TIMEOUT,
+        &[("x-magpie-prices", "1")],
+        ModelOrder::Preserve,
+    )
+    .await
 }
 
 async fn fetch_models_within(
@@ -130,6 +212,8 @@ async fn fetch_models_within(
     protocol: ProtocolKind,
     secret: &str,
     timeout: Duration,
+    extra_headers: &[(&str, &str)],
+    order: ModelOrder,
 ) -> Result<Vec<FetchedModel>> {
     let endpoint = resolve_models_url(base_url)?;
     let url = Url::parse(&endpoint)
@@ -140,6 +224,9 @@ async fn fetch_models_within(
         .header("accept", "application/json");
     for (name, value) in auth_headers(protocol, secret) {
         request = request.header(name, value);
+    }
+    for (name, value) in extra_headers {
+        request = request.header(*name, *value);
     }
     if protocol == ProtocolKind::Anthropic {
         request = request.header("anthropic-version", "2023-06-01");
@@ -157,7 +244,7 @@ async fn fetch_models_within(
             body: snippet.trim().to_owned(),
         });
     }
-    parse_models_payload(&bytes)
+    parse_models_payload_with_order(&bytes, order)
 }
 
 async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>> {
@@ -177,7 +264,12 @@ async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+#[cfg(test)]
 fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
+    parse_models_payload_with_order(bytes, ModelOrder::Sorted)
+}
+
+fn parse_models_payload_with_order(bytes: &[u8], order: ModelOrder) -> Result<Vec<FetchedModel>> {
     let entries = if let Ok(envelope) = serde_json::from_slice::<ModelsEnvelope>(bytes) {
         if envelope.data.is_empty() {
             envelope.models
@@ -194,7 +286,7 @@ fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
     let mut seen = HashSet::new();
     let mut models = Vec::new();
     for entry in entries {
-        if is_media_kind(entry.kind.as_deref()) {
+        if is_non_chat_kind(entry.kind.as_deref()) {
             continue;
         }
         let id = entry.id.trim().to_owned();
@@ -203,16 +295,20 @@ fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
         }
         models.push(fetched_model(&entry, id));
     }
-    models.sort_by(|left, right| left.id.cmp(&right.id));
+    if matches!(order, ModelOrder::Sorted) {
+        models.sort_by(|left, right| left.id.cmp(&right.id));
+    }
     Ok(models)
 }
 
-fn is_media_kind(kind: Option<&str>) -> bool {
+fn is_non_chat_kind(kind: Option<&str>) -> bool {
     let Some(kind) = kind else {
         return false;
     };
-    let kind = kind.trim().to_ascii_lowercase();
-    kind == "image" || kind == "video"
+    matches!(
+        kind.trim().to_ascii_lowercase().as_str(),
+        "image" | "video" | "decision" | "embedding" | "rerank"
+    )
 }
 
 fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
@@ -242,11 +338,82 @@ fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
             .as_deref()
             .and_then(canonical_efforts),
         fast: !entry.service_tiers.is_empty(),
-        price: price_from(entry.pricing.as_ref()),
-        protocol: protocol_from_endpoints(&entry.native_endpoints),
+        price: entry
+            .magpie_price
+            .as_ref()
+            .and_then(|raw| parse_magpie_price(raw, 1.0))
+            .or_else(|| price_from(entry.pricing.as_ref())),
+        protocol: entry
+            .magpie_prefers
+            .as_deref()
+            .and_then(endpoint_protocol)
+            .or_else(|| protocol_from_endpoints(&entry.native_endpoints)),
         id,
         display_name,
     }
+}
+
+fn round_micro_usd(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn valid_rate(value: f64) -> Option<f64> {
+    (value.is_finite() && value >= 0.0).then_some(value)
+}
+
+/// Converts a Magpie per-million-token price object into [`ModelPrice`],
+/// optionally multiplying by the provider's `priceRate`.
+pub(super) fn parse_magpie_price(raw: &RawMagpiePrice, multiplier: f64) -> Option<ModelPrice> {
+    let factor = if multiplier.is_finite() && multiplier > 0.0 {
+        multiplier
+    } else {
+        1.0
+    };
+    let input = round_micro_usd(valid_rate(raw.input)? * factor);
+    let output = round_micro_usd(valid_rate(raw.output)? * factor);
+    let cache_read = round_micro_usd(valid_rate(raw.cache_read)? * factor);
+    let cache_write = round_micro_usd(valid_rate(raw.cache_write)? * factor);
+    let cache_write_1h = raw
+        .cache_write_1h
+        .and_then(valid_rate)
+        .filter(|value| *value > 0.0)
+        .map(|value| round_micro_usd(value * factor));
+    let mut tiers = Vec::new();
+    for tier in &raw.tiers {
+        if tier.above == 0 {
+            continue;
+        }
+        let (Some(t_in), Some(t_out), Some(t_read), Some(t_write)) = (
+            valid_rate(tier.input),
+            valid_rate(tier.output),
+            valid_rate(tier.cache_read),
+            valid_rate(tier.cache_write),
+        ) else {
+            continue;
+        };
+        if tiers
+            .iter()
+            .any(|existing: &ModelPriceTier| existing.above == tier.above)
+        {
+            continue;
+        }
+        tiers.push(ModelPriceTier {
+            above: tier.above,
+            input: round_micro_usd(t_in * factor),
+            output: round_micro_usd(t_out * factor),
+            cache_read: round_micro_usd(t_read * factor),
+            cache_write: round_micro_usd(t_write * factor),
+        });
+    }
+    tiers.sort_by_key(|tier| tier.above);
+    Some(ModelPrice {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        cache_write_1h,
+        tiers,
+    })
 }
 
 fn accepts_images(modalities: Option<&Modalities>) -> bool {
@@ -258,7 +425,7 @@ fn accepts_images(modalities: Option<&Modalities>) -> bool {
     })
 }
 
-fn canonical_efforts(levels: &[String]) -> Option<Vec<String>> {
+pub(super) fn canonical_efforts(levels: &[String]) -> Option<Vec<String>> {
     let chosen: Vec<String> = CANONICAL_EFFORTS
         .iter()
         .filter(|effort| {
@@ -317,19 +484,23 @@ fn price_from(pricing: Option<&RawPricing>) -> Option<ModelPrice> {
     })
 }
 
+fn endpoint_protocol(endpoint: &str) -> Option<ProtocolKind> {
+    let endpoint = endpoint.trim();
+    if endpoint.ends_with("/messages") {
+        Some(ProtocolKind::Anthropic)
+    } else if endpoint.ends_with("/responses") {
+        Some(ProtocolKind::OpenAiResponses)
+    } else if endpoint.ends_with("/chat/completions") {
+        Some(ProtocolKind::OpenAiChat)
+    } else {
+        None
+    }
+}
+
 fn protocol_from_endpoints(endpoints: &[String]) -> Option<ProtocolKind> {
     let mut kinds: Vec<ProtocolKind> = Vec::new();
     for endpoint in endpoints {
-        let found = if endpoint.ends_with("/messages") {
-            Some(ProtocolKind::Anthropic)
-        } else if endpoint.ends_with("/responses") {
-            Some(ProtocolKind::OpenAiResponses)
-        } else if endpoint.ends_with("/chat/completions") {
-            Some(ProtocolKind::OpenAiChat)
-        } else {
-            None
-        };
-        if let Some(kind) = found
+        if let Some(kind) = endpoint_protocol(endpoint)
             && !kinds.contains(&kind)
         {
             kinds.push(kind);

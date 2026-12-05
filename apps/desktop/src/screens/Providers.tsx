@@ -1,4 +1,4 @@
-import { Text, View, createMotion, effect, resource, signal } from "nsh";
+import { Text, View, cleanup, createMotion, effect, resource, signal } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
@@ -36,14 +36,26 @@ function ProviderRow(props: {
   onToggle: (enabled: boolean) => void;
 }) {
   const p = () => props.provider();
+  const isLocalMagpie = () => p().kind === "local-magpie";
   const hasEnabledKey = () => p().keys.some((k) => k.enabled);
   const subtitle = () =>
-    [
-      p().host,
-      t("providers.row.modelCount", { count: String(p().models.length) }),
-      protocolTitle(p().protocol),
-    ].join(" · ");
+    isLocalMagpie()
+      ? [
+          p().host,
+          t("providers.row.modelCount", { count: String(p().models.length) }),
+          t("providers.localMagpie.readOnlyTag"),
+        ].join(" · ")
+      : [
+          p().host,
+          t("providers.row.modelCount", { count: String(p().models.length) }),
+          protocolTitle(p().protocol),
+        ].join(" · ");
   const keySummary = () => {
+    if (isLocalMagpie()) {
+      if (p().localMagpie?.error) return t("providers.localMagpie.errorShort");
+      if (p().localMagpie?.syncedAtMs) return t("providers.localMagpie.synced");
+      return t("providers.localMagpie.notSyncedYet");
+    }
     const keys = p().keys;
     if (keys.length === 0) return t("providers.row.noKey");
     if (props.masked()) return t("providers.mask.hidden");
@@ -52,6 +64,9 @@ function ProviderRow(props: {
   };
   const dotClass = () => {
     if (!p().enabled) return "bg-muted-foreground/40";
+    if (isLocalMagpie()) {
+      return p().localMagpie?.error || p().models.length === 0 ? "bg-warning" : "bg-success";
+    }
     return hasEnabledKey() ? "bg-success" : "bg-warning";
   };
 
@@ -70,6 +85,9 @@ function ProviderRow(props: {
         <View class="min-w-0 flex-1 gap-0.5">
           <View class="flex-row items-center gap-2">
             <Text class="truncate text-sm font-semibold text-foreground">{p().name}</Text>
+            <If when={isLocalMagpie()}>
+              <StatusBadge label={t("providers.localMagpie.badge")} />
+            </If>
             <If when={!p().enabled}>
               <StatusBadge label={t("providers.status.disabled")} />
             </If>
@@ -135,7 +153,14 @@ export function Providers(props: {
     const tick = props.refreshTick?.() ?? 0;
     if (tick !== lastTick) {
       lastTick = tick;
-      state.refetch();
+      if (hasLocalMagpie()) {
+        void props.catalog
+          .syncLocalMagpie()
+          .then((next) => applySnapshot(next))
+          .catch(() => state.refetch());
+      } else {
+        state.refetch();
+      }
     }
   });
 
@@ -150,6 +175,19 @@ export function Providers(props: {
     if (state.error() && hasLoaded()) return cached();
     return live ?? cached();
   };
+
+  const hasLocalMagpie = () =>
+    current().providers.some((p) => p.kind === "local-magpie");
+
+  const pollTimer = setInterval(() => {
+    if (hasLocalMagpie() && !busy()) {
+      void props.catalog
+        .snapshot()
+        .then((next) => applySnapshot(next))
+        .catch(() => {});
+    }
+  }, 2000);
+  cleanup(() => clearInterval(pollTimer));
 
   let lastSelected: CustomProviderView | null = null;
   const selectedProvider = () => {
@@ -364,6 +402,7 @@ export function Providers(props: {
         open={props.addOpen()}
         busy={() => busy()}
         catalog={props.catalog}
+        hasLocalMagpie={hasLocalMagpie}
         onBusy={(next) => busy.set(next)}
         onCancel={() => props.onAddOpenChange(false)}
         onCreated={(created) => {

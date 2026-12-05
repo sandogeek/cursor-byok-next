@@ -95,6 +95,7 @@ const sampleProviders: ProvidersSnapshot = {
     {
       id: "aihub-openai",
       name: "aihub-openai",
+      kind: "custom",
       baseUrl: "https://aihub.dog/v1",
       host: "aihub.dog",
       protocol: "openai-chat",
@@ -158,6 +159,7 @@ const sampleProviders: ProvidersSnapshot = {
     {
       id: "run-token",
       name: "runToken",
+      kind: "custom",
       baseUrl: "https://www.runtoken.ai/v1",
       host: "www.runtoken.ai",
       protocol: "openai-responses",
@@ -185,6 +187,7 @@ const sampleProviders: ProvidersSnapshot = {
     {
       id: "copilot",
       name: "Copilot",
+      kind: "custom",
       baseUrl: "https://api.githubcopilot.com",
       host: "api.githubcopilot.com",
       protocol: "openai-chat",
@@ -198,6 +201,9 @@ const sampleProviders: ProvidersSnapshot = {
 const providers = {
   snapshot: async () => sampleProviders,
   createProvider: async () => ({ providerId: "aihub-openai", snapshot: sampleProviders }),
+  createLocalMagpie: async () => ({ providerId: "local-magpie", snapshot: sampleProviders }),
+  updateLocalMagpie: async () => sampleProviders,
+  syncLocalMagpie: async () => sampleProviders,
   updateProvider: async () => sampleProviders,
   setProviderEnabled: async () => sampleProviders,
   deleteProvider: async () => sampleProviders,

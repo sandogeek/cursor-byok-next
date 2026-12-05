@@ -99,6 +99,25 @@ const providers = {
       initialKeyLabel: initialKeyLabel ?? null,
       initialKeySecret: initialKeySecret ?? null,
     }),
+  createLocalMagpie: (name?: string | null, configDir?: string | null, cacheDir?: string | null) =>
+    host.call<ProviderCreateResult>("providers.createLocalMagpie", {
+      name: name ?? null,
+      configDir: configDir ?? null,
+      cacheDir: cacheDir ?? null,
+    }),
+  updateLocalMagpie: (
+    providerId: string,
+    name: string,
+    configDir?: string | null,
+    cacheDir?: string | null,
+  ) =>
+    host.call<ProvidersSnapshot>("providers.updateLocalMagpie", {
+      providerId,
+      name,
+      configDir: configDir ?? null,
+      cacheDir: cacheDir ?? null,
+    }),
+  syncLocalMagpie: () => host.call<ProvidersSnapshot>("providers.syncLocalMagpie"),
   updateProvider: (providerId: string, name: string, baseUrl: string, protocol: ProtocolKind) =>
     host.call<ProvidersSnapshot>("providers.updateProvider", { providerId, name, baseUrl, protocol }),
   setProviderEnabled: (providerId: string, enabled: boolean) =>

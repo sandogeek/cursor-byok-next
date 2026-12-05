@@ -26,10 +26,50 @@ struct CustomModelId<'a> {
     model: &'a str,
 }
 
-fn parse_custom_model_id(value: &str) -> Option<CustomModelId<'_>> {
+pub(super) fn parse_custom_model_id_parts(value: &str) -> Option<(&str, &str)> {
     let rest = value.strip_prefix(CUSTOM_MODEL_ID_PREFIX)?;
     let (provider, model) = rest.split_once('/')?;
-    (!provider.is_empty() && !model.is_empty()).then_some(CustomModelId { provider, model })
+    (!provider.is_empty() && !model.is_empty()).then_some((provider, model))
+}
+
+fn parse_custom_model_id(value: &str) -> Option<CustomModelId<'_>> {
+    let (provider, model) = parse_custom_model_id_parts(value)?;
+    Some(CustomModelId { provider, model })
+}
+
+pub(super) const LOCAL_MAGPIE_PROVIDER_ID: &str = "local-magpie";
+pub(super) const LOCAL_MAGPIE_DEFAULT_NAME: &str = "Local Magpie";
+pub(super) const LOCAL_MAGPIE_DEFAULT_URL: &str = "http://127.0.0.1:3425";
+
+/// How a provider obtains its configuration and model catalog.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, nsh_core::element::PropEnum,
+)]
+pub enum ProviderKind {
+    #[default]
+    #[prop(rename = "custom")]
+    #[serde(rename = "custom")]
+    Custom,
+    #[prop(rename = "local-magpie")]
+    #[serde(rename = "local-magpie")]
+    LocalMagpie,
+}
+
+/// Live sync metadata for the special `LocalMagpie` provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalMagpieStatusSnapshot {
+    pub config_dir: String,
+    pub cache_dir: String,
+    pub gateway_url: String,
+    pub synced_at_ms: Option<i64>,
+    pub error: Option<String>,
+}
+
+/// Optional directory overrides persisted for `LocalMagpie`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalMagpieConfig {
+    pub config_dir: Option<String>,
+    pub cache_dir: Option<String>,
 }
 
 const STORE_VERSION: u32 = 1;
@@ -73,11 +113,17 @@ const fn default_version() -> u32 {
 struct CustomProviderRecord {
     id: String,
     name: String,
+    #[serde(default)]
+    kind: ProviderKind,
     base_url: String,
     #[serde(default)]
     protocol: ProtocolKind,
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    magpie_config_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    magpie_cache_dir: Option<String>,
     #[serde(default)]
     keys: Vec<ProviderKeyRecord>,
     #[serde(default)]
@@ -258,12 +304,14 @@ pub struct ProviderModelSnapshot {
 pub struct CustomProviderSnapshot {
     pub id: String,
     pub name: String,
+    pub kind: ProviderKind,
     pub base_url: String,
     pub host: String,
     pub protocol: ProtocolKind,
     pub enabled: bool,
     pub keys: Vec<ProviderKeySnapshot>,
     pub models: Vec<ProviderModelSnapshot>,
+    pub local_magpie: Option<LocalMagpieStatusSnapshot>,
 }
 
 /// Full redacted provider list snapshot.
@@ -652,7 +700,10 @@ impl Store {
         let guard = self.file.read();
         let mut models = Vec::new();
         for provider in &guard.providers {
-            if !provider.enabled || !provider.keys.iter().any(|key| key.enabled) {
+            if provider.kind != ProviderKind::Custom
+                || !provider.enabled
+                || !provider.keys.iter().any(|key| key.enabled)
+            {
                 continue;
             }
             for model in &provider.models {
@@ -671,7 +722,7 @@ impl Store {
         let provider = guard
             .providers
             .iter()
-            .find(|item| item.id == parsed.provider)?;
+            .find(|item| item.id == parsed.provider && item.kind == ProviderKind::Custom)?;
         if !provider.enabled || !provider.keys.iter().any(|key| key.enabled) {
             return None;
         }
@@ -693,6 +744,12 @@ impl Store {
             .ok_or_else(|| {
                 Error::NotFound(format!("custom provider '{}' not found", parsed.provider))
             })?;
+        if provider.kind != ProviderKind::Custom {
+            return Err(Error::NotFound(format!(
+                "custom provider '{}' not found",
+                parsed.provider
+            )));
+        }
         if !provider.enabled {
             return Err(Error::Config(format!(
                 "custom provider '{}' is disabled",
@@ -737,6 +794,11 @@ impl Store {
             .iter()
             .find(|item| item.id == provider_id)
             .ok_or_else(|| Error::NotFound(format!("custom provider '{provider_id}' not found")))?;
+        if provider.kind != ProviderKind::Custom {
+            return Err(Error::NotFound(format!(
+                "custom provider '{provider_id}' not found"
+            )));
+        }
         let model = provider
             .models
             .iter()
@@ -760,7 +822,7 @@ impl Store {
         let provider = guard
             .providers
             .iter()
-            .find(|item| item.id == parsed.provider)?;
+            .find(|item| item.id == parsed.provider && item.kind == ProviderKind::Custom)?;
         provider
             .models
             .iter()
@@ -775,6 +837,7 @@ impl Store {
             .iter()
             .find(|item| item.id == provider_id)
             .ok_or_else(|| Error::NotFound(format!("custom provider '{provider_id}' not found")))?;
+        reject_read_only_provider(provider)?;
         let key = self.pick_enabled_key(provider)?;
         Ok(ResolvedFetchTarget {
             base_url: provider.base_url.clone(),
@@ -829,9 +892,12 @@ impl Store {
         let record = CustomProviderRecord {
             id: id.clone(),
             name,
+            kind: ProviderKind::Custom,
             base_url,
             protocol,
             enabled: true,
+            magpie_config_dir: None,
+            magpie_cache_dir: None,
             keys,
             models: Vec::new(),
             created_at_ms: now,
@@ -842,6 +908,95 @@ impl Store {
             Ok(())
         })?;
         Ok((id, snapshot))
+    }
+
+    pub(super) fn local_magpie_config(&self) -> Option<LocalMagpieConfig> {
+        let guard = self.file.read();
+        guard
+            .providers
+            .iter()
+            .find(|item| item.kind == ProviderKind::LocalMagpie)
+            .map(|item| LocalMagpieConfig {
+                config_dir: item.magpie_config_dir.clone(),
+                cache_dir: item.magpie_cache_dir.clone(),
+            })
+    }
+
+    pub(super) fn local_magpie_meta(&self) -> Option<(String, bool)> {
+        let guard = self.file.read();
+        guard
+            .providers
+            .iter()
+            .find(|item| item.kind == ProviderKind::LocalMagpie)
+            .map(|item| (item.name.clone(), item.enabled))
+    }
+
+    pub(super) fn create_local_magpie(
+        &self,
+        name: Option<&str>,
+        config_dir: Option<&str>,
+        cache_dir: Option<&str>,
+    ) -> Result<(String, ProvidersSnapshotData)> {
+        let name = name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(LOCAL_MAGPIE_DEFAULT_NAME)
+            .to_owned();
+        let config_dir = clean_optional_dir(config_dir);
+        let cache_dir = clean_optional_dir(cache_dir);
+        let now = crate::time::now_ms();
+        let id = LOCAL_MAGPIE_PROVIDER_ID.to_owned();
+        let record = CustomProviderRecord {
+            id: id.clone(),
+            name,
+            kind: ProviderKind::LocalMagpie,
+            base_url: LOCAL_MAGPIE_DEFAULT_URL.to_owned(),
+            protocol: ProtocolKind::OpenAiChat,
+            enabled: true,
+            magpie_config_dir: config_dir,
+            magpie_cache_dir: cache_dir,
+            keys: Vec::new(),
+            models: Vec::new(),
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        let snapshot = self.mutate(|file| {
+            if file
+                .providers
+                .iter()
+                .any(|item| item.kind == ProviderKind::LocalMagpie || item.id == id)
+            {
+                return Err(Error::Config("Local Magpie provider already exists".into()));
+            }
+            file.providers.push(record);
+            Ok(())
+        })?;
+        Ok((id, snapshot))
+    }
+
+    pub(super) fn update_local_magpie(
+        &self,
+        provider_id: &str,
+        name: &str,
+        config_dir: Option<&str>,
+        cache_dir: Option<&str>,
+    ) -> Result<ProvidersSnapshotData> {
+        let name = required_name(name, "provider name")?;
+        let config_dir = clean_optional_dir(config_dir);
+        let cache_dir = clean_optional_dir(cache_dir);
+        self.mutate(|file| {
+            let provider = find_provider_mut(file, provider_id)?;
+            if provider.kind != ProviderKind::LocalMagpie {
+                return Err(Error::Config(format!(
+                    "provider '{provider_id}' is not Local Magpie"
+                )));
+            }
+            provider.name = name;
+            provider.magpie_config_dir = config_dir;
+            provider.magpie_cache_dir = cache_dir;
+            provider.updated_at_ms = crate::time::now_ms();
+            Ok(())
+        })
     }
 
     pub(super) fn update_provider(
@@ -855,6 +1010,7 @@ impl Store {
         let base_url = normalize_base_url(base_url)?;
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             provider.name = name;
             provider.base_url = base_url;
             provider.protocol = protocol;
@@ -901,6 +1057,7 @@ impl Store {
         let label = label.trim().to_owned();
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             provider.keys.push(ProviderKeyRecord {
                 id: uuid::Uuid::new_v4().to_string(),
                 label,
@@ -926,6 +1083,7 @@ impl Store {
             .map(str::to_owned);
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             let key = find_key_mut(provider, key_id)?;
             key.label = label;
             if let Some(secret) = next_secret {
@@ -944,6 +1102,7 @@ impl Store {
     ) -> Result<ProvidersSnapshotData> {
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             let key = find_key_mut(provider, key_id)?;
             key.enabled = state.is_enabled();
             provider.updated_at_ms = crate::time::now_ms();
@@ -958,6 +1117,7 @@ impl Store {
     ) -> Result<ProvidersSnapshotData> {
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             let before = provider.keys.len();
             provider.keys.retain(|key| key.id != key_id);
             if provider.keys.len() == before {
@@ -1007,6 +1167,7 @@ impl Store {
         }
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             for item in normalized {
                 if !provider
                     .models
@@ -1055,6 +1216,7 @@ impl Store {
         }
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             for (model_id, fields) in normalized {
                 let model = find_model_mut(provider, &model_id)?;
                 fields.apply(model);
@@ -1072,6 +1234,7 @@ impl Store {
     ) -> Result<ProvidersSnapshotData> {
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             let model = find_model_mut(provider, model_id)?;
             model.enabled = state.is_enabled();
             provider.updated_at_ms = crate::time::now_ms();
@@ -1089,6 +1252,7 @@ impl Store {
     ) -> Result<ProvidersSnapshotData> {
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             let enabled = state.is_enabled();
             for model_id in model_ids {
                 let model = find_model_mut(provider, model_id)?;
@@ -1106,6 +1270,7 @@ impl Store {
     ) -> Result<ProvidersSnapshotData> {
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
+            reject_read_only_provider(provider)?;
             let before = provider.models.len();
             provider.models.retain(|model| model.id != model_id);
             if provider.models.len() == before {
@@ -1124,6 +1289,7 @@ impl Store {
         let mut next = self.file.read().clone();
         next.version = STORE_VERSION;
         update(&mut next)?;
+        sanitize_local_magpie_records(&mut next);
         let mut bytes = serde_json::to_vec_pretty(&next)?;
         bytes.push(b'\n');
         crate::storage::write_with_mode(&self.path, &bytes, 0o600)?;
@@ -1154,13 +1320,38 @@ fn load_file(path: &Path) -> Result<ProvidersFile> {
         Err(error) => return Err(error.into()),
     }
     let raw = fs::read_to_string(path)?;
-    let file: ProvidersFile = serde_json::from_str(&raw).map_err(|error| {
+    let mut file: ProvidersFile = serde_json::from_str(&raw).map_err(|error| {
         Error::Storage(format!(
             "cannot parse custom providers file {}: {error}",
             path.display()
         ))
     })?;
+    sanitize_local_magpie_records(&mut file);
     Ok(file)
+}
+
+fn sanitize_local_magpie_records(file: &mut ProvidersFile) {
+    for provider in &mut file.providers {
+        if provider.kind == ProviderKind::LocalMagpie {
+            provider.keys.clear();
+            provider.models.clear();
+        }
+    }
+}
+
+fn reject_read_only_provider(provider: &CustomProviderRecord) -> Result<()> {
+    if provider.kind == ProviderKind::LocalMagpie {
+        return Err(Error::Config(
+            "Local Magpie models are read-only and synced from Magpie".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn clean_optional_dir(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn find_provider_mut<'a>(
@@ -1263,6 +1454,7 @@ fn snapshot_provider(provider: &CustomProviderRecord) -> CustomProviderSnapshot 
     CustomProviderSnapshot {
         id: provider.id.clone(),
         name: provider.name.clone(),
+        kind: provider.kind,
         base_url: provider.base_url.clone(),
         host: host_label(&provider.base_url),
         protocol: provider.protocol,
@@ -1295,32 +1487,82 @@ fn snapshot_provider(provider: &CustomProviderRecord) -> CustomProviderSnapshot 
                 enabled: model.enabled,
             })
             .collect(),
+        local_magpie: None,
     }
 }
 
+struct CatalogModelSpec<'a> {
+    provider_id: &'a str,
+    provider_name: &'a str,
+    base_url: &'a str,
+    model_id: &'a str,
+    display_name: &'a str,
+    max_output_tokens: Option<u64>,
+    images: bool,
+    context_window: Option<u64>,
+    efforts: Option<&'a [String]>,
+    fast: bool,
+}
+
+pub(super) fn catalog_model_from_snapshot(
+    provider_id: &str,
+    provider_name: &str,
+    base_url: &str,
+    model: &ProviderModelSnapshot,
+) -> CatalogModel {
+    build_catalog_model(&CatalogModelSpec {
+        provider_id,
+        provider_name,
+        base_url,
+        model_id: &model.id,
+        display_name: &model.display_name,
+        max_output_tokens: model.max_output_tokens,
+        images: model.images,
+        context_window: model.context_window,
+        efforts: model.efforts.as_deref(),
+        fast: model.fast,
+    })
+}
+
 fn catalog_model(provider: &CustomProviderRecord, model: &CustomModelRecord) -> CatalogModel {
-    let label = if model.display_name.trim().is_empty() {
-        model.id.as_str()
+    build_catalog_model(&CatalogModelSpec {
+        provider_id: &provider.id,
+        provider_name: &provider.name,
+        base_url: &provider.base_url,
+        model_id: &model.id,
+        display_name: &model.display_name,
+        max_output_tokens: model.max_output_tokens,
+        images: model.images,
+        context_window: model.context_window,
+        efforts: model.efforts.as_deref(),
+        fast: model.fast,
+    })
+}
+
+fn build_catalog_model(spec: &CatalogModelSpec<'_>) -> CatalogModel {
+    let trimmed = spec.display_name.trim();
+    let label = if trimmed.is_empty() {
+        spec.model_id
     } else {
-        model.display_name.trim()
+        trimmed
     };
     CatalogModel {
-        id: custom_model_id(&provider.id, &model.id),
-        model_id: model.id.clone(),
+        id: custom_model_id(spec.provider_id, spec.model_id),
+        model_id: spec.model_id.to_owned(),
         // The picker already groups by vendor, so the model label stays the
         // model's own display name: no provider suffix ("… · magpie").
         display_name: label.to_owned(),
         description: Some(format!(
             "{} ({})",
-            provider.name,
-            host_label(&provider.base_url)
+            spec.provider_name,
+            host_label(spec.base_url)
         )),
-        provider_type: provider.name.clone(),
-        max_output_tokens: model.max_output_tokens,
-        images: model.images,
-        context_window: model.context_window,
-        efforts: model.efforts.clone(),
-        fast: model.fast,
+        provider_type: spec.provider_name.to_owned(),
+        max_output_tokens: spec.max_output_tokens,
+        images: spec.images,
+        context_window: spec.context_window,
+        efforts: spec.efforts.map(<[String]>::to_vec),
+        fast: spec.fast,
     }
 }
 

@@ -59,16 +59,20 @@ export function ProviderAddDialog(props: {
   open: boolean;
   busy: () => boolean;
   catalog: CustomProvidersCatalog;
+  hasLocalMagpie?: () => boolean;
   onBusy: (busy: boolean) => void;
   onCancel: () => void;
   onCreated: (created: ProviderCreateResult) => void;
 }) {
+  const kind = signal<"custom" | "local-magpie">("custom");
   const name = signal("");
   const baseUrl = signal("");
   const protocol = signal<ProtocolKind>("openai-chat");
   const keySecret = signal("");
   const modelsText = signal("");
   const detectModel = signal("");
+  const magpieConfigDir = signal("");
+  const magpieCacheDir = signal("");
   const formError = signal<string | null>(null);
   const detecting = signal(false);
   const detectingEach = signal(false);
@@ -84,8 +88,18 @@ export function ProviderAddDialog(props: {
   const settingsOpen = signal(false);
   const settingsId = signal<string | null>(null);
 
-  const dirty = () =>
-    Boolean(
+  const isLocalMagpie = () => kind() === "local-magpie";
+  const localMagpieExists = () => Boolean(props.hasLocalMagpie?.());
+
+  const dirty = () => {
+    if (isLocalMagpie()) {
+      return Boolean(
+        (name().trim() && name().trim() !== "Local Magpie") ||
+          magpieConfigDir().trim() ||
+          magpieCacheDir().trim(),
+      );
+    }
+    return Boolean(
       name().trim()
         || baseUrl().trim()
         || keySecret().trim()
@@ -93,14 +107,18 @@ export function ProviderAddDialog(props: {
         || detectModel().trim()
         || Object.keys(candidateDrafts()).length > 0,
     );
+  };
 
   const reset = () => {
+    kind.set("custom");
     name.set("");
     baseUrl.set("");
     protocol.set("openai-chat");
     keySecret.set("");
     modelsText.set("");
     detectModel.set("");
+    magpieConfigDir.set("");
+    magpieCacheDir.set("");
     formError.set(null);
     detecting.set(false);
     detectingEach.set(false);
@@ -410,10 +428,33 @@ export function ProviderAddDialog(props: {
     else selectGroupFetched(ids);
   };
 
+  const canSubmit = () => {
+    if (props.busy() || discardOpen()) return false;
+    if (isLocalMagpie()) return !localMagpieExists();
+    return Boolean(name().trim() && baseUrl().trim());
+  };
+
   const submit = async () => {
+    if (!canSubmit()) return;
+    if (isLocalMagpie()) {
+      props.onBusy(true);
+      formError.set(null);
+      try {
+        const created = await props.catalog.createLocalMagpie(
+          name().trim() || null,
+          magpieConfigDir().trim() || null,
+          magpieCacheDir().trim() || null,
+        );
+        props.onCreated(created);
+      } catch (cause) {
+        formError.set(errorText(cause));
+        props.onBusy(false);
+      }
+      return;
+    }
     const nextName = name().trim();
     const nextUrl = baseUrl().trim();
-    if (!nextName || !nextUrl || props.busy()) return;
+    if (!nextName || !nextUrl) return;
     props.onBusy(true);
     formError.set(null);
     try {
@@ -440,6 +481,31 @@ export function ProviderAddDialog(props: {
     }
   };
 
+  const kindOptions = () => [
+    {
+      value: "custom",
+      title: t("providers.add.kind.custom"),
+      testID: "provider-add-kind-custom",
+    },
+    {
+      value: "local-magpie",
+      title: t("providers.add.kind.localMagpie"),
+      testID: "provider-add-kind-local-magpie",
+    },
+  ];
+
+  const selectKind = (next: string) => {
+    const target = next === "local-magpie" ? "local-magpie" : "custom";
+    if (target === kind()) return;
+    kind.set(target);
+    formError.set(null);
+    if (target === "local-magpie" && !name().trim()) {
+      name.set("Local Magpie");
+    } else if (target === "custom" && name().trim() === "Local Magpie") {
+      name.set("");
+    }
+  };
+
   return (
     <>
       <Dialog
@@ -452,16 +518,28 @@ export function ProviderAddDialog(props: {
         confirmLabel={t("providers.add.submit")}
         confirmTestID="provider-add-submit"
         confirmLoading={props.busy()}
-        confirmDisabled={!name().trim() || !baseUrl().trim() || props.busy() || discardOpen()}
+        confirmDisabled={!canSubmit()}
         closeOnEscape={!dirty() && !discardOpen()}
         closeOnBackdropPress={!dirty() && !discardOpen()}
         onCancel={requestClose}
         onConfirm={() => void submit()}
       >
+      <FormRow label={t("providers.add.kind.label")}>
+        <ChoiceGroup
+          label={t("providers.add.kind.label")}
+          value={kind()}
+          options={kindOptions()}
+          disabled={props.busy()}
+          onChange={selectKind}
+        />
+      </FormRow>
+
       <FormRow label={t("providers.fields.name")}>
         <Input
           value={name()}
-          placeholder={t("providers.fields.namePlaceholder")}
+          placeholder={
+            isLocalMagpie() ? "Local Magpie" : t("providers.fields.namePlaceholder")
+          }
           testID="provider-add-name"
           autoCorrect={false}
           autoCapitalize="none"
@@ -471,6 +549,44 @@ export function ProviderAddDialog(props: {
         />
       </FormRow>
 
+      <If when={isLocalMagpie()}>
+        <FormRow label={t("providers.localMagpie.badge")}>
+          <Text class="text-xs leading-5 text-muted-foreground">
+            {t("providers.localMagpie.addHint")}
+          </Text>
+          <If when={localMagpieExists()}>
+            <Text role="alert" class="text-xs text-warning">
+              {t("providers.localMagpie.alreadyExists")}
+            </Text>
+          </If>
+        </FormRow>
+        <FormRow label={t("providers.localMagpie.configDir")}>
+          <Input
+            value={magpieConfigDir()}
+            placeholder={t("providers.localMagpie.configDirPlaceholder")}
+            testID="provider-add-magpie-config-dir"
+            autoCorrect={false}
+            autoCapitalize="none"
+            accessibilityLabel={t("providers.localMagpie.configDir")}
+            onChange={({ value }) => magpieConfigDir.set(value)}
+            class={fieldInputClass()}
+          />
+        </FormRow>
+        <FormRow label={t("providers.localMagpie.cacheDir")}>
+          <Input
+            value={magpieCacheDir()}
+            placeholder={t("providers.localMagpie.cacheDirPlaceholder")}
+            testID="provider-add-magpie-cache-dir"
+            autoCorrect={false}
+            autoCapitalize="none"
+            accessibilityLabel={t("providers.localMagpie.cacheDir")}
+            onChange={({ value }) => magpieCacheDir.set(value)}
+            class={fieldInputClass()}
+          />
+        </FormRow>
+      </If>
+
+      <If when={!isLocalMagpie()}>
       <FormRow label={t("providers.fields.baseUrl")}>
         <ChoiceGroup
           label={t("providers.fields.protocol")}
@@ -734,6 +850,7 @@ export function ProviderAddDialog(props: {
           </View>
         </If>
       </FormRow>
+      </If>
 
       <If when={formError()}>
         <Text role="alert" class="text-xs text-warning">{formError()}</Text>

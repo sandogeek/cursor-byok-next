@@ -13,7 +13,7 @@ import { colorMotion } from "./motion";
 export function ChoiceGroup(props: {
   label: string;
   value: string;
-  options: { value: string; title: string }[];
+  options: { value: string; title: string; testID?: string }[];
   disabled?: boolean;
   onChange: (value: string) => void;
 }) {
@@ -29,6 +29,7 @@ export function ChoiceGroup(props: {
             <Radio
               checked={selected()}
               disabled={props.disabled}
+              testID={option().testID}
               accessibilityLabel={option().title}
               onChange={() => props.onChange(option().value)}
               class={`min-h-7 shrink-0 flex-row items-center justify-center rounded-sm border px-2.5 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${selected()

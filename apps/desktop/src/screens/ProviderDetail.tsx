@@ -37,12 +37,24 @@ export interface CustomProvidersCatalog {
     initialKeyLabel?: string | null,
     initialKeySecret?: string | null,
   ): Promise<ProviderCreateResult>;
+  createLocalMagpie(
+    name?: string | null,
+    configDir?: string | null,
+    cacheDir?: string | null,
+  ): Promise<ProviderCreateResult>;
   updateProvider(
     providerId: string,
     name: string,
     baseUrl: string,
     protocol: ProtocolKind,
   ): Promise<ProvidersSnapshot>;
+  updateLocalMagpie(
+    providerId: string,
+    name: string,
+    configDir?: string | null,
+    cacheDir?: string | null,
+  ): Promise<ProvidersSnapshot>;
+  syncLocalMagpie(): Promise<ProvidersSnapshot>;
   setProviderEnabled(providerId: string, enabled: boolean): Promise<ProvidersSnapshot>;
   deleteProvider(providerId: string): Promise<ProvidersSnapshot>;
   addKey(providerId: string, label: string, secret: string): Promise<ProvidersSnapshot>;
@@ -173,6 +185,7 @@ function KeyRow(props: {
 function ModelChip(props: {
   model: () => ProviderModelView;
   draft: () => boolean;
+  readOnly?: () => boolean;
   busy: () => boolean;
   testing: () => boolean;
   testResult: () => ModelTest | null;
@@ -184,6 +197,7 @@ function ModelChip(props: {
   onToggleImages: () => void;
 }) {
   const m = () => props.model();
+  const readOnly = () => Boolean(props.readOnly?.());
   const label = () => {
     const name = m().displayName || m().id;
     return name.includes("/") ? name.slice(name.lastIndexOf("/") + 1) : name;
@@ -220,8 +234,12 @@ function ModelChip(props: {
           strong
           disabled={props.busy()}
           testID={`provider-model-row-${m().id}`}
-          accessibilityLabel={t("providers.models.toggle", { name: label() })}
-          onPress={() => props.onToggle(!m().enabled)}
+          accessibilityLabel={
+            readOnly() ? label() : t("providers.models.toggle", { name: label() })
+          }
+          onPress={() => {
+            if (!readOnly()) props.onToggle(!m().enabled);
+          }}
         >
           <If when={hasBadges()}>
             <View class="flex-row items-center gap-1.5">
@@ -261,26 +279,28 @@ function ModelChip(props: {
           {t("providers.models.menu.copy")}
         </Text>
       </MenuItem>
-      <MenuSeparator />
-      <MenuItem disabled={props.busy()} onSelect={props.onToggleImages}>
-        <Text class="text-sm text-popover-foreground">
-          {m().images
-            ? t("providers.models.menu.imageOff")
-            : t("providers.models.menu.imageOn")}
-        </Text>
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem disabled={props.busy()} onSelect={props.onEdit}>
-        <Text class="text-sm text-popover-foreground">
-          {t("providers.models.menu.settings")}
-        </Text>
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem disabled={props.busy()} onSelect={props.onRemove}>
-        <Text class="text-sm text-warning">
-          {t("providers.models.menu.remove")}
-        </Text>
-      </MenuItem>
+      <If when={!readOnly()}>
+        <MenuSeparator />
+        <MenuItem disabled={props.busy()} onSelect={props.onToggleImages}>
+          <Text class="text-sm text-popover-foreground">
+            {m().images
+              ? t("providers.models.menu.imageOff")
+              : t("providers.models.menu.imageOn")}
+          </Text>
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem disabled={props.busy()} onSelect={props.onEdit}>
+          <Text class="text-sm text-popover-foreground">
+            {t("providers.models.menu.settings")}
+          </Text>
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem disabled={props.busy()} onSelect={props.onRemove}>
+          <Text class="text-sm text-warning">
+            {t("providers.models.menu.remove")}
+          </Text>
+        </MenuItem>
+      </If>
     </ContextMenu>
   );
 }
@@ -295,6 +315,9 @@ export function ProviderDetail(props: {
   const name = signal(props.provider().name);
   const baseUrl = signal(props.provider().baseUrl);
   const protocol = signal<ProtocolKind>(props.provider().protocol);
+  const magpieConfigDir = signal("");
+  const magpieCacheDir = signal("");
+  const syncingMagpie = signal(false);
   const saving = signal(false);
   const saved = signal(false);
   const busy = signal(false);
@@ -333,6 +356,8 @@ export function ProviderDetail(props: {
       // Drafts and test results belong to the provider they were staged on.
       draftModels.set({});
       modelTests.set({});
+      magpieConfigDir.set("");
+      magpieCacheDir.set("");
       showAllModels.set(false);
       settingsOpen.set(false);
       settingsId.set(null);
@@ -346,8 +371,17 @@ export function ProviderDetail(props: {
     }
   });
 
+  const isLocalMagpie = () => props.provider().kind === "local-magpie";
+
   const basicDirty = () => {
     const p = props.provider();
+    if (isLocalMagpie()) {
+      return (
+        name().trim() !== p.name ||
+        magpieConfigDir().trim().length > 0 ||
+        magpieCacheDir().trim().length > 0
+      );
+    }
     return (
       name().trim() !== p.name ||
       baseUrl().trim() !== p.baseUrl ||
@@ -358,7 +392,10 @@ export function ProviderDetail(props: {
   const modelDirty = () => Object.keys(draftModels()).length > 0;
   const dirty = () => basicDirty() || modelDirty();
 
-  const basicValid = () => name().trim().length > 0 && baseUrl().trim().length > 0;
+  const basicValid = () =>
+    isLocalMagpie()
+      ? name().trim().length > 0
+      : name().trim().length > 0 && baseUrl().trim().length > 0;
 
   const modelSummary = () => {
     const models = props.provider().models;
@@ -421,12 +458,23 @@ export function ProviderDetail(props: {
       const providerId = props.provider().id;
       let next: ProvidersSnapshot | null = null;
       if (basicDirty()) {
-        next = await props.catalog.updateProvider(
-          providerId,
-          name().trim(),
-          baseUrl().trim(),
-          protocol(),
-        );
+        if (isLocalMagpie()) {
+          next = await props.catalog.updateLocalMagpie(
+            providerId,
+            name().trim(),
+            magpieConfigDir().trim() || null,
+            magpieCacheDir().trim() || null,
+          );
+          magpieConfigDir.set("");
+          magpieCacheDir.set("");
+        } else {
+          next = await props.catalog.updateProvider(
+            providerId,
+            name().trim(),
+            baseUrl().trim(),
+            protocol(),
+          );
+        }
       }
       // One atomic write for every staged model; a stale draft stops here and
       // nothing on disk changes.
@@ -449,8 +497,23 @@ export function ProviderDetail(props: {
     name.set(p.name);
     baseUrl.set(p.baseUrl);
     protocol.set(p.protocol);
+    magpieConfigDir.set("");
+    magpieCacheDir.set("");
     draftModels.set({});
     saved.set(false);
+  };
+
+  const syncNow = async () => {
+    if (syncingMagpie() || busy()) return;
+    syncingMagpie.set(true);
+    actionError.set(null);
+    try {
+      props.onSnapshot(await props.catalog.syncLocalMagpie());
+    } catch (cause) {
+      actionError.set(errorText(cause));
+    } finally {
+      syncingMagpie.set(false);
+    }
   };
 
   const requestBack = () => {
@@ -715,6 +778,9 @@ export function ProviderDetail(props: {
             <Text role="header" class="truncate text-base font-semibold text-foreground">
               {props.provider().name}
             </Text>
+            <If when={isLocalMagpie()}>
+              <StatusBadge label={t("providers.localMagpie.badge")} />
+            </If>
             <Text class="shrink-0 font-mono text-xs text-muted-foreground">
               {props.provider().host}
             </Text>
@@ -750,9 +816,26 @@ export function ProviderDetail(props: {
         </If>
 
         <Surface class="gap-3 p-4">
-          <Text role="header" class="text-sm font-semibold text-foreground">
-            {t("providers.detail.basicTitle")}
-          </Text>
+          <View class="flex-row items-center justify-between gap-2">
+            <Text role="header" class="text-sm font-semibold text-foreground">
+              {t("providers.detail.basicTitle")}
+            </Text>
+            <If when={isLocalMagpie()}>
+              <Button
+                variant="secondary"
+                size="sm"
+                label={
+                  syncingMagpie()
+                    ? t("providers.localMagpie.syncing")
+                    : t("providers.localMagpie.syncNow")
+                }
+                testID="local-magpie-sync-now"
+                loading={syncingMagpie()}
+                disabled={busy()}
+                onPress={() => void syncNow()}
+              />
+            </If>
+          </View>
           <Field
             label={t("providers.fields.name")}
             value={name()}
@@ -763,28 +846,99 @@ export function ProviderDetail(props: {
               saved.set(false);
             }}
           />
-          <Field
-            label={t("providers.fields.baseUrl")}
-            value={baseUrl()}
-            placeholder={t("providers.fields.baseUrlPlaceholder")}
-            keyboardType="url"
-            testID="provider-detail-base-url"
-            onChange={(value) => {
-              baseUrl.set(value);
-              saved.set(false);
-            }}
-          />
-          <SelectField
-            label={t("providers.fields.protocol")}
-            accessibilityLabel={t("providers.fields.protocol")}
-            testID="provider-detail-protocol"
-            value={protocol()}
-            items={protocolOptions()}
-            onChange={(value) => {
-              protocol.set(value as ProtocolKind);
-              saved.set(false);
-            }}
-          />
+          <If when={!isLocalMagpie()}>
+            <Field
+              label={t("providers.fields.baseUrl")}
+              value={baseUrl()}
+              placeholder={t("providers.fields.baseUrlPlaceholder")}
+              keyboardType="url"
+              testID="provider-detail-base-url"
+              onChange={(value) => {
+                baseUrl.set(value);
+                saved.set(false);
+              }}
+            />
+            <SelectField
+              label={t("providers.fields.protocol")}
+              accessibilityLabel={t("providers.fields.protocol")}
+              testID="provider-detail-protocol"
+              value={protocol()}
+              items={protocolOptions()}
+              onChange={(value) => {
+                protocol.set(value as ProtocolKind);
+                saved.set(false);
+              }}
+            />
+          </If>
+          <If when={isLocalMagpie()}>
+            <View class="gap-2 rounded-(--radius) border border-border/70 bg-muted/30 p-3">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-muted-foreground">
+                  {t("providers.localMagpie.gatewayUrl")}
+                </Text>
+                <Text class="font-mono text-xs text-foreground">
+                  {props.provider().localMagpie?.gatewayUrl || props.provider().baseUrl}
+                </Text>
+              </View>
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-muted-foreground">
+                  {t("providers.localMagpie.monitoredConfigDir")}
+                </Text>
+                <Text class="truncate font-mono text-xs text-foreground">
+                  {props.provider().localMagpie?.configDir || "—"}
+                </Text>
+              </View>
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-muted-foreground">
+                  {t("providers.localMagpie.monitoredCacheDir")}
+                </Text>
+                <Text class="truncate font-mono text-xs text-foreground">
+                  {props.provider().localMagpie?.cacheDir || "—"}
+                </Text>
+              </View>
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="text-xs text-muted-foreground">
+                  {t("providers.localMagpie.lastSynced")}
+                </Text>
+                <Text class="text-xs text-foreground">
+                  {props.provider().localMagpie?.syncedAtMs
+                    ? new Date(props.provider().localMagpie!.syncedAtMs!).toLocaleTimeString()
+                    : t("providers.localMagpie.notSyncedYet")}
+                </Text>
+              </View>
+              <If when={props.provider().localMagpie?.error}>
+                <Text role="alert" class="text-xs text-warning">
+                  {props.provider().localMagpie?.error}
+                </Text>
+              </If>
+            </View>
+            <Field
+              label={t("providers.localMagpie.configDir")}
+              value={magpieConfigDir()}
+              placeholder={
+                props.provider().localMagpie?.configDir ||
+                t("providers.localMagpie.configDirPlaceholder")
+              }
+              testID="local-magpie-detail-config-dir"
+              onChange={(value) => {
+                magpieConfigDir.set(value);
+                saved.set(false);
+              }}
+            />
+            <Field
+              label={t("providers.localMagpie.cacheDir")}
+              value={magpieCacheDir()}
+              placeholder={
+                props.provider().localMagpie?.cacheDir ||
+                t("providers.localMagpie.cacheDirPlaceholder")
+              }
+              testID="local-magpie-detail-cache-dir"
+              onChange={(value) => {
+                magpieCacheDir.set(value);
+                saved.set(false);
+              }}
+            />
+          </If>
           <View class="flex-row items-center justify-between pt-1">
             <If when={saved()}>
               <Text class="text-xs text-success">{t("providers.detail.saved")}</Text>
@@ -817,50 +971,52 @@ export function ProviderDetail(props: {
           </View>
         </Surface>
 
-        <Surface class="gap-2 p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="min-w-0 flex-1 gap-0.5">
-              <Text role="header" class="text-sm font-semibold text-foreground">
-                {t("providers.keys.title")}
-              </Text>
-              <Text class="text-xs text-muted-foreground">
-                {t("providers.keys.roundRobinHint")}
-              </Text>
+        <If when={!isLocalMagpie()}>
+          <Surface class="gap-2 p-4">
+            <View class="flex-row items-center justify-between gap-3">
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text role="header" class="text-sm font-semibold text-foreground">
+                  {t("providers.keys.title")}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {t("providers.keys.roundRobinHint")}
+                </Text>
+              </View>
+              <Button
+                variant="secondary"
+                size="sm"
+                label={t("providers.keys.add")}
+                testID="provider-keys-add"
+                disabled={busy()}
+                onPress={openAddKey}
+              />
             </View>
-            <Button
-              variant="secondary"
-              size="sm"
-              label={t("providers.keys.add")}
-              testID="provider-keys-add"
-              disabled={busy()}
-              onPress={openAddKey}
-            />
-          </View>
-          <If when={props.provider().keys.length === 0}>
-            <Text class="py-2 text-xs text-muted-foreground">{t("providers.keys.empty")}</Text>
-          </If>
-          <View>
-            <Each of={props.provider().keys} key={(k) => k.id}>
-              {(k) => (
-                <KeyRow
-                  keyItem={k}
-                  masked={props.masked}
-                  busy={busy}
-                  onToggle={(enabled) =>
-                    void runAction(() =>
-                      props.catalog.setKeyEnabled(props.provider().id, k().id, enabled),
-                    )
-                  }
-                  onRemove={() =>
-                    void runAction(() =>
-                      props.catalog.removeKey(props.provider().id, k().id),
-                    )
-                  }
-                />
-              )}
-            </Each>
-          </View>
-        </Surface>
+            <If when={props.provider().keys.length === 0}>
+              <Text class="py-2 text-xs text-muted-foreground">{t("providers.keys.empty")}</Text>
+            </If>
+            <View>
+              <Each of={props.provider().keys} key={(k) => k.id}>
+                {(k) => (
+                  <KeyRow
+                    keyItem={k}
+                    masked={props.masked}
+                    busy={busy}
+                    onToggle={(enabled) =>
+                      void runAction(() =>
+                        props.catalog.setKeyEnabled(props.provider().id, k().id, enabled),
+                      )
+                    }
+                    onRemove={() =>
+                      void runAction(() =>
+                        props.catalog.removeKey(props.provider().id, k().id),
+                      )
+                    }
+                  />
+                )}
+              </Each>
+            </View>
+          </Surface>
+        </If>
 
         <Surface class="gap-2 p-4">
           <View class="flex-row items-center justify-between gap-3">
@@ -869,30 +1025,37 @@ export function ProviderDetail(props: {
                 {t("providers.models.title")}
               </Text>
               <Text class="text-xs text-muted-foreground">{modelSummary()}</Text>
+              <If when={isLocalMagpie()}>
+                <Text class="text-xs text-muted-foreground">
+                  {t("providers.localMagpie.modelsHint")}
+                </Text>
+              </If>
             </View>
-            <View class="shrink-0 flex-row items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                label={
-                  fetchingModels()
-                    ? t("providers.models.fetching")
-                    : t("providers.models.fetch")
-                }
-                testID="provider-models-fetch"
-                disabled={busy()}
-                loading={fetchingModels()}
-                onPress={() => void startFetchModels()}
-              />
-              <Button
-                variant="secondary"
-                size="sm"
-                label={t("providers.models.addManual")}
-                testID="provider-models-add"
-                disabled={busy()}
-                onPress={openAddModel}
-              />
-            </View>
+            <If when={!isLocalMagpie()}>
+              <View class="shrink-0 flex-row items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  label={
+                    fetchingModels()
+                      ? t("providers.models.fetching")
+                      : t("providers.models.fetch")
+                  }
+                  testID="provider-models-fetch"
+                  disabled={busy()}
+                  loading={fetchingModels()}
+                  onPress={() => void startFetchModels()}
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  label={t("providers.models.addManual")}
+                  testID="provider-models-add"
+                  disabled={busy()}
+                  onPress={openAddModel}
+                />
+              </View>
+            </If>
           </View>
           <If when={props.provider().models.length === 0}>
             <Text class="py-2 text-xs text-muted-foreground">{t("providers.models.empty")}</Text>
@@ -902,22 +1065,30 @@ export function ProviderDetail(props: {
               <Each of={modelGroups()} key={(group) => group.prefix || "other"}>
                 {(group) => (
                   <View class="min-w-0 max-w-full gap-2">
-                    <GroupHeading
-                      label={group().prefix || t("providers.group.other")}
-                      all={groupAllEnabled(group().models)}
-                      disabled={busy()}
-                      accessibilityLabel={t("providers.models.groupToggle", {
-                        group: group().prefix || t("providers.group.other"),
-                      })}
-                      testID={`provider-model-group-toggle-${group().prefix || "other"}`}
-                      onPress={() => void toggleGroupEnabled(group().models)}
-                    />
+                    <If when={isLocalMagpie()}>
+                      <Text class="min-h-7 px-1.5 text-xs font-medium text-muted-foreground">
+                        {group().prefix || t("providers.group.other")}
+                      </Text>
+                    </If>
+                    <If when={!isLocalMagpie()}>
+                      <GroupHeading
+                        label={group().prefix || t("providers.group.other")}
+                        all={groupAllEnabled(group().models)}
+                        disabled={busy()}
+                        accessibilityLabel={t("providers.models.groupToggle", {
+                          group: group().prefix || t("providers.group.other"),
+                        })}
+                        testID={`provider-model-group-toggle-${group().prefix || "other"}`}
+                        onPress={() => void toggleGroupEnabled(group().models)}
+                      />
+                    </If>
                     <View class="flex-row flex-wrap gap-1.5">
                       <Each of={group().models} key={(m) => m.id}>
                         {(m) => (
                           <ModelChip
                             model={() => effectiveModel(m())}
                             draft={() => draftModels()[m().id] !== undefined}
+                            readOnly={isLocalMagpie}
                             busy={busy}
                             testing={() => modelTests()[m().id]?.status === "testing"}
                             testResult={() => modelTests()[m().id] ?? null}
@@ -969,7 +1140,11 @@ export function ProviderDetail(props: {
       <Dialog
         open={modal()?.kind === "delete"}
         title={t("providers.detail.deleteTitle", { name: props.provider().name })}
-        description={t("providers.detail.deleteBody")}
+        description={
+          isLocalMagpie()
+            ? t("providers.localMagpie.deleteBody")
+            : t("providers.detail.deleteBody")
+        }
         cancelLabel={t("common.cancel")}
         confirmLabel={t("providers.detail.deleteConfirm")}
         confirmLoading={busy()}

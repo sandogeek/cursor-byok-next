@@ -5,6 +5,7 @@ mod bridge;
 mod client;
 mod detect;
 mod fetch;
+mod local_magpie;
 mod store;
 
 use std::sync::{Arc, OnceLock};
@@ -21,16 +22,20 @@ use crate::{
 
 pub use adapters::ProtocolKind;
 pub use bridge::{
-    CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, ModelDetectionView,
-    ProviderCreateResult, ProviderKeyView, ProviderModelView, Providers, ProvidersSnapshot,
+    CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, LocalMagpieStatusView,
+    ModelDetectionView, ProviderCreateResult, ProviderKeyView, ProviderModelView, Providers,
+    ProvidersSnapshot,
 };
 pub(crate) use fetch::FetchedModel;
+pub use store::ProviderKind;
 pub(crate) use store::{
-    AddModelInput, CustomProviderSnapshot, ModelHeader, ModelPrice, ModelPriceTier, ModelUpdate,
-    ProviderKeySnapshot, ProviderModelSnapshot, ProvidersSnapshotData, Toggle,
+    AddModelInput, CustomProviderSnapshot, LocalMagpieStatusSnapshot, ModelHeader, ModelPrice,
+    ModelPriceTier, ModelUpdate, ProviderKeySnapshot, ProviderModelSnapshot, ProvidersSnapshotData,
+    Toggle,
 };
 
 use client::HttpClients;
+use local_magpie::LocalMagpie;
 use store::Store;
 
 static SHARED_STORE: OnceLock<ProviderStore> = OnceLock::new();
@@ -48,6 +53,7 @@ pub(crate) fn shared_store() -> Result<ProviderStore> {
 pub struct ProviderStore {
     store: Arc<Store>,
     http: Arc<HttpClients>,
+    local_magpie: Arc<LocalMagpie>,
 }
 
 impl std::fmt::Debug for ProviderStore {
@@ -57,38 +63,107 @@ impl std::fmt::Debug for ProviderStore {
 }
 
 impl ProviderStore {
+    fn build(store: Store) -> Self {
+        let http = Arc::new(HttpClients::default());
+        let local_magpie = Arc::new(LocalMagpie::new(Arc::clone(&http)));
+        if let Some(config) = store.local_magpie_config() {
+            local_magpie.configure(Some(config));
+        }
+        Self {
+            store: Arc::new(store),
+            http,
+            local_magpie,
+        }
+    }
+
     /// Opens the managed custom providers store under `~/.cursor-byok-next/providers.json`.
     pub fn managed() -> Result<Self> {
-        Ok(Self {
-            store: Arc::new(Store::managed()?),
-            http: Arc::new(HttpClients::default()),
-        })
+        Ok(Self::build(Store::managed()?))
     }
 
     /// Opens a custom providers store at an explicit path (for tests).
     #[cfg(test)]
     pub(crate) fn at(path: std::path::PathBuf) -> Result<Self> {
-        Ok(Self {
-            store: Arc::new(Store::open(path)?),
-            http: Arc::new(HttpClients::default()),
-        })
+        Ok(Self::build(Store::open(path)?))
     }
 
     pub(crate) fn snapshot(&self) -> ProvidersSnapshotData {
-        self.store.snapshot()
+        let mut snapshot = self.store.snapshot();
+        for provider in &mut snapshot.providers {
+            if provider.kind == ProviderKind::LocalMagpie {
+                let (gateway_url, models, status) = self.local_magpie.snapshot_overlay();
+                provider.base_url.clone_from(&gateway_url);
+                provider.host = store::host_label(&gateway_url);
+                provider.models = models;
+                provider.local_magpie = Some(status);
+            }
+        }
+        snapshot
     }
 
     pub(crate) fn configured_models(&self) -> Vec<CatalogModel> {
-        self.store.configured_models()
+        let mut models = self.store.configured_models();
+        if let Some((name, true)) = self.store.local_magpie_meta() {
+            let (gateway_url, magpie_models) = self.local_magpie.models();
+            models.extend(magpie_models.iter().map(|model| {
+                store::catalog_model_from_snapshot(
+                    store::LOCAL_MAGPIE_PROVIDER_ID,
+                    &name,
+                    &gateway_url,
+                    model,
+                )
+            }));
+        }
+        models
     }
 
     pub(crate) fn model(&self, id: &str) -> Option<CatalogModel> {
-        self.store.model(id)
+        if let Some(found) = self.store.model(id) {
+            return Some(found);
+        }
+        let (provider_id, upstream_id) = store::parse_custom_model_id_parts(id)?;
+        if provider_id != store::LOCAL_MAGPIE_PROVIDER_ID {
+            return None;
+        }
+        let (name, true) = self.store.local_magpie_meta()? else {
+            return None;
+        };
+        let (gateway_url, model) = self.local_magpie.model_snapshot(upstream_id)?;
+        Some(store::catalog_model_from_snapshot(
+            store::LOCAL_MAGPIE_PROVIDER_ID,
+            &name,
+            &gateway_url,
+            &model,
+        ))
     }
 
     /// What a recorded call's model charges, when the model has a price.
     pub(crate) fn price(&self, model_hash: &str) -> Option<ModelPrice> {
-        self.store.price(model_hash)
+        if let Some(price) = self.store.price(model_hash) {
+            return Some(price);
+        }
+        let (provider_id, upstream_id) = store::parse_custom_model_id_parts(model_hash)?;
+        if provider_id != store::LOCAL_MAGPIE_PROVIDER_ID {
+            return None;
+        }
+        self.local_magpie.price(upstream_id)
+    }
+
+    fn resolve_call(&self, custom_id: &str) -> Result<store::ResolvedCallTarget> {
+        if let Some((provider_id, upstream_id)) = store::parse_custom_model_id_parts(custom_id)
+            && provider_id == store::LOCAL_MAGPIE_PROVIDER_ID
+        {
+            let Some((name, enabled)) = self.store.local_magpie_meta() else {
+                return Err(Error::NotFound(format!(
+                    "custom provider '{}' not found",
+                    store::LOCAL_MAGPIE_PROVIDER_ID
+                )));
+            };
+            return self
+                .local_magpie
+                .resolve_call(&name, Toggle::from(enabled), upstream_id);
+        }
+        self.store.resolve_call(custom_id)
     }
 
     pub(crate) fn stream_model(
@@ -97,9 +172,10 @@ impl ProviderStore {
         cancellation: CancellationToken,
         recorder: Option<CallRecorder>,
     ) -> ProviderStream {
-        client::stream_model(
-            Arc::clone(&self.store),
+        let target = self.resolve_call(&invocation.request.model.model_id);
+        client::stream_target(
             Arc::clone(&self.http),
+            target,
             invocation,
             cancellation,
             recorder,
@@ -134,16 +210,60 @@ impl ProviderStore {
             .update_provider(provider_id, name, base_url, protocol)
     }
 
+    pub(crate) async fn create_local_magpie(
+        &self,
+        name: Option<&str>,
+        config_dir: Option<&str>,
+        cache_dir: Option<&str>,
+    ) -> Result<(String, ProvidersSnapshotData)> {
+        let (provider_id, _) = self
+            .store
+            .create_local_magpie(name, config_dir, cache_dir)?;
+        if let Some(config) = self.store.local_magpie_config() {
+            self.local_magpie.configure(Some(config));
+        }
+        self.local_magpie.reload_now().await;
+        Ok((provider_id, self.snapshot()))
+    }
+
+    pub(crate) async fn update_local_magpie(
+        &self,
+        provider_id: &str,
+        name: &str,
+        config_dir: Option<&str>,
+        cache_dir: Option<&str>,
+    ) -> Result<ProvidersSnapshotData> {
+        self.store
+            .update_local_magpie(provider_id, name, config_dir, cache_dir)?;
+        if let Some(config) = self.store.local_magpie_config() {
+            self.local_magpie.configure(Some(config));
+        }
+        self.local_magpie.reload_now().await;
+        Ok(self.snapshot())
+    }
+
+    pub(crate) async fn sync_local_magpie(&self) -> Result<ProvidersSnapshotData> {
+        if self.store.local_magpie_config().is_some() {
+            self.local_magpie.reload_now().await;
+        }
+        Ok(self.snapshot())
+    }
+
     pub(crate) fn set_provider_enabled(
         &self,
         provider_id: &str,
         state: Toggle,
     ) -> Result<ProvidersSnapshotData> {
-        self.store.set_provider_enabled(provider_id, state)
+        self.store.set_provider_enabled(provider_id, state)?;
+        Ok(self.snapshot())
     }
 
     pub(crate) fn delete_provider(&self, provider_id: &str) -> Result<ProvidersSnapshotData> {
-        self.store.delete_provider(provider_id)
+        let snapshot = self.store.delete_provider(provider_id)?;
+        if provider_id == store::LOCAL_MAGPIE_PROVIDER_ID {
+            self.local_magpie.configure(None);
+        }
+        Ok(snapshot)
     }
 
     pub(crate) fn add_key(
@@ -252,7 +372,16 @@ impl ProviderStore {
         provider_id: &str,
         model_id: &str,
     ) -> Result<detect::Detection> {
-        let target = self.store.resolve_test(provider_id, model_id)?;
+        let target = if provider_id == store::LOCAL_MAGPIE_PROVIDER_ID {
+            if self.store.local_magpie_meta().is_none() {
+                return Err(Error::NotFound(format!(
+                    "custom provider '{provider_id}' not found"
+                )));
+            }
+            self.local_magpie.resolve_test(model_id)?
+        } else {
+            self.store.resolve_test(provider_id, model_id)?
+        };
         let url = Url::parse(&target.base_url)
             .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
         let client = self.http.probe_client_for(&url)?;

@@ -5,8 +5,9 @@ use nsh_core::prelude::*;
 use crate::{Error, Result};
 
 use super::{
-    AddModelInput, CustomProviderSnapshot, FetchedModel, ModelUpdate, ProviderKeySnapshot,
-    ProviderModelSnapshot, ProviderStore, ProvidersSnapshotData, Toggle, adapters::ProtocolKind,
+    AddModelInput, CustomProviderSnapshot, FetchedModel, LocalMagpieStatusSnapshot, ModelUpdate,
+    ProviderKeySnapshot, ProviderKind, ProviderModelSnapshot, ProviderStore, ProvidersSnapshotData,
+    Toggle, adapters::ProtocolKind,
 };
 
 /// Redacted API key summary mirrored to TSX.
@@ -131,17 +132,41 @@ impl From<ProviderModelSnapshot> for ProviderModelView {
     }
 }
 
+/// Live sync state for the special `LocalMagpie` provider.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct LocalMagpieStatusView {
+    pub config_dir: String,
+    pub cache_dir: String,
+    pub gateway_url: String,
+    pub synced_at_ms: Option<i64>,
+    pub error: Option<String>,
+}
+
+impl From<LocalMagpieStatusSnapshot> for LocalMagpieStatusView {
+    fn from(value: LocalMagpieStatusSnapshot) -> Self {
+        Self {
+            config_dir: value.config_dir,
+            cache_dir: value.cache_dir,
+            gateway_url: value.gateway_url,
+            synced_at_ms: value.synced_at_ms,
+            error: value.error,
+        }
+    }
+}
+
 /// Custom provider summary mirrored to TSX.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct CustomProviderView {
     pub id: String,
     pub name: String,
+    pub kind: ProviderKind,
     pub base_url: String,
     pub host: String,
     pub protocol: ProtocolKind,
     pub enabled: bool,
     pub keys: Vec<ProviderKeyView>,
     pub models: Vec<ProviderModelView>,
+    pub local_magpie: Option<LocalMagpieStatusView>,
 }
 
 impl From<CustomProviderSnapshot> for CustomProviderView {
@@ -149,12 +174,14 @@ impl From<CustomProviderSnapshot> for CustomProviderView {
         Self {
             id: value.id,
             name: value.name,
+            kind: value.kind,
             base_url: value.base_url,
             host: value.host,
             protocol: value.protocol,
             enabled: value.enabled,
             keys: value.keys.into_iter().map(Into::into).collect(),
             models: value.models.into_iter().map(Into::into).collect(),
+            local_magpie: value.local_magpie.map(Into::into),
         }
     }
 }
@@ -331,6 +358,49 @@ impl Providers {
             provider_id,
             snapshot: snapshot.into(),
         })
+    }
+
+    /// Creates the special read-only Local Magpie provider that watches Magpie's local files.
+    pub async fn create_local_magpie(
+        this: Instance<Self>,
+        name: Option<String>,
+        config_dir: Option<String>,
+        cache_dir: Option<String>,
+    ) -> Result<ProviderCreateResult, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        let (provider_id, snapshot) = store
+            .create_local_magpie(name.as_deref(), config_dir.as_deref(), cache_dir.as_deref())
+            .await?;
+        Ok(ProviderCreateResult {
+            provider_id,
+            snapshot: snapshot.into(),
+        })
+    }
+
+    /// Updates Local Magpie's display name or optional Magpie directory overrides.
+    pub async fn update_local_magpie(
+        this: Instance<Self>,
+        provider_id: String,
+        name: String,
+        config_dir: Option<String>,
+        cache_dir: Option<String>,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        store
+            .update_local_magpie(
+                &provider_id,
+                &name,
+                config_dir.as_deref(),
+                cache_dir.as_deref(),
+            )
+            .await
+            .map(Into::into)
+    }
+
+    /// Triggers an immediate rescan of Local Magpie's files (with gateway fallback).
+    pub async fn sync_local_magpie(this: Instance<Self>) -> Result<ProvidersSnapshot, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        store.sync_local_magpie().await.map(Into::into)
     }
 
     /// Updates a custom provider's name, base URL, and default protocol.

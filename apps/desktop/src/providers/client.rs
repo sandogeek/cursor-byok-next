@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     adapters::{self, ProtocolKind},
-    store::Store,
+    store::ResolvedCallTarget,
 };
 
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -148,15 +148,15 @@ pub(crate) fn resolve_models_url(base_url: &str) -> Result<String> {
     }
 }
 
-pub(super) fn stream_model(
-    store: Arc<Store>,
+pub(super) fn stream_target(
     http: Arc<HttpClients>,
+    target: Result<ResolvedCallTarget>,
     mut invocation: ModelInvocation,
     cancellation: CancellationToken,
     recorder: Option<CallRecorder>,
 ) -> ProviderStream {
     Box::pin(async_stream::try_stream! {
-        let target = store.resolve_call(&invocation.request.model.model_id)?;
+        let target = target?;
         let endpoint = resolve_endpoint(&target.base_url, target.protocol)?;
         let url = Url::parse(&endpoint)
             .map_err(|error| Error::Config(format!("invalid provider endpoint URL: {error}")))?;

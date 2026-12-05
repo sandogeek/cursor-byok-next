@@ -40,9 +40,9 @@ use self::harness::{
     IntegrationState as HarnessIntegration,
 };
 pub use self::providers::{
-    CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, ModelDetectionView,
-    ProtocolKind, ProviderCreateResult, ProviderKeyView, ProviderModelView, Providers,
-    ProvidersSnapshot,
+    CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, LocalMagpieStatusView,
+    ModelDetectionView, ProtocolKind, ProviderCreateResult, ProviderKeyView, ProviderKind,
+    ProviderModelView, Providers, ProvidersSnapshot,
 };
 
 /// The crate's UI set (`nsh.json` `"rust"`).

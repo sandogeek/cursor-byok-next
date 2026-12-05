@@ -218,6 +218,7 @@ function options(
             {
               id: providerId,
               name,
+              kind: "custom",
               baseUrl,
               host: hostOf(baseUrl),
               protocol,
@@ -227,6 +228,92 @@ function options(
             },
           ];
           return { providerId, snapshot: providerSnap() };
+        },
+        "providers.createLocalMagpie": ({
+          name,
+          configDir,
+          cacheDir,
+        }: {
+          name?: string | null;
+          configDir?: string | null;
+          cacheDir?: string | null;
+        }) => {
+          if (providerList.some((p) => p.kind === "local-magpie")) {
+            throw new Error("Local Magpie provider already exists");
+          }
+          calls.push("createLocalMagpie");
+          const resolvedConfig = configDir?.trim() || "/Users/test/.config/magpie";
+          const resolvedCache = cacheDir?.trim() || "/Users/test/.cache/magpie";
+          providerList = [
+            ...providerList,
+            {
+              id: "local-magpie",
+              name: name?.trim() || "Local Magpie",
+              kind: "local-magpie",
+              baseUrl: "http://127.0.0.1:3425",
+              host: "127.0.0.1:3425",
+              protocol: "openai-chat",
+              enabled: true,
+              keys: [],
+              models: [
+                {
+                  id: "aihub-openai/gpt-6-astra",
+                  displayName: "GPT-6 Astra · aihub-openai",
+                  protocol: "openai-responses",
+                  images: true,
+                  maxOutputTokens: 128_000,
+                  contextWindow: 922_000,
+                  price: null,
+                  efforts: null,
+                  fast: true,
+                  systemPrompt: null,
+                  headers: [],
+                  enabled: true,
+                },
+              ],
+              localMagpie: {
+                configDir: resolvedConfig,
+                cacheDir: resolvedCache,
+                gatewayUrl: "http://127.0.0.1:3425",
+                syncedAtMs: 1_700_000_000_000,
+                error: null,
+              },
+            },
+          ];
+          return { providerId: "local-magpie", snapshot: providerSnap() };
+        },
+        "providers.updateLocalMagpie": ({
+          providerId,
+          name,
+          configDir,
+          cacheDir,
+        }: {
+          providerId: string;
+          name: string;
+          configDir?: string | null;
+          cacheDir?: string | null;
+        }) => {
+          calls.push(`updateLocalMagpie:${providerId}`);
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? {
+                ...p,
+                name,
+                localMagpie: p.localMagpie
+                  ? {
+                    ...p.localMagpie,
+                    configDir: configDir?.trim() || p.localMagpie.configDir,
+                    cacheDir: cacheDir?.trim() || p.localMagpie.cacheDir,
+                  }
+                  : null,
+              }
+              : p,
+          );
+          return providerSnap();
+        },
+        "providers.syncLocalMagpie": () => {
+          calls.push("syncLocalMagpie");
+          return providerSnap();
         },
         "providers.updateProvider": ({
           providerId,
@@ -1261,6 +1348,7 @@ test("自定义供应商详情支持多密钥添加、启用开关与移除", as
     {
       id: "p-seed",
       name: "runToken",
+      kind: "custom",
       baseUrl: "https://www.runtoken.ai/v1",
       host: "www.runtoken.ai",
       protocol: "openai-chat",
@@ -1296,6 +1384,7 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
     {
       id: "p-fetch",
       name: "multi-gateway",
+      kind: "custom",
       baseUrl: "https://gateway.example.com/v1",
       host: "gateway.example.com",
       protocol: "openai-chat",
@@ -1366,6 +1455,7 @@ test("供应商模型目录点组名可整组启用与停用", async () => {
     {
       id: "p-group",
       name: "group-gateway",
+      kind: "custom",
       baseUrl: "https://group.example.com/v1",
       host: "group.example.com",
       protocol: "openai-chat",
@@ -1414,6 +1504,7 @@ test("供应商模型列表按 id 前缀分组，超过上限时折叠并可展�
     {
       id: "p-fold",
       name: "fold-gateway",
+      kind: "custom",
       baseUrl: "https://fold.example.com/v1",
       host: "fold.example.com",
       protocol: "openai-chat",
@@ -1445,6 +1536,7 @@ test("供应商列表支持搜索、打码、折叠已关闭分区与删除确�
     {
       id: "p-active",
       name: "alpha-ai",
+      kind: "custom",
       baseUrl: "https://alpha.example.com/v1",
       host: "alpha.example.com",
       protocol: "openai-chat",
@@ -1455,6 +1547,7 @@ test("供应商列表支持搜索、打码、折叠已关闭分区与删除确�
     {
       id: "p-off",
       name: "beta-off",
+      kind: "custom",
       baseUrl: "https://beta.example.com/v1",
       host: "beta.example.com",
       protocol: "anthropic",
@@ -1502,6 +1595,7 @@ test("模型行右键菜单提供测试、复制、图片开关与模型设置�
     {
       id: "p-menu",
       name: "menu-gateway",
+      kind: "custom",
       baseUrl: "https://menu.example.com/v1",
       host: "menu.example.com",
       protocol: "openai-chat",
@@ -1589,4 +1683,58 @@ test("模型行右键菜单提供测试、复制、图片开关与模型设置�
   await app.press("id:provider-detail-back");
   await app.press("放弃");
   await app.waitUntil(() => !app.texts().includes("删除供应商"));
+});
+
+test("可添加 Local Magpie 并在只读详情页同步、测试与复制模型，不可修改导入模型", async () => {
+  const calls: string[] = [];
+  const clipboard: string[] = [];
+  const setup: OpenOptions = options(ready, calls, emptyCalls, []);
+  setup.modules = {
+    nsh: {
+      "Clipboard.writeText": async (text: string) => {
+        clipboard.push(text);
+        return "requested";
+      },
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+
+  await app.press("id:providers-add-open");
+  await app.waitUntil(() => app.texts().includes("类型"));
+  await app.press("id:provider-add-kind-local-magpie");
+  await app.waitUntil(() => app.texts().includes("Magpie 配置目录（可选）"));
+  await app.press("id:provider-add-submit");
+
+  await app.waitUntil(() => calls.includes("createLocalMagpie"));
+  await app.waitUntil(() => app.texts().includes("本地同步"));
+  expect(app.texts()).toContain("模型由本地 Magpie 实时同步到内存，不支持修改、开关或删除。");
+  expect(app.texts()).not.toContain("API 密钥");
+  expect(app.texts()).not.toContain("拉取模型");
+  expect(app.texts()).not.toContain("手动添加");
+
+  // 点击芯片不触发启停修改；右键菜单只保留测试与复制 ID。
+  await app.press("id:provider-model-row-aihub-openai/gpt-6-astra");
+  expect(calls.filter((call) => call.startsWith("setModelEnabled"))).toEqual([]);
+
+  await app.rightClick("id:provider-model-row-aihub-openai/gpt-6-astra");
+  await app.waitUntil(() => app.texts().includes("测试此模型"));
+  expect(app.texts()).toContain("复制模型 ID");
+  expect(app.texts()).not.toContain("模型设置…");
+  expect(app.texts()).not.toContain("移除模型");
+  expect(app.texts()).not.toContain("关闭图片输入");
+
+  await app.press("复制模型 ID");
+  expect(clipboard).toEqual(["aihub-openai/gpt-6-astra"]);
+
+  await app.press("id:local-magpie-sync-now");
+  await app.waitUntil(() => calls.includes("syncLocalMagpie"));
+
+  // 返回列表页后，列表行展示本地同步徽标；再次打开添加弹窗会阻止重复添加。
+  await app.press("id:provider-detail-back");
+  await app.waitUntil(() => app.texts().includes("已同步"));
+  await app.press("id:providers-add-open");
+  await app.waitUntil(() => app.texts().includes("类型"));
+  await app.press("id:provider-add-kind-local-magpie");
+  await app.waitUntil(() => app.texts().includes("已添加 Local Magpie，仅支持存在一个实例。"));
 });

@@ -33,6 +33,10 @@ providers:
     open: Add provider
     title: Custom provider
     submit: Add
+    kind:
+      label: Type
+      custom: Custom provider
+      localMagpie: Local Magpie
     detect: Detect APIs
     detecting: Asking each API…
     detectModel: model to try · empty picks one from the vendor's list
@@ -203,6 +207,26 @@ providers:
       maxOutputTokens: Max output tokens (optional)
       maxOutputTokensPlaceholder: Unlimited
       save: Save model
+  localMagpie:
+    badge: Local sync
+    readOnlyTag: Read-only sync
+    synced: Synced
+    syncing: Syncing…
+    syncNow: Sync now
+    notSyncedYet: Waiting to sync
+    errorShort: Sync error
+    addHint: Watches local Magpie model storage files and syncs them into memory. Imported models are read-only and cannot be modified here.
+    alreadyExists: Local Magpie is already added. Only one instance is supported.
+    configDir: Magpie config dir (optional)
+    configDirPlaceholder: Leave blank to auto-detect ~/.config/magpie
+    cacheDir: Magpie cache dir (optional)
+    cacheDirPlaceholder: Leave blank to auto-detect ~/.cache/magpie
+    gatewayUrl: Local gateway URL
+    monitoredConfigDir: Config directory
+    monitoredCacheDir: Cache directory
+    lastSynced: Last synced
+    modelsHint: Models are synced live into memory from local Magpie and cannot be edited, toggled, or removed.
+    deleteBody: Removes the sync connection to local Magpie without changing Magpie's own files.
 
 language:
   system: Follow system
