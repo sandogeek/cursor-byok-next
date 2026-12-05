@@ -298,7 +298,7 @@ calls:
     status: Could not read call records
     detail: Could not read the call details
   loading: Reading call records…
-  empty: No Magpie calls yet. They appear here after Cursor uses a local model.
+  empty: No call records yet. Each call appears here once Cursor makes model requests through this app.
   view: View details
   viewNamed: View details for %{name}
   none: —
@@ -524,5 +524,5 @@ settings:
       confirm: Delete details
     all:
       title: Clear every call record?
-      body: Deletes every Magpie call summary, request, and response this app saved. Official Cursor records are not stored here.
+      body: Deletes every call summary, request, and response this app saved. Official Cursor records are not stored here.
       confirm: Delete all records

@@ -1016,14 +1016,14 @@ test("数据概览页显示用量与时间范围", async () => {
 test("调用详细空状态与英文文案", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.press("调用详细");
-  expect(app.texts()).toContain("还没有 Magpie 调用。Cursor 走本地模型后会出现在这里。");
+  expect(app.texts()).toContain("还没有调用记录。Cursor 通过本应用调用模型后，每次调用都会显示在这里。");
   await app.press("系统设置");
   expect(app.enabled("清空详情")).toBe(false);
   expect(app.enabled("清空全部")).toBe(false);
   await app.press("id:settings-language");
   await app.press("English");
   await app.press("Calls");
-  expect(app.texts()).toContain("No Magpie calls yet. They appear here after Cursor uses a local model.");
+  expect(app.texts()).toContain("No call records yet. Each call appears here once Cursor makes model requests through this app.");
 });
 
 test("macOS 关闭最后一个窗口时自动隐藏 Dock 图标，最小化保留且重开恢复", async () => {
