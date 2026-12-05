@@ -181,6 +181,12 @@ runtoken ✓
 
 验证：`cargo test -p nsh-app-cursor-byok-next --lib providers::` 新增 `reads_the_capabilities_a_model_list_advertises`（窗口/输出/图片/价格/协议/档位）、`keeps_only_the_effort_depths_the_picker_knows_and_single_protocols`（档位过滤、单/多协议、无 fast）；`App.test.tsx` 新增「添加供应商时把 /models 的上下文与显示名预填进模型」。图片与协议预填由上述 Rust 单测覆盖（芯片上不再显示徽标）。`cargo clippy`、`deslop-please`、`nsh check`、`nsh test` 全绿。
 
+## 模型显示名不再拼供应商名（2026-12-05）
+
+Cursor 的模型选择器已经按 vendor（`CatalogModel::provider_type`，即供应商名）分组，模型标签再拼一遍供应商名只会把标签写成 `DeepSeek-V4.1-Flash-1017 · CodeArts · magpie`（前两段来自上游 `/models` 的显示名，最后一段是应用拼的）。现在 `providers/store.rs::catalog_model` 只取模型自己的显示名，空则回退 `id`，不再追加 ` · <provider.name>`；`vendor` 仍按原样单独传给选择器，所以不同供应商下的同名模型在分组上依旧分得开。上游显示名自带厂商后缀（如 `… · CodeArts`）时原样保留。
+
+验证：`providers::` 的目录断言改为 `GPT-5`，`backend::catalog` 的 `available_models_includes_enabled_custom_provider_models` 同步为 `GPT-5`。Cursor 侧读取的是现算的 `AvailableModels`，重启应用（重新接管）后选择器即显示新标签。
+
 ## 关键不变量
 
 1. **凭据原子持久化与 `0o600` 权限**：自定义供应商配置落盘到 `~/.cursor-byok-next/providers.json`，经 `storage::write_with_mode(..., 0o600)` 临时文件写入后原子替换；文件大小上限 16 MiB。

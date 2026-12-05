@@ -1307,7 +1307,9 @@ fn catalog_model(provider: &CustomProviderRecord, model: &CustomModelRecord) -> 
     CatalogModel {
         id: custom_model_id(&provider.id, &model.id),
         model_id: model.id.clone(),
-        display_name: format!("{label} · {}", provider.name),
+        // The picker already groups by vendor, so the model label stays the
+        // model's own display name: no provider suffix ("… · magpie").
+        display_name: label.to_owned(),
         description: Some(format!(
             "{} ({})",
             provider.name,
@@ -1426,7 +1428,7 @@ mod tests {
         let catalog = reopened.configured_models();
         assert_eq!(catalog.len(), 1);
         assert_eq!(catalog[0].id, full_id);
-        assert_eq!(catalog[0].display_name, "GPT-5 · aihub-openai");
+        assert_eq!(catalog[0].display_name, "GPT-5");
     }
 
     #[test]

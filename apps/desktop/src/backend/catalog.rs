@@ -952,11 +952,8 @@ mod tests {
             .unwrap();
 
         let combined = providers.configured_models();
-        assert!(
-            combined
-                .iter()
-                .any(|model| model.id == format!("custom:{pid}/gpt-5")
-                    && model.display_name == "GPT-5 · aihub")
-        );
+        assert!(combined.iter().any(
+            |model| model.id == format!("custom:{pid}/gpt-5") && model.display_name == "GPT-5"
+        ));
     }
 }
