@@ -5,6 +5,7 @@ import type {
   CallRecord,
   CallsSnapshot,
   CustomProviderView,
+  DetectionView,
   FetchedModelView,
   HarnessState,
   PluginPackagePreview,
@@ -517,10 +518,16 @@ function options(
         }) => {
           const incoming = JSON.parse(modelsJson) as Array<{
             id: string;
-            display_name?: string;
+            displayName?: string | null;
             protocol?: ProtocolKind | null;
             images?: boolean;
-            max_output_tokens?: number | null;
+            maxOutputTokens?: number | null;
+            contextWindow?: number | null;
+            price?: ProviderModelView["price"];
+            efforts?: string[] | null;
+            fast?: boolean;
+            systemPrompt?: string | null;
+            headers?: ProviderModelView["headers"];
           }>;
           providerList = providerList.map((p) => {
             if (p.id !== providerId) return p;
@@ -529,10 +536,16 @@ function options(
               if (!nextModels.some((m) => m.id === item.id)) {
                 nextModels.push({
                   id: item.id,
-                  displayName: item.display_name?.trim() || item.id,
+                  displayName: item.displayName?.trim() || item.id,
                   protocol: item.protocol ?? null,
                   images: Boolean(item.images),
-                  maxOutputTokens: item.max_output_tokens ?? null,
+                  maxOutputTokens: item.maxOutputTokens ?? null,
+                  contextWindow: item.contextWindow ?? null,
+                  price: item.price ?? null,
+                  efforts: item.efforts ?? null,
+                  fast: item.fast ?? true,
+                  systemPrompt: item.systemPrompt ?? null,
+                  headers: item.headers ?? [],
                   enabled: true,
                 });
               }
@@ -541,40 +554,45 @@ function options(
           });
           return providerSnap();
         },
-        "providers.updateModel": ({
+        "providers.updateModels": ({
           providerId,
-          modelId,
-          displayName,
-          protocol,
-          images,
-          maxOutputTokens,
+          updatesJson,
         }: {
           providerId: string;
-          modelId: string;
-          displayName: string;
-          protocol: ProtocolKind | null;
-          images: boolean;
-          maxOutputTokens?: number | null;
+          updatesJson: string;
         }) => {
+          calls.push(`updateModels:${providerId}`);
+          const updates = JSON.parse(updatesJson) as ProviderModelView[];
           providerList = providerList.map((p) =>
             p.id === providerId
               ? {
                 ...p,
-                models: p.models.map((m) =>
-                  m.id === modelId
-                    ? {
-                      ...m,
-                      displayName,
-                      protocol,
-                      images,
-                      maxOutputTokens: maxOutputTokens ?? null,
-                    }
-                    : m,
-                ),
+                models: p.models.map((m) => {
+                  const update = updates.find((item) => item.id === m.id);
+                  return update ? { ...m, ...update } : m;
+                }),
               }
               : p,
           );
           return providerSnap();
+        },
+        "providers.testModel": ({
+          providerId,
+          modelId,
+        }: {
+          providerId: string;
+          modelId: string;
+        }) => {
+          calls.push(`testModel:${providerId}:${modelId}`);
+          return {
+            protocol: "openai-chat",
+            ok: true,
+            status: 200,
+            error: "",
+            ms: 120,
+            base: "",
+            model: modelId,
+          } as DetectionView;
         },
         "providers.setModelEnabled": ({
           providerId,
@@ -612,6 +630,25 @@ function options(
           return providerSnap();
         },
         "providers.fetchModels": () => fetchedCatalog,
+        "providers.testPreviewModel": ({
+          model,
+        }: {
+          baseUrl: string;
+          apiKey: string;
+          protocol: ProtocolKind;
+          model: string;
+        }) => {
+          calls.push(`testPreviewModel:${model}`);
+          return {
+            protocol: "openai-chat",
+            ok: true,
+            status: 200,
+            error: "",
+            ms: 120,
+            base: "",
+            model,
+          } as DetectionView;
+        },
         "providers.previewModels": () => fetchedCatalog,
         "providers.detectProtocols": () => [],
         "providers.detectModels": () => ({ models: [], results: [] }),
@@ -2440,6 +2477,64 @@ test("添加自定义供应商时空表单可直接关闭，已输入内容关�
   expect(app.texts()).not.toContain("检测协议");
 });
 
+test("添加供应商的候选模型右键菜单可测试、复制、暂存图片与模型设置", async () => {
+  const calls: string[] = [];
+  const clipboard: string[] = [];
+  const fetched: FetchedModelView[] = [
+    { id: "gpt-5", displayName: "GPT-5" },
+    { id: "claude-opus-4", displayName: "Claude Opus 4" },
+  ];
+  const setup: OpenOptions = options(ready, calls, undefined, emptyCalls, [], fetched);
+  setup.modules = {
+    nsh: {
+      "Clipboard.writeText": async (text: string) => {
+        clipboard.push(text);
+        return "requested";
+      },
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+  await app.press("id:providers-add-open");
+  await app.type("id:provider-add-name", "menu-add");
+  await app.type("id:provider-add-base-url", "https://menu.example.com/v1");
+  await app.press("id:provider-add-fetch-models");
+  await app.waitUntil(() => app.texts().includes("已选 0 / 2"));
+
+  await app.rightClick("id:provider-add-fetch-chip-gpt-5");
+  await app.waitUntil(() => app.texts().includes("测试此模型"));
+  expect(app.texts()).toContain("复制模型 ID");
+  expect(app.texts()).toContain("开启图片输入");
+  expect(app.texts()).toContain("模型设置…");
+  await app.press("复制模型 ID");
+  expect(clipboard).toEqual(["gpt-5"]);
+
+  await app.rightClick("id:provider-add-fetch-chip-gpt-5");
+  await app.press("测试此模型");
+  await app.waitUntil(() => app.texts().includes("120 ms"));
+  expect(calls).toContain("testPreviewModel:gpt-5");
+
+  await app.rightClick("id:provider-add-fetch-chip-gpt-5");
+  await app.press("开启图片输入");
+  await app.waitUntil(() => app.texts().includes("图片"));
+
+  await app.rightClick("id:provider-add-fetch-chip-gpt-5");
+  await app.press("模型设置…");
+  await app.waitUntil(() => app.texts().includes("模型设置"));
+  await app.clear("id:model-settings-name");
+  await app.type("id:model-settings-name", "GPT-5 Custom");
+  await app.type("id:model-settings-price-input", "1");
+  await app.press("保存模型");
+  await app.waitUntil(() => !app.texts().includes("模型设置"));
+
+  await app.press("id:provider-add-fetch-chip-gpt-5");
+  await app.waitUntil(() => app.texts().includes("已选 1 / 2"));
+  await app.press("id:provider-add-submit");
+  await app.waitUntil(() => app.texts().includes("基本信息"));
+  expect(app.texts()).toContain("GPT-5 Custom");
+  expect(app.texts()).toContain("图片");
+});
+
 test("创建自定义供应商后进入详情页、展示脱敏密钥并支持保存基本配置", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
@@ -2513,7 +2608,7 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
       protocol: "openai-chat",
       enabled: true,
       keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-1...zzzz", enabled: true }],
-      models: [{ id: "gpt-existing", displayName: "GPT Existing", protocol: null, images: false, maxOutputTokens: null, enabled: true }],
+      models: [{ id: "gpt-existing", displayName: "GPT Existing", protocol: null, images: false, maxOutputTokens: null, contextWindow: null, price: null, efforts: null, fast: true, systemPrompt: null, headers: [], enabled: true }],
     },
   ];
   const fetched: FetchedModelView[] = [
@@ -2548,12 +2643,64 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
 
   await app.waitUntil(() => app.texts().includes("3 / 3 已启用"));
   expect(app.texts()).toContain("图片");
+  expect(app.texts()).toContain("Anthropic");
+  expect(app.texts()).toContain("OpenAI");
 
-  await app.press("id:provider-model-edit-claude-sonnet-4");
-  await app.press("id:provider-model-protocol");
+  await app.rightClick("id:provider-model-row-claude-sonnet-4");
+  await app.press("模型设置…");
+  await app.press("id:model-settings-protocol");
   await app.press("Anthropic 兼容");
   await app.press("保存模型");
-  await app.waitUntil(() => app.texts().includes("Anthropic 兼容"));
+  await app.waitUntil(() => app.texts().includes("未保存"));
+  expect(app.texts()).toContain("Anthropic 兼容");
+  await app.press("id:provider-detail-save");
+  await app.waitUntil(() => !app.texts().includes("未保存"));
+  expect(app.texts()).toContain("Anthropic 兼容");
+});
+
+test("供应商模型列表按厂商分组，超过上限时折叠并可展开", async () => {
+  const models = Array.from({ length: 15 }, (_, index) => ({
+    id: `codearts/deepseek-model-${index}`,
+    displayName: `DeepSeek Model ${index}`,
+    protocol: null,
+    images: false,
+    maxOutputTokens: null,
+    contextWindow: null,
+    price: null,
+    efforts: null,
+    fast: true,
+    systemPrompt: null,
+    headers: [],
+    enabled: true,
+  }));
+  const seed: CustomProviderView[] = [
+    {
+      id: "p-fold",
+      name: "fold-gateway",
+      baseUrl: "https://fold.example.com/v1",
+      host: "fold.example.com",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-f...aaaa", enabled: true }],
+      models,
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], undefined, emptyCalls, seed));
+  await app.waitUntil(() => app.texts().includes("fold-gateway"));
+  await app.press("id:provider-row-p-fold");
+  await app.waitUntil(() => app.texts().includes("15 / 15 已启用"));
+  expect(app.texts()).toContain("DeepSeek");
+  expect(app.texts()).toContain("显示其余 3 个");
+  expect(app.texts()).not.toContain("DeepSeek Model 14");
+
+  await app.press("id:provider-models-expand");
+  await app.waitUntil(() => app.texts().includes("DeepSeek Model 14"));
+  expect(app.texts()).toContain("收起");
+  expect(app.texts()).not.toContain("显示其余 3 个");
+
+  await app.press("id:provider-models-collapse");
+  await app.waitUntil(() => app.texts().includes("显示其余 3 个"));
+  expect(app.texts()).not.toContain("DeepSeek Model 14");
 });
 
 test("供应商列表支持搜索、打码、折叠已关闭分区与删除确认", async () => {
@@ -2566,7 +2713,7 @@ test("供应商列表支持搜索、打码、折叠已关闭分区与删除确�
       protocol: "openai-chat",
       enabled: true,
       keys: [{ id: "k-1", label: "主密钥", maskedSecret: "sk-a...1111", enabled: true }],
-      models: [{ id: "m-1", displayName: "Model 1", protocol: null, images: false, maxOutputTokens: null, enabled: true }],
+      models: [{ id: "m-1", displayName: "Model 1", protocol: null, images: false, maxOutputTokens: null, contextWindow: null, price: null, efforts: null, fast: true, systemPrompt: null, headers: [], enabled: true }],
     },
     {
       id: "p-off",
@@ -2609,4 +2756,100 @@ test("供应商列表支持搜索、打码、折叠已关闭分区与删除确�
   await app.press("确认删除");
   await app.waitUntil(() => app.texts().includes("已关闭的供应商 1"));
   expect(app.texts()).not.toContain("alpha-ai");
+});
+
+test("模型行右键菜单提供测试、复制、图片开关与模型设置，改动先暂存再一次性保存", async () => {
+  const calls: string[] = [];
+  const clipboard: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "p-menu",
+      name: "menu-gateway",
+      baseUrl: "https://menu.example.com/v1",
+      host: "menu.example.com",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-m...aaaa", enabled: true }],
+      models: [{
+        id: "gpt-5",
+        displayName: "GPT-5",
+        protocol: null,
+        images: true,
+        maxOutputTokens: null,
+        contextWindow: 1_000_000,
+        price: null,
+        efforts: null,
+        fast: true,
+        systemPrompt: null,
+        headers: [],
+        enabled: true,
+      }],
+    },
+  ];
+  const setup: OpenOptions = options(ready, calls, undefined, emptyCalls, seed);
+  setup.modules = {
+    nsh: {
+      "Clipboard.writeText": async (text: string) => {
+        clipboard.push(text);
+        return "requested";
+      },
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.waitUntil(() => app.texts().includes("menu-gateway"));
+  await app.press("id:provider-row-p-menu");
+  await app.waitUntil(() => app.texts().includes("1 / 1 已启用"));
+  expect(app.texts()).toContain("1.0M");
+
+  await app.rightClick("id:provider-model-row-gpt-5");
+  await app.waitUntil(() => app.texts().includes("关闭图片输入"));
+  expect(app.texts()).toContain("测试此模型");
+  expect(app.texts()).toContain("复制模型 ID");
+  expect(app.texts()).toContain("模型设置…");
+  expect(app.texts()).toContain("移除模型");
+
+  await app.press("复制模型 ID");
+  expect(clipboard).toEqual(["gpt-5"]);
+
+  await app.rightClick("id:provider-model-row-gpt-5");
+  await app.press("关闭图片输入");
+  await app.waitUntil(() => app.texts().includes("未保存"));
+  expect(app.texts()).not.toContain("图片");
+  expect(calls).not.toContain("updateModels:p-menu");
+
+  await app.press("id:provider-detail-save");
+  await app.waitUntil(() => calls.includes("updateModels:p-menu"));
+  await app.waitUntil(() => !app.texts().includes("未保存"));
+  expect(app.texts()).not.toContain("图片");
+
+  await app.rightClick("id:provider-model-row-gpt-5");
+  await app.press("测试此模型");
+  await app.waitUntil(() => app.texts().includes("120 ms"));
+  expect(calls).toContain("testModel:p-menu:gpt-5");
+
+  await app.rightClick("id:provider-model-row-gpt-5");
+  await app.press("模型设置…");
+  await app.waitUntil(() => app.texts().includes("模型设置"));
+  await app.clear("id:model-settings-name");
+  await app.type("id:model-settings-name", "GPT-5 Turbo");
+  await app.press("保存模型");
+  await app.waitUntil(() => app.texts().includes("未保存"));
+  expect(app.texts()).toContain("GPT-5 Turbo");
+  expect(calls.filter((call) => call === "updateModels:p-menu").length).toBe(1);
+
+  await app.press("id:provider-detail-discard");
+  await app.waitUntil(() => !app.texts().includes("未保存"));
+  expect(app.texts()).toContain("GPT-5");
+  expect(app.texts()).not.toContain("GPT-5 Turbo");
+
+  await app.rightClick("id:provider-model-row-gpt-5");
+  await app.press("开启图片输入");
+  await app.waitUntil(() => app.texts().includes("未保存"));
+  await app.press("id:provider-detail-back");
+  await app.waitUntil(() => app.texts().includes("放弃未保存的更改？"));
+  await app.press("取消");
+  expect(app.texts()).toContain("未保存");
+  await app.press("id:provider-detail-back");
+  await app.press("放弃");
+  await app.waitUntil(() => !app.texts().includes("删除供应商"));
 });

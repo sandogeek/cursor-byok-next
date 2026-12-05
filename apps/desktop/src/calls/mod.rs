@@ -2,11 +2,16 @@
 
 mod recorder;
 mod store;
+pub(crate) mod view;
 
 pub use recorder::CallRecorder;
 pub use store::{
     CallOutcome, CallSnapshot, CallStatus, CallStorage, CallStore, DEFAULT_LIST_LIMIT,
     LlmCallRequest, LlmCallResponseChunk, LlmCallSummary, NewLlmCall, PayloadStorage,
+};
+pub use view::{
+    CallChunkRecord, CallDetail, CallRecord, CallRequestRecord, CallStatusView, CallStorageInfo,
+    CallsSnapshot,
 };
 
 /// Whether a header must be kept out of the call log. These are the header

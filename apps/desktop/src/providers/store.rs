@@ -92,6 +92,91 @@ const fn default_true() -> bool {
     true
 }
 
+/// What one million tokens of a model cost, in US dollars.
+///
+/// A model with no price carries `None`: the call log then shows no estimate
+/// instead of a made-up one. Tiers are the long-context prices: the highest
+/// `above` at or below a call's input tokens wins over the base price.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPrice {
+    pub input: f64,
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
+    #[serde(default)]
+    pub cache_write_1h: Option<f64>,
+    #[serde(default)]
+    pub tiers: Vec<ModelPriceTier>,
+}
+
+/// The prices that start above a number of input tokens.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPriceTier {
+    pub above: u64,
+    pub input: f64,
+    pub output: f64,
+    #[serde(default)]
+    pub cache_read: f64,
+    #[serde(default)]
+    pub cache_write: f64,
+}
+
+impl ModelPrice {
+    /// What a call with these token counts costs, in US dollars.
+    ///
+    /// The long-context tier whose `above` the prompt reached replaces the
+    /// base rates for every kind of token in the call.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "token counts are far below 2^53 in practice, and an estimate does not need exact f64 representation"
+    )]
+    pub fn cost_usd(
+        &self,
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+    ) -> f64 {
+        let tier = self
+            .tiers
+            .iter()
+            .filter(|tier| tier.above <= input_tokens)
+            .max_by_key(|tier| tier.above);
+        let (input, output, cache_read, cache_write) = tier.map_or(
+            (self.input, self.output, self.cache_read, self.cache_write),
+            |tier| (tier.input, tier.output, tier.cache_read, tier.cache_write),
+        );
+        let total = input_tokens as f64 * input
+            + output_tokens as f64 * output
+            + cache_read_tokens as f64 * cache_read
+            + cache_write_tokens as f64 * cache_write;
+        total / 1_000_000.0
+    }
+}
+
+/// A request header configured for one model.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl fmt::Debug for ModelHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelHeader")
+            .field("name", &self.name)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderKeyRecord {
@@ -126,6 +211,18 @@ struct CustomModelRecord {
     images: bool,
     #[serde(default)]
     max_output_tokens: Option<u64>,
+    #[serde(default)]
+    context_window: Option<u64>,
+    #[serde(default)]
+    price: Option<ModelPrice>,
+    #[serde(default)]
+    efforts: Option<Vec<String>>,
+    #[serde(default = "default_true")]
+    fast: bool,
+    #[serde(default)]
+    system_prompt: Option<String>,
+    #[serde(default)]
+    headers: Vec<ModelHeader>,
     #[serde(default = "default_true")]
     enabled: bool,
 }
@@ -140,18 +237,24 @@ pub struct ProviderKeySnapshot {
 }
 
 /// Model entry inside a custom provider snapshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProviderModelSnapshot {
     pub id: String,
     pub display_name: String,
     pub protocol: Option<ProtocolKind>,
     pub images: bool,
     pub max_output_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub price: Option<ModelPrice>,
+    pub efforts: Option<Vec<String>>,
+    pub fast: bool,
+    pub system_prompt: Option<String>,
+    pub headers: Vec<ModelHeader>,
     pub enabled: bool,
 }
 
 /// Redacted custom provider view safe for UI rendering.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CustomProviderSnapshot {
     pub id: String,
     pub name: String,
@@ -164,7 +267,7 @@ pub struct CustomProviderSnapshot {
 }
 
 /// Full redacted provider list snapshot.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct ProvidersSnapshotData {
     pub providers: Vec<CustomProviderSnapshot>,
 }
@@ -182,16 +285,271 @@ pub struct AddModelInput {
     pub images: bool,
     #[serde(default)]
     pub max_output_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub price: Option<ModelPrice>,
+    #[serde(default)]
+    pub efforts: Option<Vec<String>>,
+    #[serde(default = "default_true")]
+    pub fast: bool,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<ModelHeader>,
 }
 
-/// Input payload for updating a model's configuration.
-#[derive(Clone, Debug)]
-pub struct UpdateModelInput {
+impl Default for AddModelInput {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            display_name: String::new(),
+            protocol: None,
+            images: false,
+            max_output_tokens: None,
+            context_window: None,
+            price: None,
+            efforts: None,
+            fast: true,
+            system_prompt: None,
+            headers: Vec::new(),
+        }
+    }
+}
+
+/// One model's full configuration, from the editor's draft.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelUpdate {
+    #[serde(rename = "id")]
     pub model_id: String,
+    #[serde(default)]
     pub display_name: String,
+    #[serde(default)]
     pub protocol: Option<ProtocolKind>,
+    #[serde(default)]
     pub images: bool,
+    #[serde(default)]
     pub max_output_tokens: Option<u64>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub price: Option<ModelPrice>,
+    #[serde(default)]
+    pub efforts: Option<Vec<String>>,
+    #[serde(default = "default_true")]
+    pub fast: bool,
+    #[serde(default)]
+    pub system_prompt: Option<String>,
+    #[serde(default)]
+    pub headers: Vec<ModelHeader>,
+}
+
+/// A validated model configuration, ready to be stored.
+struct ModelFields {
+    display_name: String,
+    protocol: Option<ProtocolKind>,
+    images: bool,
+    max_output_tokens: Option<u64>,
+    context_window: Option<u64>,
+    price: Option<ModelPrice>,
+    efforts: Option<Vec<String>>,
+    fast: bool,
+    system_prompt: Option<String>,
+    headers: Vec<ModelHeader>,
+}
+
+impl ModelFields {
+    fn apply(self, model: &mut CustomModelRecord) {
+        model.display_name = self.display_name;
+        model.protocol = self.protocol;
+        model.images = self.images;
+        model.max_output_tokens = self.max_output_tokens;
+        model.context_window = self.context_window;
+        model.price = self.price;
+        model.efforts = self.efforts;
+        model.fast = self.fast;
+        model.system_prompt = self.system_prompt;
+        model.headers = self.headers;
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::fn_params_excessive_bools,
+    reason = "the model form's fields are exactly the stored record's: one parameter per column reads clearer than a parallel input struct only this function uses"
+)]
+fn validated_model_fields(
+    display_name: &str,
+    protocol: Option<ProtocolKind>,
+    images: bool,
+    max_output_tokens: Option<u64>,
+    context_window: Option<u64>,
+    price: Option<ModelPrice>,
+    efforts: Option<Vec<String>>,
+    fast: bool,
+    system_prompt: Option<String>,
+    headers: Vec<ModelHeader>,
+) -> Result<ModelFields> {
+    Ok(ModelFields {
+        display_name: display_name.trim().to_owned(),
+        protocol,
+        images,
+        max_output_tokens: positive_tokens(max_output_tokens),
+        context_window: positive_tokens(context_window),
+        price: clean_price(price)?,
+        efforts: clean_efforts(efforts)?,
+        fast,
+        system_prompt: clean_prompt(system_prompt),
+        headers: clean_headers(headers)?,
+    })
+}
+
+fn positive_tokens(value: Option<u64>) -> Option<u64> {
+    value.filter(|tokens| *tokens > 0)
+}
+
+const CANONICAL_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn clean_efforts(efforts: Option<Vec<String>>) -> Result<Option<Vec<String>>> {
+    let Some(efforts) = efforts else {
+        return Ok(None);
+    };
+    let mut chosen = Vec::new();
+    for effort in efforts {
+        let effort = effort.trim().to_ascii_lowercase();
+        if effort.is_empty() {
+            continue;
+        }
+        if !CANONICAL_EFFORTS.contains(&effort.as_str()) {
+            return Err(Error::Config(format!(
+                "unknown reasoning effort '{effort}': expected one of {}",
+                CANONICAL_EFFORTS.join(", ")
+            )));
+        }
+        if !chosen.contains(&effort) {
+            chosen.push(effort);
+        }
+    }
+    if chosen.is_empty() {
+        return Err(Error::Config(
+            "a model's reasoning levels must not be empty".into(),
+        ));
+    }
+    // The picker's order is canonical, not the order the editor sent.
+    let ordered: Vec<String> = CANONICAL_EFFORTS
+        .iter()
+        .filter(|effort| chosen.iter().any(|item| item == **effort))
+        .map(|effort| (*effort).to_owned())
+        .collect();
+    if ordered.len() == CANONICAL_EFFORTS.len() {
+        Ok(None)
+    } else {
+        Ok(Some(ordered))
+    }
+}
+
+fn clean_prompt(prompt: Option<String>) -> Option<String> {
+    prompt
+        .map(|prompt| prompt.trim().to_owned())
+        .filter(|prompt| !prompt.is_empty())
+}
+
+fn clean_headers(headers: Vec<ModelHeader>) -> Result<Vec<ModelHeader>> {
+    let mut cleaned = Vec::new();
+    for header in headers {
+        let name = header.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let value = header.value.trim();
+        if value.is_empty() {
+            return Err(Error::Config(format!("model header '{name}' has no value")));
+        }
+        let name = axum::http::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| Error::Config(format!("invalid model header name: {error}")))?
+            .to_string();
+        axum::http::header::HeaderValue::from_bytes(value.as_bytes()).map_err(|error| {
+            Error::Config(format!("invalid value for model header '{name}': {error}"))
+        })?;
+        if cleaned
+            .iter()
+            .any(|existing: &ModelHeader| existing.name.eq_ignore_ascii_case(&name))
+        {
+            return Err(Error::Config(format!(
+                "model header '{name}' is configured twice"
+            )));
+        }
+        cleaned.push(ModelHeader {
+            name,
+            value: value.to_owned(),
+        });
+    }
+    Ok(cleaned)
+}
+
+fn clean_price(price: Option<ModelPrice>) -> Result<Option<ModelPrice>> {
+    let Some(price) = price else {
+        return Ok(None);
+    };
+    for (label, value) in [
+        ("input", price.input),
+        ("output", price.output),
+        ("cache read", price.cache_read),
+        ("cache write", price.cache_write),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            return Err(Error::Config(format!(
+                "a model's {label} price must be a number at or above 0"
+            )));
+        }
+    }
+    if let Some(value) = price.cache_write_1h
+        && (!value.is_finite() || value < 0.0)
+    {
+        return Err(Error::Config(
+            "a model's 1-hour cache write price must be a number at or above 0".into(),
+        ));
+    }
+    let mut tiers = Vec::new();
+    for tier in price.tiers {
+        if tier.above == 0 {
+            return Err(Error::Config(
+                "a long-context price tier must start above 0 tokens".into(),
+            ));
+        }
+        for (label, value) in [
+            ("input", tier.input),
+            ("output", tier.output),
+            ("cache read", tier.cache_read),
+            ("cache write", tier.cache_write),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(Error::Config(format!(
+                    "a long-context {label} price must be a number at or above 0"
+                )));
+            }
+        }
+        if tiers
+            .iter()
+            .any(|existing: &ModelPriceTier| existing.above == tier.above)
+        {
+            return Err(Error::Config(format!(
+                "a long-context price tier starting above {} tokens is configured twice",
+                tier.above
+            )));
+        }
+        tiers.push(tier);
+    }
+    tiers.sort_by_key(|tier| tier.above);
+    Ok(Some(ModelPrice {
+        input: price.input,
+        output: price.output,
+        cache_read: price.cache_read,
+        cache_write: price.cache_write,
+        cache_write_1h: price.cache_write_1h,
+        tiers,
+    }))
 }
 
 /// Resolved target for an upstream inference call.
@@ -200,6 +558,9 @@ pub(super) struct ResolvedCallTarget {
     pub protocol: ProtocolKind,
     pub upstream_model_id: String,
     pub max_output_tokens: Option<u64>,
+    pub context_window: Option<u64>,
+    pub system_prompt: Option<String>,
+    pub headers: Vec<ModelHeader>,
     pub secret: String,
 }
 
@@ -210,6 +571,31 @@ impl fmt::Debug for ResolvedCallTarget {
             .field("protocol", &self.protocol)
             .field("upstream_model_id", &self.upstream_model_id)
             .field("max_output_tokens", &self.max_output_tokens)
+            .field("context_window", &self.context_window)
+            .field(
+                "system_prompt",
+                &self.system_prompt.as_ref().map(|_| "[set]"),
+            )
+            .field("header_count", &self.headers.len())
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+/// Resolved credentials for one model test.
+pub(super) struct ResolvedTestTarget {
+    pub base_url: String,
+    pub protocol: ProtocolKind,
+    pub upstream_model_id: String,
+    pub secret: String,
+}
+
+impl fmt::Debug for ResolvedTestTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedTestTarget")
+            .field("base_url", &self.base_url)
+            .field("protocol", &self.protocol)
+            .field("upstream_model_id", &self.upstream_model_id)
             .field("secret", &"[REDACTED]")
             .finish()
     }
@@ -330,8 +716,56 @@ impl Store {
             protocol: model.protocol.unwrap_or(provider.protocol),
             upstream_model_id: model.id.clone(),
             max_output_tokens: model.max_output_tokens,
+            context_window: model.context_window,
+            system_prompt: model.system_prompt.clone(),
+            headers: model.headers.clone(),
             secret: key.secret.clone(),
         })
+    }
+
+    /// The target a single-model test asks, whether or not the model or its
+    /// provider is switched on: testing a disabled model is how it is checked
+    /// before it is enabled. A provider with no enabled key still cannot ask.
+    pub(super) fn resolve_test(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<ResolvedTestTarget> {
+        let guard = self.file.read();
+        let provider = guard
+            .providers
+            .iter()
+            .find(|item| item.id == provider_id)
+            .ok_or_else(|| Error::NotFound(format!("custom provider '{provider_id}' not found")))?;
+        let model = provider
+            .models
+            .iter()
+            .find(|item| item.id == model_id)
+            .ok_or_else(|| {
+                Error::NotFound(format!("custom model '{provider_id}/{model_id}' not found"))
+            })?;
+        let key = self.pick_enabled_key(provider)?;
+        Ok(ResolvedTestTarget {
+            base_url: provider.base_url.clone(),
+            protocol: model.protocol.unwrap_or(provider.protocol),
+            upstream_model_id: model.id.clone(),
+            secret: key.secret.clone(),
+        })
+    }
+
+    /// What one model charges, when it has a price configured.
+    pub(super) fn price(&self, model_hash: &str) -> Option<ModelPrice> {
+        let parsed = parse_custom_model_id(model_hash)?;
+        let guard = self.file.read();
+        let provider = guard
+            .providers
+            .iter()
+            .find(|item| item.id == parsed.provider)?;
+        provider
+            .models
+            .iter()
+            .find(|item| item.id == parsed.model)
+            .and_then(|model| model.price.clone())
     }
 
     pub(super) fn resolve_fetch(&self, provider_id: &str) -> Result<ResolvedFetchTarget> {
@@ -542,15 +976,34 @@ impl Store {
         let mut normalized = Vec::with_capacity(models.len());
         for item in models {
             let id = required_name(&item.id, "model ID")?;
-            let display_name = item.display_name.trim().to_owned();
-            normalized.push(CustomModelRecord {
+            let fields = validated_model_fields(
+                &item.display_name,
+                item.protocol,
+                item.images,
+                item.max_output_tokens,
+                item.context_window,
+                item.price,
+                item.efforts,
+                item.fast,
+                item.system_prompt,
+                item.headers,
+            )?;
+            let mut record = CustomModelRecord {
                 id,
-                display_name,
-                protocol: item.protocol,
-                images: item.images,
-                max_output_tokens: item.max_output_tokens.filter(|tokens| *tokens > 0),
+                display_name: String::new(),
+                protocol: None,
+                images: false,
+                max_output_tokens: None,
+                context_window: None,
+                price: None,
+                efforts: None,
+                fast: true,
+                system_prompt: None,
+                headers: Vec::new(),
                 enabled: true,
-            });
+            };
+            fields.apply(&mut record);
+            normalized.push(record);
         }
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
@@ -568,20 +1021,44 @@ impl Store {
         })
     }
 
-    pub(super) fn update_model(
+    /// Applies the editor's model drafts in one atomic write: a single
+    /// invalid model leaves every draft on disk as it was.
+    pub(super) fn update_models(
         &self,
         provider_id: &str,
-        input: &UpdateModelInput,
+        updates: Vec<ModelUpdate>,
     ) -> Result<ProvidersSnapshotData> {
-        let display_name = input.display_name.trim().to_owned();
-        let max_output_tokens = input.max_output_tokens.filter(|tokens| *tokens > 0);
+        let mut normalized = Vec::with_capacity(updates.len());
+        for update in updates {
+            if normalized
+                .iter()
+                .any(|(model_id, _): &(String, ModelFields)| *model_id == update.model_id)
+            {
+                return Err(Error::Config(format!(
+                    "model '{}' is updated twice",
+                    update.model_id
+                )));
+            }
+            let fields = validated_model_fields(
+                &update.display_name,
+                update.protocol,
+                update.images,
+                update.max_output_tokens,
+                update.context_window,
+                update.price,
+                update.efforts,
+                update.fast,
+                update.system_prompt,
+                update.headers,
+            )?;
+            normalized.push((update.model_id, fields));
+        }
         self.mutate(|file| {
             let provider = find_provider_mut(file, provider_id)?;
-            let model = find_model_mut(provider, &input.model_id)?;
-            model.display_name = display_name;
-            model.protocol = input.protocol;
-            model.images = input.images;
-            model.max_output_tokens = max_output_tokens;
+            for (model_id, fields) in normalized {
+                let model = find_model_mut(provider, &model_id)?;
+                fields.apply(model);
+            }
             provider.updated_at_ms = crate::time::now_ms();
             Ok(())
         })
@@ -789,6 +1266,12 @@ fn snapshot_provider(provider: &CustomProviderRecord) -> CustomProviderSnapshot 
                 protocol: model.protocol,
                 images: model.images,
                 max_output_tokens: model.max_output_tokens,
+                context_window: model.context_window,
+                price: model.price.clone(),
+                efforts: model.efforts.clone(),
+                fast: model.fast,
+                system_prompt: model.system_prompt.clone(),
+                headers: model.headers.clone(),
                 enabled: model.enabled,
             })
             .collect(),
@@ -813,6 +1296,9 @@ fn catalog_model(provider: &CustomProviderRecord, model: &CustomModelRecord) -> 
         provider_type: provider.name.clone(),
         max_output_tokens: model.max_output_tokens,
         images: model.images,
+        context_window: model.context_window,
+        efforts: model.efforts.clone(),
+        fast: model.fast,
     }
 }
 
@@ -885,6 +1371,7 @@ mod tests {
                     protocol: Some(ProtocolKind::OpenAiResponses),
                     images: true,
                     max_output_tokens: Some(16_384),
+                    ..AddModelInput::default()
                 }],
             )
             .unwrap();
@@ -943,6 +1430,7 @@ mod tests {
                     protocol: None,
                     images: true,
                     max_output_tokens: None,
+                    ..AddModelInput::default()
                 }],
             )
             .unwrap();
@@ -959,5 +1447,197 @@ mod tests {
 
         store.set_provider_enabled(&id, Toggle::Disabled).unwrap();
         assert!(store.configured_models().is_empty());
+    }
+
+    fn update(model_id: &str) -> ModelUpdate {
+        ModelUpdate {
+            model_id: model_id.into(),
+            display_name: model_id.into(),
+            protocol: None,
+            images: false,
+            max_output_tokens: None,
+            context_window: None,
+            price: None,
+            efforts: None,
+            fast: true,
+            system_prompt: None,
+            headers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn persists_extended_model_fields_into_catalog_and_calls() {
+        let (dir, store) = temp_store();
+        let (id, _) = store
+            .create_provider(
+                "extended",
+                "https://example.com/v1",
+                ProtocolKind::OpenAiChat,
+                None,
+                None,
+            )
+            .unwrap();
+        store.add_key(&id, "k1", "sk-1234567890").unwrap();
+        store
+            .add_models(
+                &id,
+                vec![AddModelInput {
+                    id: "gpt-5".into(),
+                    display_name: "GPT-5".into(),
+                    images: true,
+                    max_output_tokens: Some(8192),
+                    context_window: Some(1_000_000),
+                    price: Some(ModelPrice {
+                        input: 2.5,
+                        output: 10.0,
+                        cache_read: 0.5,
+                        cache_write: 3.0,
+                        cache_write_1h: Some(4.0),
+                        tiers: vec![ModelPriceTier {
+                            above: 400_000,
+                            input: 5.0,
+                            output: 20.0,
+                            cache_read: 1.0,
+                            cache_write: 6.0,
+                        }],
+                    }),
+                    efforts: Some(vec!["high".into(), "low".into(), "high".into()]),
+                    fast: false,
+                    system_prompt: Some("  Be terse.  ".into()),
+                    headers: vec![ModelHeader {
+                        name: "X-Trace".into(),
+                        value: "on".into(),
+                    }],
+                    ..AddModelInput::default()
+                }],
+            )
+            .unwrap();
+
+        let snapshot = store.snapshot();
+        let model = &snapshot.providers[0].models[0];
+        assert_eq!(model.context_window, Some(1_000_000));
+        assert_eq!(model.efforts, Some(vec!["low".into(), "high".into()]));
+        assert!(!model.fast);
+        assert_eq!(model.system_prompt.as_deref(), Some("Be terse."));
+        assert_eq!(
+            model.headers,
+            vec![ModelHeader {
+                name: "x-trace".into(),
+                value: "on".into(),
+            }]
+        );
+        assert_eq!(model.price.as_ref().unwrap().cache_write_1h, Some(4.0));
+
+        let full_id = custom_model_id(&id, "gpt-5");
+        let catalog = store.configured_models();
+        assert_eq!(catalog[0].context_window, Some(1_000_000));
+        assert_eq!(catalog[0].efforts, Some(vec!["low".into(), "high".into()]));
+        assert!(!catalog[0].fast);
+
+        let target = store.resolve_call(&full_id).unwrap();
+        assert_eq!(target.context_window, Some(1_000_000));
+        assert_eq!(target.system_prompt.as_deref(), Some("Be terse."));
+        assert_eq!(target.headers[0].name, "x-trace");
+
+        // The price survives a restart for the call log's estimate.
+        let reopened = Store::open(dir.path().join("providers.json")).unwrap();
+        let price = reopened.price(&full_id).unwrap();
+        assert!((price.output - 10.0).abs() < 1e-9);
+        assert_eq!(price.tiers[0].above, 400_000);
+        assert!((price.cost_usd(500_000, 1_000, 0, 0) - 2.52).abs() < 1e-9);
+    }
+
+    #[test]
+    fn update_models_writes_every_draft_or_none() {
+        let (dir, store) = temp_store();
+        let (id, _) = store
+            .create_provider(
+                "atomic",
+                "https://example.com/v1",
+                ProtocolKind::OpenAiChat,
+                None,
+                None,
+            )
+            .unwrap();
+        store.add_key(&id, "k1", "sk-1234567890").unwrap();
+        store
+            .add_models(
+                &id,
+                vec![
+                    AddModelInput {
+                        id: "a".into(),
+                        display_name: "A".into(),
+                        ..AddModelInput::default()
+                    },
+                    AddModelInput {
+                        id: "b".into(),
+                        display_name: "B".into(),
+                        ..AddModelInput::default()
+                    },
+                ],
+            )
+            .unwrap();
+
+        let mut renamed = update("a");
+        renamed.display_name = "A renamed".into();
+        let mut broken = update("b");
+        broken.headers = vec![ModelHeader {
+            name: "bad header".into(),
+            value: "on".into(),
+        }];
+        assert!(
+            store
+                .update_models(&id, vec![renamed.clone(), broken])
+                .is_err()
+        );
+        assert_eq!(store.snapshot().providers[0].models[0].display_name, "A");
+
+        assert!(
+            store
+                .update_models(&id, vec![update("a"), update("a")])
+                .is_err()
+        );
+
+        let mut staged = update("b");
+        staged.images = true;
+        staged.context_window = Some(200_000);
+        store.update_models(&id, vec![renamed, staged]).unwrap();
+        let reopened = Store::open(dir.path().join("providers.json")).unwrap();
+        let models = &reopened.snapshot().providers[0].models;
+        assert_eq!(models[0].display_name, "A renamed");
+        assert!(models[1].images);
+        assert_eq!(models[1].context_window, Some(200_000));
+    }
+
+    #[test]
+    fn model_test_target_ignores_disabled_flags_but_needs_a_key() {
+        let (_dir, store) = temp_store();
+        let (id, _) = store
+            .create_provider(
+                "tested",
+                "https://example.com/v1",
+                ProtocolKind::OpenAiChat,
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .add_models(
+                &id,
+                vec![AddModelInput {
+                    id: "m".into(),
+                    protocol: Some(ProtocolKind::Anthropic),
+                    ..AddModelInput::default()
+                }],
+            )
+            .unwrap();
+        assert!(store.resolve_test(&id, "m").is_err());
+
+        store.add_key(&id, "k1", "sk-1234567890").unwrap();
+        store.set_provider_enabled(&id, Toggle::Disabled).unwrap();
+        store.set_model_enabled(&id, "m", Toggle::Disabled).unwrap();
+        let target = store.resolve_test(&id, "m").unwrap();
+        assert_eq!(target.protocol, ProtocolKind::Anthropic);
+        assert_eq!(target.upstream_model_id, "m");
     }
 }

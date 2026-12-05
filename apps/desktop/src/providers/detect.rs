@@ -557,6 +557,20 @@ fn stream_reason(event: &Value, raw: &str) -> String {
     short(raw)
 }
 
+/// Asks `model` on `protocol` at `base_url`, as the model row's test does:
+/// the smallest request the gateway would send, read to the model's first word.
+pub(super) async fn test_model(
+    client: &reqwest::Client,
+    base_url: &str,
+    secret: &str,
+    protocol: ProtocolKind,
+    model: &str,
+) -> Detection {
+    Probe::new(client, secret)
+        .one(base_url, protocol, model)
+        .await
+}
+
 /// Asks Chat, Responses and Anthropic at `base_url`, each with the model of
 /// `candidates` made for it, and says what each answered.
 pub(super) async fn detect_protocols(
@@ -880,5 +894,45 @@ mod tests {
             started.elapsed() < Duration::from_millis(500),
             "asked the dead host again: {second:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_model_asks_only_the_protocol_it_was_given() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, mut received) = tokio::sync::mpsc::channel::<String>(1);
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 8192];
+            let read = socket.read(&mut buf).await.unwrap();
+            let _ = sender
+                .send(String::from_utf8_lossy(&buf[..read]).to_string())
+                .await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"h\"}}]}\n\n",
+                )
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        });
+        let client = probe_client();
+        let detection = test_model(
+            &client,
+            &format!("http://{addr}/v1"),
+            "sk-test",
+            ProtocolKind::OpenAiChat,
+            "only-model",
+        )
+        .await;
+        assert!(detection.ok, "{detection:?}");
+        assert_eq!(detection.protocol, ProtocolKind::OpenAiChat);
+        assert_eq!(detection.model, "only-model");
+        let request = received.recv().await.unwrap();
+        assert!(
+            request.starts_with("POST /v1/chat/completions "),
+            "{request}"
+        );
+        assert!(request.contains(r#""model":"only-model""#), "{request}");
     }
 }

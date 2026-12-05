@@ -26,8 +26,8 @@ pub use bridge::{
 };
 pub(crate) use fetch::FetchedModel;
 pub(crate) use store::{
-    AddModelInput, CustomProviderSnapshot, ProviderKeySnapshot, ProviderModelSnapshot,
-    ProvidersSnapshotData, Toggle, UpdateModelInput,
+    AddModelInput, CustomProviderSnapshot, ModelHeader, ModelPrice, ModelPriceTier, ModelUpdate,
+    ProviderKeySnapshot, ProviderModelSnapshot, ProvidersSnapshotData, Toggle,
 };
 
 use client::HttpClients;
@@ -84,6 +84,11 @@ impl ProviderStore {
 
     pub(crate) fn model(&self, id: &str) -> Option<CatalogModel> {
         self.store.model(id)
+    }
+
+    /// What a recorded call's model charges, when the model has a price.
+    pub(crate) fn price(&self, model_hash: &str) -> Option<ModelPrice> {
+        self.store.price(model_hash)
     }
 
     pub(crate) fn stream_model(
@@ -185,12 +190,12 @@ impl ProviderStore {
         self.store.add_models(provider_id, models)
     }
 
-    pub(crate) fn update_model(
+    pub(crate) fn update_models(
         &self,
         provider_id: &str,
-        input: &UpdateModelInput,
+        updates: Vec<ModelUpdate>,
     ) -> Result<ProvidersSnapshotData> {
-        self.store.update_model(provider_id, input)
+        self.store.update_models(provider_id, updates)
     }
 
     pub(crate) fn set_model_enabled(
@@ -229,6 +234,42 @@ impl ProviderStore {
             .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
         let client = self.http.client_for(&url)?;
         fetch::fetch_models(&client, &base_url, protocol, secret).await
+    }
+
+    /// Asks one model on its own protocol, the way the model row's test does.
+    pub(crate) async fn test_model(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<detect::Detection> {
+        let target = self.store.resolve_test(provider_id, model_id)?;
+        let url = Url::parse(&target.base_url)
+            .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+        let client = self.http.probe_client_for(&url)?;
+        Ok(detect::test_model(
+            &client,
+            &target.base_url,
+            &target.secret,
+            target.protocol,
+            &target.upstream_model_id,
+        )
+        .await)
+    }
+
+    /// Asks one model that the add form has not saved yet, on the protocol
+    /// the form picked.
+    pub(crate) async fn test_preview_model(
+        &self,
+        base_url: &str,
+        secret: &str,
+        protocol: ProtocolKind,
+        model: &str,
+    ) -> Result<detect::Detection> {
+        let base_url = store::normalize_base_url(base_url)?;
+        let url = Url::parse(&base_url)
+            .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+        let client = self.http.probe_client_for(&url)?;
+        Ok(detect::test_model(&client, &base_url, secret, protocol, model).await)
     }
 
     pub(crate) async fn detect_protocols(

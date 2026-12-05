@@ -39,7 +39,11 @@ use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use self::backend::Backend;
-use self::calls::{CallStatus, CallStore, PayloadStorage};
+pub use self::calls::{
+    CallChunkRecord, CallDetail, CallRecord, CallRequestRecord, CallStatusView, CallStorageInfo,
+    CallsSnapshot,
+};
+use self::calls::{CallStore, PayloadStorage};
 pub use self::desktop::{AppAppearance, WindowPresence};
 use self::harness::{
     CaState as HarnessCa, CursorHarness, Error as HarnessError, HarnessPaths, HarnessStatus,
@@ -1265,276 +1269,50 @@ impl Plugins {
     }
 }
 
-/// Whether a recorded call is still running or has finished.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
-pub enum CallStatusView {
-    /// Accepted, waiting for the provider's first byte.
-    Running,
-    /// The provider finished the stream normally.
-    Completed,
-    /// The provider or the request failed.
-    Error,
-    /// The client dropped the stream before it finished.
-    Cancelled,
+fn call_tokens(value: Option<i64>) -> u64 {
+    value
+        .and_then(|value| u64::try_from(value).ok())
+        .unwrap_or(0)
 }
 
-impl From<CallStatus> for CallStatusView {
-    fn from(value: CallStatus) -> Self {
-        match value {
-            CallStatus::Running => Self::Running,
-            CallStatus::Completed => Self::Completed,
-            CallStatus::Error => Self::Error,
-            CallStatus::Cancelled => Self::Cancelled,
-        }
-    }
+/// What a stored call cost at its model's current prices.
+fn call_cost(
+    price: Option<&providers::ModelPrice>,
+    summary: &calls::LlmCallSummary,
+) -> Option<f64> {
+    price.map(|price| {
+        price.cost_usd(
+            call_tokens(summary.input_tokens),
+            call_tokens(summary.output_tokens),
+            call_tokens(summary.cache_read_tokens),
+            call_tokens(summary.cache_write_tokens),
+        )
+    })
 }
 
-/// One recorded Magpie model call.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "these are independent SQLite flags mirrored to TSX, not a mode switch"
-)]
-pub struct CallRecord {
-    /// Invocation id from Cursor.
-    pub call_id: String,
-    /// Owning local run id.
-    pub run_id: String,
-    /// Cursor conversation id.
-    pub conversation_id: String,
-    /// Provider call index inside the run.
-    pub provider_call_index: i64,
-    /// Stable plugin model id.
-    pub model_hash: Option<String>,
-    /// Provider family, such as `"plugin"`.
-    pub provider_type: String,
-    /// Plugin URL used for attribution.
-    pub provider_url: String,
-    /// Request family, such as `"plugin"`.
-    pub request_type: String,
-    /// Plugin URL used for the request.
-    pub request_url: String,
-    /// Upstream model id.
-    pub model_id: String,
-    /// Name shown in the picker.
-    pub display_name: String,
-    /// Effective reasoning effort.
-    pub reasoning_effort: Option<String>,
-    /// Whether the call asked for fast latency.
-    pub fast: bool,
-    /// Where the call is in its lifecycle.
-    pub status: CallStatusView,
-    /// Provider finish reason, when completed.
-    pub finish_reason: Option<String>,
-    /// When the call row was created.
-    pub created_at_ms: i64,
-    /// When the request started.
-    pub request_started_at_ms: Option<i64>,
-    /// When response headers arrived.
-    pub response_headers_at_ms: Option<i64>,
-    /// When the first response event arrived.
-    pub first_event_at_ms: Option<i64>,
-    /// When the first non-empty text arrived.
-    pub first_text_at_ms: Option<i64>,
-    /// When the first valid response event arrived.
-    pub first_valid_response_at_ms: Option<i64>,
-    /// When the call reached a terminal status.
-    pub finished_at_ms: Option<i64>,
-    /// Queue time before the request started.
-    pub queue_ms: Option<i64>,
-    /// Time to the upstream HTTP response headers.
-    pub response_headers_ms: Option<i64>,
-    /// Time to first text.
-    pub ttft_ms: Option<i64>,
-    /// Time to first valid response.
-    pub ttfr_ms: Option<i64>,
-    /// Total duration.
-    pub duration_ms: Option<i64>,
-    /// Input tokens.
-    pub input_tokens: Option<i64>,
-    /// Output tokens.
-    pub output_tokens: Option<i64>,
-    /// Total tokens.
-    pub total_tokens: Option<i64>,
-    /// Cache-read tokens.
-    pub cache_read_tokens: Option<i64>,
-    /// Cache-write tokens.
-    pub cache_write_tokens: Option<i64>,
-    /// Reasoning tokens.
-    pub reasoning_tokens: Option<i64>,
-    /// Message count in the projected history.
-    pub message_count: i64,
-    /// Tool count in the projected prompt.
-    pub tool_count: i64,
-    /// Request body bytes.
-    pub request_bytes: Option<i64>,
-    /// Response bytes, including non-detailed metrics.
-    pub response_bytes: i64,
-    /// Raw network response chunk count.
-    pub response_chunk_count: i64,
-    /// HTTP status of the first plugin network request.
-    pub http_status: Option<i64>,
-    /// Error kind, when failed.
-    pub error_kind: Option<String>,
-    /// Error message, when failed.
-    pub error_message: Option<String>,
-    /// Whether this call asked to store request and response payloads.
-    pub detailed: bool,
-    /// Whether the stored request body was replaced because it exceeded the limit.
-    pub request_truncated: bool,
-    /// Whether later response chunks were omitted after reaching the storage limit.
-    pub response_truncated: bool,
+/// The shared custom providers store, when it can be opened.
+fn call_price_store() -> Option<providers::ProviderStore> {
+    providers::shared_store().ok()
 }
 
-/// Counts of stored call records.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct CallStorageInfo {
-    /// Number of call summaries.
-    pub call_count: i64,
-    /// Number of stored request payloads.
-    pub request_count: i64,
-    /// Number of stored response chunks.
-    pub chunk_count: i64,
-}
-
-/// Call list, detailed-mode setting, and storage counts.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct CallsSnapshot {
-    /// Newest calls first.
-    pub calls: Vec<CallRecord>,
-    /// Whether new calls store request and response payloads.
-    pub detailed: bool,
-    /// Storage counts.
-    pub storage: CallStorageInfo,
-    /// Whether a recent read or write failed.
-    pub degraded: bool,
-}
-
-/// Stored request headers and body for a detailed call.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct CallRequestRecord {
-    /// JSON text of the redacted headers.
-    pub headers_json: String,
-    /// JSON text of the request body.
-    pub body_json: String,
-    /// Request body bytes.
-    pub byte_count: i64,
-}
-
-/// One stored response chunk.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct CallChunkRecord {
-    /// Sequence number.
-    pub seq: i64,
-    /// Offset from request start.
-    pub received_offset_ms: i64,
-    /// Raw chunk text.
-    pub data: String,
-    /// Chunk bytes.
-    pub byte_count: i64,
-}
-
-/// Full call, plus optional request and response payloads.
-#[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct CallDetail {
-    /// Call summary.
-    pub call: CallRecord,
-    /// Request payload, present only for detailed calls.
-    pub request: Option<CallRequestRecord>,
-    /// Response chunks in sequence.
-    pub chunks: Vec<CallChunkRecord>,
-}
-
-impl From<calls::LlmCallSummary> for CallRecord {
-    fn from(value: calls::LlmCallSummary) -> Self {
-        Self {
-            call_id: value.call_id,
-            run_id: value.run_id,
-            conversation_id: value.conversation_id,
-            provider_call_index: value.provider_call_index,
-            model_hash: value.model_hash,
-            provider_type: value.provider_type,
-            provider_url: value.provider_url,
-            request_type: value.request_type,
-            request_url: value.request_url,
-            model_id: value.model_id,
-            display_name: value.display_name,
-            reasoning_effort: value.reasoning_effort,
-            fast: value.fast,
-            status: value.status.into(),
-            finish_reason: value.finish_reason,
-            created_at_ms: value.created_at_ms,
-            request_started_at_ms: value.request_started_at_ms,
-            response_headers_at_ms: value.response_headers_at_ms,
-            first_event_at_ms: value.first_event_at_ms,
-            first_text_at_ms: value.first_text_at_ms,
-            first_valid_response_at_ms: value.first_valid_response_at_ms,
-            finished_at_ms: value.finished_at_ms,
-            queue_ms: value.queue_ms,
-            response_headers_ms: value.response_headers_ms,
-            ttft_ms: value.ttft_ms,
-            ttfr_ms: value.ttfr_ms,
-            duration_ms: value.duration_ms,
-            input_tokens: value.input_tokens,
-            output_tokens: value.output_tokens,
-            total_tokens: value.total_tokens,
-            cache_read_tokens: value.cache_read_tokens,
-            cache_write_tokens: value.cache_write_tokens,
-            reasoning_tokens: value.reasoning_tokens,
-            message_count: value.message_count,
-            tool_count: value.tool_count,
-            request_bytes: value.request_bytes,
-            response_bytes: value.response_bytes,
-            response_chunk_count: value.response_chunk_count,
-            http_status: value.http_status,
-            error_kind: value.error_kind,
-            error_message: value.error_message,
-            detailed: value.detailed,
-            request_truncated: value.request_truncated,
-            response_truncated: value.response_truncated,
-        }
-    }
-}
-
-impl From<calls::CallStorage> for CallStorageInfo {
-    fn from(value: calls::CallStorage) -> Self {
-        Self {
-            call_count: value.call_count,
-            request_count: value.request_count,
-            chunk_count: value.chunk_count,
-        }
-    }
-}
-
-impl From<calls::CallSnapshot> for CallsSnapshot {
-    fn from(value: calls::CallSnapshot) -> Self {
-        Self {
-            calls: value.calls.into_iter().map(Into::into).collect(),
-            detailed: value.detailed,
-            storage: value.storage.into(),
-            degraded: value.degraded,
-        }
-    }
-}
-
-impl From<calls::LlmCallRequest> for CallRequestRecord {
-    fn from(value: calls::LlmCallRequest) -> Self {
-        Self {
-            headers_json: value.headers.to_string(),
-            body_json: value.body.to_string(),
-            byte_count: value.byte_count,
-        }
-    }
-}
-
-impl From<calls::LlmCallResponseChunk> for CallChunkRecord {
-    fn from(value: calls::LlmCallResponseChunk) -> Self {
-        Self {
-            seq: value.seq,
-            received_offset_ms: value.received_offset_ms,
-            data: value.data,
-            byte_count: value.byte_count,
-        }
+/// Fills every record's estimated cost from the prices its model carries now.
+fn calls_with_costs(
+    snapshot: calls::CallSnapshot,
+    prices: Option<&providers::ProviderStore>,
+) -> CallsSnapshot {
+    CallsSnapshot {
+        calls: snapshot
+            .calls
+            .into_iter()
+            .map(|call| {
+                let price = prices.and_then(|store| store.price(call.model_hash.as_deref()?));
+                let cost = call_cost(price.as_ref(), &call);
+                CallRecord::from_summary(call, cost)
+            })
+            .collect(),
+        detailed: snapshot.detailed,
+        storage: snapshot.storage.into(),
+        degraded: snapshot.degraded,
     }
 }
 
@@ -1564,10 +1342,12 @@ impl Calls {
 
     /// Newest calls, the detailed-mode setting, and storage counts.
     pub async fn snapshot(this: Instance<Self>) -> CallsSnapshot {
-        this.with(|calls| calls.store.clone())
-            .snapshot(calls::DEFAULT_LIST_LIMIT)
-            .await
-            .into()
+        let store = this.with(|calls| calls.store.clone());
+        let prices = call_price_store();
+        calls_with_costs(
+            store.snapshot(calls::DEFAULT_LIST_LIMIT).await,
+            prices.as_ref(),
+        )
     }
 
     /// Full call, or `null` after the record was deleted.
@@ -1581,8 +1361,15 @@ impl Calls {
         };
         let request = store.llm_call_request(&call_id).await?;
         let chunks = store.llm_call_chunks(&call_id).await?;
+        let prices = call_price_store();
+        let price = prices
+            .as_ref()
+            .and_then(|store| store.price(call.model_hash.as_deref()?));
         Ok(Some(CallDetail {
-            call: call.into(),
+            call: {
+                let cost = call_cost(price.as_ref(), &call);
+                CallRecord::from_summary(call, cost)
+            },
             request: request.map(Into::into),
             chunks: chunks.into_iter().map(Into::into).collect(),
         }))
@@ -1604,23 +1391,28 @@ impl Calls {
             PayloadStorage::Metrics
         };
         store.set_detailed_logging(storage).await?;
-        Ok(store.snapshot(calls::DEFAULT_LIST_LIMIT).await.into())
+        let prices = call_price_store();
+        Ok(calls_with_costs(
+            store.snapshot(calls::DEFAULT_LIST_LIMIT).await,
+            prices.as_ref(),
+        ))
     }
 
     /// Deletes stored request and response payloads, keeping summaries.
     pub async fn clear_details(this: Instance<Self>) -> Result<CallsSnapshot, Error> {
-        this.with(|calls| calls.store.clone())
+        let prices = call_price_store();
+        let snapshot = this
+            .with(|calls| calls.store.clone())
             .clear_details()
-            .await
-            .map(Into::into)
+            .await?;
+        Ok(calls_with_costs(snapshot, prices.as_ref()))
     }
 
     /// Deletes every recorded call.
     pub async fn clear_all(this: Instance<Self>) -> Result<CallsSnapshot, Error> {
-        this.with(|calls| calls.store.clone())
-            .clear_all()
-            .await
-            .map(Into::into)
+        let prices = call_price_store();
+        let snapshot = this.with(|calls| calls.store.clone()).clear_all().await?;
+        Ok(calls_with_costs(snapshot, prices.as_ref()))
     }
 }
 

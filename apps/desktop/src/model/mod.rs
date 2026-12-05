@@ -19,6 +19,12 @@ pub struct CatalogModel {
     pub provider_type: String,
     pub max_output_tokens: Option<u64>,
     pub images: bool,
+    /// The model's own input window; the picker offers no preset above it.
+    pub context_window: Option<u64>,
+    /// Reasoning depths the picker offers; `None` offers every depth.
+    pub efforts: Option<Vec<String>>,
+    /// Whether the picker offers the model's fast tier.
+    pub fast: bool,
 }
 
 pub use inference::{

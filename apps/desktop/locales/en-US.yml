@@ -49,6 +49,7 @@ providers:
       letterHint: The name's first letters on a coloured tile
     modelsPlaceholder: model ids, comma separated · e.g. gpt-5.5, claude-sonnet-5
     fetchModels: Fetch models
+    testNeedsUrl: Type a Base URL before testing a model.
     fetchEmpty: The vendor's list is empty. Type the model ids instead.
     fetchPicked: "%{n} of %{all} picked"
     selectAll: Select all
@@ -92,6 +93,7 @@ providers:
     basicTitle: Basic settings
     save: Save changes
     saved: Saved
+    unsaved: Unsaved changes
     delete: Delete provider
     deleteTitle: "Delete %{name}?"
     deleteBody: Permanently removes this provider, its saved API keys, and its configured models.
@@ -110,6 +112,20 @@ providers:
       secret: API key
       secretPlaceholder: sk-...
       confirm: Save key
+  maker:
+    anthropic: Anthropic
+    openai: OpenAI
+    google: Google
+    deepseek: DeepSeek
+    xai: xAI
+    qwen: Qwen
+    moonshot: Moonshot AI
+    zhipu: Zhipu
+    minimax: MiniMax
+    mistral: Mistral
+    xiaomi: Xiaomi
+    stepfun: StepFun
+    other: Other
   models:
     title: Models
     summary: "%{enabled} / %{total} enabled"
@@ -121,6 +137,65 @@ providers:
     edit: Edit
     remove: Remove
     imagesBadge: Images
+    expand: "Show the other %{n}"
+    collapse: Collapse
+    menu:
+      test: Test this model
+      copy: Copy model ID
+      imageOn: Turn on image input
+      imageOff: Turn off image input
+      settings: Model settings…
+      remove: Remove model
+    test:
+      testing: Testing…
+      ok: "%{ms} ms"
+      failed: Failed
+    draft:
+      unsaved: Unsaved
+      discard: Discard changes
+      discardTitle: Discard unsaved changes?
+      discardBody: Model drafts and basic settings changes will be lost.
+      discardConfirm: Discard
+    settings:
+      open: Settings
+      title: Model settings
+      basic: Basic
+      name: Display name
+      id: Model ID
+      protocol: Protocol override
+      capabilities: Capabilities
+      contextWindow: Context window
+      maxOutput: Max output tokens
+      images: Supports image input
+      fast: Offer Fast tier
+      fastHint: Shows the Fast variant in the model picker
+      efforts: Reasoning levels
+      effort:
+        low: Low
+        medium: Medium
+        high: High
+        xhigh: Extra high
+        max: Max
+      price: Price
+      priceHint: US dollars per 1M tokens
+      priceInput: Input
+      priceOutput: Output
+      priceCacheRead: Cache read
+      priceCacheWrite: Cache write
+      priceCacheWrite1h: Cache write 1h
+      tierAbove: Above (input tokens)
+      addTier: Add long-context tier
+      removeTier: Remove price tier
+      systemPrompt: System prompt
+      systemPromptPlaceholder: Appended after Cursor's system prompt
+      headers: Request headers
+      headerName: Name
+      headerValue: Value
+      addHeader: Add header
+      removeHeader: Remove header
+      save: Save model
+      restore: Restore default
+      staged: Staged until the page saves
     fetchDialog:
       title: Fetch models from endpoint
       search: Search model ID or name
@@ -365,6 +440,7 @@ calls:
       total: Total tokens
       cacheRead: Cache-read tokens
       cacheWrite: Cache-write tokens
+      estimatedCost: Estimated cost
       reasoningTokens: Reasoning tokens
       messages: Messages
       tools: Tools

@@ -147,22 +147,10 @@ const providers = {
     host.call<ProvidersSnapshot>("providers.removeKey", { providerId, keyId }),
   addModels: (providerId: string, modelsJson: string) =>
     host.call<ProvidersSnapshot>("providers.addModels", { providerId, modelsJson }),
-  updateModel: (
-    providerId: string,
-    modelId: string,
-    displayName: string,
-    protocol: ProtocolKind | null,
-    images: boolean,
-    maxOutputTokens?: number | null,
-  ) =>
-    host.call<ProvidersSnapshot>("providers.updateModel", {
-      providerId,
-      modelId,
-      displayName,
-      protocol,
-      images,
-      maxOutputTokens: maxOutputTokens ?? null,
-    }),
+  updateModels: (providerId: string, updatesJson: string) =>
+    host.call<ProvidersSnapshot>("providers.updateModels", { providerId, updatesJson }),
+  testModel: (providerId: string, modelId: string) =>
+    host.call<DetectionView>("providers.testModel", { providerId, modelId }),
   setModelEnabled: (providerId: string, modelId: string, enabled: boolean) =>
     host.call<ProvidersSnapshot>("providers.setModelEnabled", { providerId, modelId, enabled }),
   removeModel: (providerId: string, modelId: string) =>
@@ -171,6 +159,18 @@ const providers = {
     host.call<FetchedModelView[]>("providers.fetchModels", { providerId }),
   previewModels: (baseUrl: string, protocol: ProtocolKind, apiKey: string) =>
     host.call<FetchedModelView[]>("providers.previewModels", { baseUrl, protocol, apiKey }),
+  testPreviewModel: (
+    baseUrl: string,
+    apiKey: string,
+    protocol: ProtocolKind,
+    model: string,
+  ) =>
+    host.call<DetectionView>("providers.testPreviewModel", {
+      baseUrl,
+      apiKey,
+      protocol,
+      model,
+    }),
   detectProtocols: (baseUrl: string, apiKey: string, model: string, pickedJson: string) =>
     host.call<DetectionView[]>("providers.detectProtocols", { baseUrl, apiKey, model, pickedJson }),
   detectModels: (baseUrl: string, apiKey: string, modelsJson: string) =>

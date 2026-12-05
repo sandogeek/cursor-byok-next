@@ -1772,6 +1772,7 @@ async fn custom_provider_model_routes_to_local_inference_and_records_call() {
                 protocol: None,
                 images: false,
                 max_output_tokens: None,
+                ..Default::default()
             }],
         )
         .unwrap();

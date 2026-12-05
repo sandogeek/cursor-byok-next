@@ -503,7 +503,7 @@ fn available_plugin_model(model: &CatalogModel, default_context: ContextPreset) 
     let tooltip = TooltipData {
         markdown_content: model.description.clone(),
     };
-    let variants = model_variants(&model.id, &model.display_name, &tooltip, default_context);
+    let variants = model_variants(model, &tooltip, default_context);
     let legacy_slugs = variants
         .iter()
         .filter_map(|variant| variant.legacy_slug.clone())
@@ -526,7 +526,7 @@ fn available_plugin_model(model: &CatalogModel, default_context: ContextPreset) 
         inputbox_short_model_name: Some(model.display_name.clone()),
         supports_sandboxing: Some(true),
         supports_cmd_k: Some(false),
-        parameter_definitions: model_parameters(),
+        parameter_definitions: model_parameters(model),
         variants,
         legacy_slugs,
         named_model_section_index: Some(NAMED_MODEL_SECTION),
@@ -539,7 +539,7 @@ fn available_plugin_model(model: &CatalogModel, default_context: ContextPreset) 
     }
 }
 
-fn model_parameters() -> Vec<ModelParameterDefinition> {
+fn model_parameters(model: &CatalogModel) -> Vec<ModelParameterDefinition> {
     let mut parameters = vec![ModelParameterDefinition {
         id: "context".into(),
         name: "Context".into(),
@@ -547,7 +547,7 @@ fn model_parameters() -> Vec<ModelParameterDefinition> {
         parameter_type: Some(ModelParameterType {
             boolean_parameter: None,
             enum_parameter: Some(EnumParameter {
-                values: ContextPreset::ALL
+                values: allowed_contexts(model)
                     .into_iter()
                     .map(|preset| EnumParameterValue {
                         value: preset.value().into(),
@@ -559,7 +559,7 @@ fn model_parameters() -> Vec<ModelParameterDefinition> {
         is_cycleable_by_hotkey: Some(false),
     }];
     // Cursor only shows the effort picker when the model declares the parameter,
-    // so every plugin model advertises it even when the provider ignores it.
+    // so every local model advertises it, narrowed to the levels it offers.
     parameters.push(ModelParameterDefinition {
         id: "reasoning".into(),
         name: "Effort".into(),
@@ -567,7 +567,7 @@ fn model_parameters() -> Vec<ModelParameterDefinition> {
         parameter_type: Some(ModelParameterType {
             boolean_parameter: None,
             enum_parameter: Some(EnumParameter {
-                values: EFFORTS
+                values: allowed_efforts(model)
                     .into_iter()
                     .map(|(value, display_name)| EnumParameterValue {
                         value: value.into(),
@@ -578,30 +578,65 @@ fn model_parameters() -> Vec<ModelParameterDefinition> {
         }),
         is_cycleable_by_hotkey: Some(true),
     });
+    let mut fast_values = vec![BooleanParameterValue {
+        value: "false".into(),
+        display_name: None,
+        increases_model_cost: None,
+    }];
+    if model.fast {
+        fast_values.push(BooleanParameterValue {
+            value: "true".into(),
+            display_name: Some("Fast".into()),
+            increases_model_cost: Some(true),
+        });
+    }
     parameters.push(ModelParameterDefinition {
         id: "fast".into(),
         name: "Fast".into(),
         markdown_tooltip: Some("Significantly faster but consumes more usage".into()),
         parameter_type: Some(ModelParameterType {
             boolean_parameter: Some(BooleanParameter {
-                values: vec![
-                    BooleanParameterValue {
-                        value: "false".into(),
-                        display_name: None,
-                        increases_model_cost: None,
-                    },
-                    BooleanParameterValue {
-                        value: "true".into(),
-                        display_name: Some("Fast".into()),
-                        increases_model_cost: Some(true),
-                    },
-                ],
+                values: fast_values,
             }),
             enum_parameter: None,
         }),
         is_cycleable_by_hotkey: Some(false),
     });
     parameters
+}
+
+/// The context presets that fit a model's own window.
+fn allowed_contexts(model: &CatalogModel) -> Vec<ContextPreset> {
+    let allowed: Vec<ContextPreset> = ContextPreset::ALL
+        .into_iter()
+        .filter(|preset| {
+            model
+                .context_window
+                .is_none_or(|tokens| preset.tokens() <= tokens)
+        })
+        .collect();
+    if allowed.is_empty() {
+        ContextPreset::ALL.to_vec()
+    } else {
+        allowed
+    }
+}
+
+/// The reasoning levels a model offers, in the picker's canonical order.
+fn allowed_efforts(model: &CatalogModel) -> Vec<(&'static str, &'static str)> {
+    let Some(efforts) = model.efforts.as_ref() else {
+        return EFFORTS.to_vec();
+    };
+    let allowed: Vec<(&'static str, &'static str)> = EFFORTS
+        .iter()
+        .copied()
+        .filter(|(value, _)| efforts.iter().any(|effort| effort == value))
+        .collect();
+    if allowed.is_empty() {
+        EFFORTS.to_vec()
+    } else {
+        allowed
+    }
 }
 
 /// The naming context shared by every variant of one model.
@@ -621,26 +656,34 @@ struct VariantSelection<'a> {
 }
 
 fn model_variants(
-    name: &str,
-    display_name: &str,
+    model: &CatalogModel,
     tooltip: &TooltipData,
     default_context: ContextPreset,
 ) -> Vec<ModelVariant> {
-    let mut variants =
-        Vec::with_capacity(ContextPreset::ALL.len() * EFFORTS.len() * FastMode::ALL.len());
-    for context in ContextPreset::ALL {
+    let contexts = allowed_contexts(model);
+    let efforts = allowed_efforts(model);
+    let fast_modes: Vec<FastMode> = if model.fast {
+        FastMode::ALL.to_vec()
+    } else {
+        vec![FastMode::Off]
+    };
+    let mut variants = Vec::with_capacity(contexts.len() * efforts.len() * fast_modes.len());
+    for context in contexts {
         let labels = VariantLabels {
-            name,
-            display_name,
+            name: &model.id,
+            display_name: &model.display_name,
             context,
             default_context,
         };
-        for effort in EFFORTS {
-            for fast in FastMode::ALL {
+        for effort in &efforts {
+            for fast in &fast_modes {
                 variants.push(model_variant(
                     &labels,
                     tooltip,
-                    VariantSelection { effort, fast },
+                    VariantSelection {
+                        effort: *effort,
+                        fast: *fast,
+                    },
                 ));
             }
         }
@@ -745,6 +788,9 @@ mod tests {
             provider_type: "test".into(),
             max_output_tokens: None,
             images: false,
+            context_window: None,
+            efforts: None,
+            fast: true,
         }
     }
 
@@ -783,6 +829,57 @@ mod tests {
             model.variants.len(),
             ContextPreset::ALL.len() * EFFORTS.len() * FastMode::ALL.len()
         );
+    }
+
+    fn parameter_values(model: &AvailableModel, parameter: &str) -> Vec<String> {
+        let Some(parameter_type) = model
+            .parameter_definitions
+            .iter()
+            .find(|definition| definition.id == parameter)
+            .and_then(|definition| definition.parameter_type.as_ref())
+        else {
+            return Vec::new();
+        };
+        if let Some(enum_parameter) = parameter_type.enum_parameter.as_ref() {
+            return enum_parameter
+                .values
+                .iter()
+                .map(|value| value.value.clone())
+                .collect();
+        }
+        parameter_type
+            .boolean_parameter
+            .as_ref()
+            .map(|boolean| {
+                boolean
+                    .values
+                    .iter()
+                    .map(|value| value.value.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn model_limits_narrow_context_efforts_and_fast_variants() {
+        let mut model = descriptor();
+        model.context_window = Some(356_000);
+        model.efforts = Some(vec!["low".into(), "high".into()]);
+        model.fast = false;
+        let available = available_plugin_model(&model, ContextPreset::K200);
+        assert_eq!(parameter_values(&available, "context"), ["200k", "356k"]);
+        assert_eq!(parameter_values(&available, "reasoning"), ["low", "high"]);
+        assert_eq!(parameter_values(&available, "fast"), ["false"]);
+        assert_eq!(available.variants.len(), 2 * 2);
+        assert!(
+            available
+                .variants
+                .iter()
+                .all(|variant| !variant.display_name.contains("Fast"))
+        );
+
+        let unlimited = available_plugin_model(&descriptor(), ContextPreset::K200);
+        assert_eq!(unlimited.variants.len(), ContextPreset::ALL.len() * 5 * 2);
     }
 
     #[test]
@@ -871,6 +968,7 @@ mod tests {
                     protocol: None,
                     images: true,
                     max_output_tokens: None,
+                    ..Default::default()
                 }],
             )
             .unwrap();

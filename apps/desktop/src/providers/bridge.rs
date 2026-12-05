@@ -5,9 +5,8 @@ use nsh_core::prelude::*;
 use crate::{Error, Result};
 
 use super::{
-    AddModelInput, CustomProviderSnapshot, FetchedModel, ProviderKeySnapshot,
-    ProviderModelSnapshot, ProviderStore, ProvidersSnapshotData, Toggle, UpdateModelInput,
-    adapters::ProtocolKind,
+    AddModelInput, CustomProviderSnapshot, FetchedModel, ModelUpdate, ProviderKeySnapshot,
+    ProviderModelSnapshot, ProviderStore, ProvidersSnapshotData, Toggle, adapters::ProtocolKind,
 };
 
 /// Redacted API key summary mirrored to TSX.
@@ -30,14 +29,82 @@ impl From<ProviderKeySnapshot> for ProviderKeyView {
     }
 }
 
-/// Custom model entry mirrored to TSX.
+/// What one million tokens of a model cost, in US dollars.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ModelPriceView {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+    pub cache_write_1h: Option<f64>,
+    pub tiers: Vec<ModelPriceTierView>,
+}
+
+/// The prices that start above a number of input tokens.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ModelPriceTierView {
+    pub above: u64,
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+/// One request header configured for a model.
 #[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ModelHeaderView {
+    pub name: String,
+    pub value: String,
+}
+
+impl From<super::ModelPrice> for ModelPriceView {
+    fn from(value: super::ModelPrice) -> Self {
+        Self {
+            input: value.input,
+            output: value.output,
+            cache_read: value.cache_read,
+            cache_write: value.cache_write,
+            cache_write_1h: value.cache_write_1h,
+            tiers: value.tiers.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<super::ModelPriceTier> for ModelPriceTierView {
+    fn from(value: super::ModelPriceTier) -> Self {
+        Self {
+            above: value.above,
+            input: value.input,
+            output: value.output,
+            cache_read: value.cache_read,
+            cache_write: value.cache_write,
+        }
+    }
+}
+
+impl From<super::ModelHeader> for ModelHeaderView {
+    fn from(value: super::ModelHeader) -> Self {
+        Self {
+            name: value.name,
+            value: value.value,
+        }
+    }
+}
+
+/// Custom model entry mirrored to TSX.
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct ProviderModelView {
     pub id: String,
     pub display_name: String,
     pub protocol: Option<ProtocolKind>,
     pub images: bool,
     pub max_output_tokens: Option<u32>,
+    pub context_window: Option<u32>,
+    pub price: Option<ModelPriceView>,
+    pub efforts: Option<Vec<String>>,
+    pub fast: bool,
+    pub system_prompt: Option<String>,
+    pub headers: Vec<ModelHeaderView>,
     pub enabled: bool,
 }
 
@@ -51,13 +118,21 @@ impl From<ProviderModelSnapshot> for ProviderModelView {
             max_output_tokens: value
                 .max_output_tokens
                 .and_then(|tokens| u32::try_from(tokens).ok()),
+            context_window: value
+                .context_window
+                .and_then(|tokens| u32::try_from(tokens).ok()),
+            price: value.price.map(Into::into),
+            efforts: value.efforts,
+            fast: value.fast,
+            system_prompt: value.system_prompt,
+            headers: value.headers.into_iter().map(Into::into).collect(),
             enabled: value.enabled,
         }
     }
 }
 
 /// Custom provider summary mirrored to TSX.
-#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct CustomProviderView {
     pub id: String,
     pub name: String,
@@ -85,7 +160,7 @@ impl From<CustomProviderSnapshot> for CustomProviderView {
 }
 
 /// Full redacted list of custom providers.
-#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct ProvidersSnapshot {
     pub providers: Vec<CustomProviderView>,
 }
@@ -99,7 +174,7 @@ impl From<ProvidersSnapshotData> for ProvidersSnapshot {
 }
 
 /// Result returned when creating a custom provider.
-#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct ProviderCreateResult {
     pub provider_id: String,
     pub snapshot: ProvidersSnapshot,
@@ -359,35 +434,29 @@ impl Providers {
             .map(Into::into)
     }
 
-    /// Updates a configured model's display name, protocol override, image support, or max tokens.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the native boundary maps 1:1 to the TSX edit form's fields"
-    )]
-    pub async fn update_model(
+    /// Applies the editor's model drafts in one atomic write.
+    pub async fn update_models(
         this: Instance<Self>,
         provider_id: String,
-        model_id: String,
-        display_name: String,
-        protocol: Option<ProtocolKind>,
-        images: bool,
-        max_output_tokens: Option<u32>,
+        updates_json: String,
     ) -> Result<ProvidersSnapshot, Error> {
+        let updates: Vec<ModelUpdate> = serde_json::from_str(&updates_json)?;
         let store = this.with(|providers| providers.store.clone());
         run_store(store, move |store| {
-            store.update_model(
-                &provider_id,
-                &UpdateModelInput {
-                    model_id,
-                    display_name,
-                    protocol,
-                    images,
-                    max_output_tokens: max_output_tokens.map(u64::from),
-                },
-            )
+            store.update_models(&provider_id, updates)
         })
         .await
         .map(Into::into)
+    }
+
+    /// Asks one configured model on its own protocol, as its menu's test does.
+    pub async fn test_model(
+        this: Instance<Self>,
+        provider_id: String,
+        model_id: String,
+    ) -> Result<DetectionView, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        Ok(store.test_model(&provider_id, &model_id).await?.into())
     }
 
     /// Enables or disables a model in a custom provider.
@@ -443,6 +512,21 @@ impl Providers {
         let store = this.with(|providers| providers.store.clone());
         let fetched = store.preview_models(&base_url, protocol, &api_key).await?;
         Ok(fetched.into_iter().map(Into::into).collect())
+    }
+
+    /// Asks one model that the add form has not saved yet.
+    pub async fn test_preview_model(
+        this: Instance<Self>,
+        base_url: String,
+        api_key: String,
+        protocol: ProtocolKind,
+        model: String,
+    ) -> Result<DetectionView, Error> {
+        let store = this.with(|providers| providers.store.clone());
+        Ok(store
+            .test_preview_model(&base_url, &api_key, protocol, &model)
+            .await?
+            .into())
     }
 
     /// Sends the smallest request to each protocol at the typed Base URL.

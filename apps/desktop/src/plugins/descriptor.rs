@@ -503,6 +503,9 @@ impl From<&PluginModelDescriptor> for crate::model::CatalogModel {
             provider_type: model.provider_type.clone(),
             max_output_tokens: model.max_output_tokens,
             images: model.images,
+            context_window: None,
+            efforts: None,
+            fast: true,
         }
     }
 }

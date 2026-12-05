@@ -36,6 +36,11 @@ function yesNo(value: boolean) {
   return value ? t("common.yes") : t("common.no");
 }
 
+function usd(value: number | null | undefined) {
+  if (value == null) return t("calls.none");
+  return `$${value.toFixed(value < 0.01 ? 4 : 2)}`;
+}
+
 function CallFields(props: { call: CallRecord }) {
   const current = () => props.call;
   return (
@@ -70,6 +75,7 @@ function CallFields(props: { call: CallRecord }) {
       <FieldRow label={t("calls.detail.fields.total")} value={show(current().totalTokens)} />
       <FieldRow label={t("calls.detail.fields.cacheRead")} value={show(current().cacheReadTokens)} />
       <FieldRow label={t("calls.detail.fields.cacheWrite")} value={show(current().cacheWriteTokens)} />
+      <FieldRow label={t("calls.detail.fields.estimatedCost")} value={usd(current().estimatedCostUsd)} />
       <FieldRow label={t("calls.detail.fields.reasoningTokens")} value={show(current().reasoningTokens)} />
       <FieldRow label={t("calls.detail.fields.messages")} value={show(current().messageCount)} />
       <FieldRow label={t("calls.detail.fields.tools")} value={show(current().toolCount)} />

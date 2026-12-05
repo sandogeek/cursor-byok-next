@@ -7,6 +7,7 @@ import type {
   ModelDetectionView,
   ProtocolKind,
   ProviderCreateResult,
+  ProviderModelView,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
@@ -16,13 +17,21 @@ import { fieldInputClass, SecretInput } from "../ui/Field";
 import { FormRow } from "../ui/FormRow";
 import { Icon } from "../ui/Icon";
 import { LetterMark } from "../ui/LetterMark";
-import { Menu, MenuItem } from "../ui/Menu";
+import { ContextMenu, Menu, MenuItem, MenuSeparator } from "../ui/Menu";
+import { copyText } from "../ui/Record";
+import { StatusBadge } from "../ui/Surface";
 import { colorMotion } from "../ui/motion";
+import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { protocolOptions, protocolTitle, type CustomProvidersCatalog } from "./ProviderDetail";
 import { respellUrl, typedIds, urlHint } from "./providerForm";
 
 const errorText = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
+
+type CandidateTest =
+  | { status: "testing" }
+  | { status: "ok"; ms: number }
+  | { status: "error"; error: string };
 
 function DetectionLine(props: { item: () => DetectionView }) {
   const item = () => props.item();
@@ -68,6 +77,10 @@ export function ProviderAddDialog(props: {
   const fetchNote = signal<string | null>(null);
   const iconFromHost = signal(false);
   const discardOpen = signal(false);
+  const candidateDrafts = signal<Record<string, ProviderModelView>>({});
+  const candidateTests = signal<Record<string, CandidateTest>>({});
+  const settingsOpen = signal(false);
+  const settingsId = signal<string | null>(null);
 
   const dirty = () =>
     Boolean(
@@ -75,7 +88,8 @@ export function ProviderAddDialog(props: {
         || baseUrl().trim()
         || keySecret().trim()
         || modelsText().trim()
-        || detectModel().trim(),
+        || detectModel().trim()
+        || Object.keys(candidateDrafts()).length > 0,
     );
 
   const reset = () => {
@@ -95,6 +109,10 @@ export function ProviderAddDialog(props: {
     fetchNote.set(null);
     iconFromHost.set(false);
     discardOpen.set(false);
+    candidateDrafts.set({});
+    candidateTests.set({});
+    settingsOpen.set(false);
+    settingsId.set(null);
   };
 
   const requestClose = () => {
@@ -213,6 +231,118 @@ export function ProviderAddDialog(props: {
     );
   };
 
+  // What a fetched candidate would be added as; the model settings dialog
+  // edits this draft, and the menu's image switch writes it too.
+  const candidateBase = (id: string): ProviderModelView => {
+    const listed = fetchedModels().find((item) => item.id === id);
+    return {
+      id,
+      displayName: listed?.displayName || id,
+      protocol: null,
+      images: false,
+      maxOutputTokens: null,
+      contextWindow: null,
+      price: null,
+      efforts: null,
+      fast: true,
+      systemPrompt: null,
+      headers: [],
+      enabled: true,
+    };
+  };
+
+  const candidateModel = (id: string): ProviderModelView =>
+    candidateDrafts()[id] ?? candidateBase(id);
+
+  const setCandidateModel = (next: ProviderModelView) => {
+    candidateDrafts.update((prev) => {
+      const draft = { ...prev };
+      if (JSON.stringify(next) === JSON.stringify(candidateBase(next.id))) {
+        delete draft[next.id];
+      } else {
+        draft[next.id] = next;
+      }
+      return draft;
+    });
+  };
+
+  const removeCandidateDraft = (id: string) => {
+    candidateDrafts.update((prev) => {
+      const draft = { ...prev };
+      delete draft[id];
+      return draft;
+    });
+  };
+
+  const candidateTestLabel = (id: string) => {
+    const result = candidateTests()[id];
+    if (!result) return "";
+    if (result.status === "testing") return t("providers.models.test.testing");
+    if (result.status === "ok") {
+      return t("providers.models.test.ok", { ms: String(result.ms) });
+    }
+    return t("providers.models.test.failed");
+  };
+
+  const candidateTestTone = (id: string): "neutral" | "success" | "warning" => {
+    const result = candidateTests()[id];
+    if (!result || result.status === "testing") return "neutral";
+    return result.status === "ok" ? "success" : "warning";
+  };
+
+  const candidateTestTip = (id: string) => {
+    const result = candidateTests()[id];
+    return result?.status === "error" ? result.error : undefined;
+  };
+
+  const runCandidateTest = async (id: string) => {
+    const url = baseUrl().trim();
+    if (!url || props.busy() || candidateTests()[id]?.status === "testing") return;
+    candidateTests.update((prev) => ({ ...prev, [id]: { status: "testing" } }));
+    try {
+      const result = await props.catalog.testPreviewModel(
+        url,
+        keySecret().trim(),
+        protocol(),
+        id,
+      );
+      candidateTests.update((prev) => ({
+        ...prev,
+        [id]: result.ok
+          ? { status: "ok", ms: result.ms }
+          : { status: "error", error: result.error || t("providers.models.test.failed") },
+      }));
+    } catch (cause) {
+      candidateTests.update((prev) => ({
+        ...prev,
+        [id]: { status: "error", error: errorText(cause) },
+      }));
+    }
+  };
+
+  const copyCandidate = async (id: string) => {
+    try {
+      await copyText(id);
+    } catch (cause) {
+      formError.set(errorText(cause));
+    }
+  };
+
+  const toggleCandidateImages = (id: string) => {
+    const model = candidateModel(id);
+    setCandidateModel({ ...model, images: !model.images });
+  };
+
+  const openCandidateSettings = (id: string) => {
+    settingsId.set(id);
+    settingsOpen.set(true);
+  };
+
+  const candidateSettings = () => {
+    const id = settingsId();
+    return id ? candidateModel(id) : null;
+  };
+
   const fetchedIds = () => fetchedModels().map((item) => item.id);
   const pickedCount = () => {
     const ids = typedIds(modelsText());
@@ -256,7 +386,7 @@ export function ProviderAddDialog(props: {
       if (ids.length > 0) {
         const snapshot = await props.catalog.addModels(
           created.providerId,
-          JSON.stringify(ids.map((id) => ({ id }))),
+          JSON.stringify(ids.map((id) => candidateDrafts()[id] ?? { id })),
         );
         props.onCreated({ providerId: created.providerId, snapshot });
       } else {
@@ -482,13 +612,64 @@ export function ProviderAddDialog(props: {
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={fetchedModels()} key={(item) => item.id}>
               {(item) => (
-                <Chip
-                  label={item().id}
-                  selected={typedIds(modelsText()).includes(item().id)}
-                  disabled={props.busy()}
-                  testID={`provider-add-fetch-chip-${item().id}`}
-                  onPress={() => toggleFetched(item().id)}
-                />
+                <View class="flex-row items-center gap-1">
+                  <ContextMenu
+                    disabled={props.busy()}
+                    trigger={
+                      <Chip
+                        label={item().id}
+                        selected={typedIds(modelsText()).includes(item().id)}
+                        disabled={props.busy()}
+                        testID={`provider-add-fetch-chip-${item().id}`}
+                        onPress={() => toggleFetched(item().id)}
+                      />
+                    }
+                  >
+                    <MenuItem
+                      disabled={
+                        props.busy()
+                        || !baseUrl().trim()
+                        || candidateTests()[item().id]?.status === "testing"
+                      }
+                      tooltip={!baseUrl().trim() ? t("providers.add.testNeedsUrl") : undefined}
+                      onSelect={() => void runCandidateTest(item().id)}
+                    >
+                      <Text class="text-sm text-popover-foreground">
+                        {t("providers.models.menu.test")}
+                      </Text>
+                    </MenuItem>
+                    <MenuItem disabled={props.busy()} onSelect={() => void copyCandidate(item().id)}>
+                      <Text class="text-sm text-popover-foreground">
+                        {t("providers.models.menu.copy")}
+                      </Text>
+                    </MenuItem>
+                    <MenuSeparator />
+                    <MenuItem disabled={props.busy()} onSelect={() => toggleCandidateImages(item().id)}>
+                      <Text class="text-sm text-popover-foreground">
+                        {candidateModel(item().id).images
+                          ? t("providers.models.menu.imageOff")
+                          : t("providers.models.menu.imageOn")}
+                      </Text>
+                    </MenuItem>
+                    <MenuSeparator />
+                    <MenuItem disabled={props.busy()} onSelect={() => openCandidateSettings(item().id)}>
+                      <Text class="text-sm text-popover-foreground">
+                        {t("providers.models.menu.settings")}
+                      </Text>
+                    </MenuItem>
+                  </ContextMenu>
+                  <If when={candidateModel(item().id).images}>
+                    <StatusBadge label={t("providers.models.imagesBadge")} />
+                  </If>
+                  <If when={candidateTests()[item().id]}>
+                    <View tooltip={candidateTestTip(item().id)}>
+                      <StatusBadge
+                        label={candidateTestLabel(item().id)}
+                        tone={candidateTestTone(item().id)}
+                      />
+                    </View>
+                  </If>
+                </View>
               )}
             </Each>
           </View>
@@ -499,6 +680,20 @@ export function ProviderAddDialog(props: {
         <Text role="alert" class="text-xs text-warning">{formError()}</Text>
       </If>
       </Dialog>
+      <ModelSettingsDialog
+        open={settingsOpen()}
+        model={candidateSettings}
+        busy={props.busy}
+        onCancel={() => settingsOpen.set(false)}
+        onRestore={() => {
+          const id = settingsId();
+          if (id) removeCandidateDraft(id);
+        }}
+        onSave={(next) => {
+          setCandidateModel(next);
+          settingsOpen.set(false);
+        }}
+      />
       <Dialog
         open={discardOpen()}
         title={t("providers.add.discard.title")}

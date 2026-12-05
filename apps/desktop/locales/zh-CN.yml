@@ -49,6 +49,7 @@ providers:
       letterHint: 名称的首字母，放在彩色底块上
     modelsPlaceholder: 模型 ID，逗号分隔 · 例如 gpt-5.5, claude-sonnet-5
     fetchModels: 获取模型
+    testNeedsUrl: 填写 Base URL 后才能测试模型。
     fetchEmpty: 供应商的列表是空的。请改为填写模型 ID。
     fetchPicked: "已选 %{n} / %{all}"
     selectAll: 全选
@@ -92,6 +93,7 @@ providers:
     basicTitle: 基本信息
     save: 保存更改
     saved: 已保存
+    unsaved: 有未保存的更改
     delete: 删除供应商
     deleteTitle: "删除 %{name}？"
     deleteBody: 将永久删除此供应商、已保存的密钥与模型配置，已接入的对话将停止。
@@ -110,6 +112,20 @@ providers:
       secret: API 密钥
       secretPlaceholder: sk-...
       confirm: 保存密钥
+  maker:
+    anthropic: Anthropic
+    openai: OpenAI
+    google: Google
+    deepseek: DeepSeek
+    xai: xAI
+    qwen: 通义千问
+    moonshot: 月之暗面
+    zhipu: 智谱
+    minimax: MiniMax
+    mistral: Mistral
+    xiaomi: 小米
+    stepfun: StepFun
+    other: 其他
   models:
     title: 模型目录
     summary: "%{enabled} / %{total} 已启用"
@@ -121,6 +137,65 @@ providers:
     edit: 编辑
     remove: 移除
     imagesBadge: 图片
+    expand: "显示其余 %{n} 个"
+    collapse: 收起
+    menu:
+      test: 测试此模型
+      copy: 复制模型 ID
+      imageOn: 开启图片输入
+      imageOff: 关闭图片输入
+      settings: 模型设置…
+      remove: 移除模型
+    test:
+      testing: 测试中…
+      ok: "%{ms} ms"
+      failed: 未通过
+    draft:
+      unsaved: 未保存
+      discard: 放弃更改
+      discardTitle: 放弃未保存的更改？
+      discardBody: 模型草稿与基本信息的改动都会丢失。
+      discardConfirm: 放弃
+    settings:
+      open: 设置
+      title: 模型设置
+      basic: 基本信息
+      name: 显示名称
+      id: 模型 ID
+      protocol: 协议覆盖
+      capabilities: 能力
+      contextWindow: 上下文窗口
+      maxOutput: 最大输出 Token
+      images: 支持图片输入
+      fast: 提供 Fast 档
+      fastHint: 模型选择器里显示 Fast 变体
+      efforts: 推理档位
+      effort:
+        low: 低
+        medium: 中
+        high: 高
+        xhigh: 极高
+        max: 最高
+      price: 价格
+      priceHint: 每 1M Token 的美元价格
+      priceInput: 输入
+      priceOutput: 输出
+      priceCacheRead: 缓存读
+      priceCacheWrite: 缓存写
+      priceCacheWrite1h: 缓存写 1h
+      tierAbove: 超过（输入 Token）
+      addTier: 添加长上下文价格档
+      removeTier: 移除价格档
+      systemPrompt: 系统提示词
+      systemPromptPlaceholder: 追加在 Cursor 的系统提示词之后
+      headers: 请求头
+      headerName: 名称
+      headerValue: 值
+      addHeader: 添加请求头
+      removeHeader: 移除请求头
+      save: 保存模型
+      restore: 恢复默认
+      staged: 改动先暂存，页面保存后生效
     fetchDialog:
       title: 从接口拉取模型
       search: 搜索模型 ID 或名称
@@ -365,6 +440,7 @@ calls:
       total: Total Token
       cacheRead: Cache Read Token
       cacheWrite: Cache Write Token
+      estimatedCost: 预估费用
       reasoningTokens: Reasoning Token
       messages: 消息数
       tools: 工具数

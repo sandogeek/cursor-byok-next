@@ -56,6 +56,18 @@ impl ContextPreset {
             Self::M1 => "1M",
         }
     }
+
+    /// The preset as a number of tokens.
+    #[must_use]
+    pub const fn tokens(self) -> u64 {
+        match self {
+            Self::K200 => 200_000,
+            Self::K356 => 356_000,
+            Self::K500 => 500_000,
+            Self::K800 => 800_000,
+            Self::M1 => 1_000_000,
+        }
+    }
 }
 
 #[cfg(test)]

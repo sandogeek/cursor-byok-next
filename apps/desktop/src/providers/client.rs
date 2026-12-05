@@ -164,11 +164,29 @@ pub(super) fn stream_model(
         if invocation.request.model.max_output_tokens.is_none() {
             invocation.request.model.max_output_tokens = target.max_output_tokens;
         }
+        if invocation.request.model.context_window_tokens.is_none() {
+            invocation.request.model.context_window_tokens = target.context_window;
+        }
+        if let Some(prompt) = target.system_prompt.as_deref() {
+            let prompt = prompt.trim();
+            let instructions = invocation.request.prompt.instructions.trim();
+            invocation.request.prompt.instructions = if instructions.is_empty() {
+                prompt.to_owned()
+            } else if prompt.is_empty() {
+                instructions.to_owned()
+            } else {
+                format!("{prompt}\n\n{instructions}")
+            };
+        }
+        let mut headers = auth_headers(target.protocol, &target.secret);
+        for header in &target.headers {
+            headers.insert(header.name.clone(), header.value.clone());
+        }
         let prepared = adapters::prepare_stream_request(
             target.protocol,
             &target.upstream_model_id,
             &invocation,
-            auth_headers(target.protocol, &target.secret),
+            headers,
         )?;
         let mut request = client.post(url);
         let mut redacted_headers = serde_json::Map::new();
@@ -221,7 +239,10 @@ mod tests {
             ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent,
             ProjectedMessage, PromptSpec, Role,
         },
-        providers::{AddModelInput, ProviderStore, adapters::ProtocolKind, store::custom_model_id},
+        providers::{
+            AddModelInput, ModelHeader, ProviderStore, adapters::ProtocolKind,
+            store::custom_model_id,
+        },
     };
     use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -340,6 +361,7 @@ mod tests {
                     protocol: Some(ProtocolKind::Anthropic),
                     images: true,
                     max_output_tokens: Some(4096),
+                    ..AddModelInput::default()
                 }],
             )
             .unwrap();
@@ -361,6 +383,61 @@ mod tests {
             raw_req
                 .to_ascii_lowercase()
                 .contains("x-api-key: sk-custom-secret-1234")
+        );
+    }
+
+    #[tokio::test]
+    async fn model_settings_reach_the_upstream_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n\
+                   data: [DONE]\n\n";
+        let (origin, req_rx) = mock_sse_server("/v1/chat/completions", sse).await;
+        let (pid, _) = store
+            .create_provider(
+                "headers",
+                &origin,
+                ProtocolKind::OpenAiChat,
+                Some("k1"),
+                Some("sk-custom-secret-1234"),
+            )
+            .unwrap();
+        store
+            .add_models(
+                &pid,
+                vec![AddModelInput {
+                    id: "gpt-5".into(),
+                    display_name: "GPT-5".into(),
+                    system_prompt: Some("Extra rules".into()),
+                    headers: vec![ModelHeader {
+                        name: "x-model-header".into(),
+                        value: "on".into(),
+                    }],
+                    ..AddModelInput::default()
+                }],
+            )
+            .unwrap();
+
+        let full_id = custom_model_id(&pid, "gpt-5");
+        let events: Vec<_> = store
+            .stream_model(sample_invocation(&full_id), CancellationToken::new(), None)
+            .collect()
+            .await;
+        let texts: Vec<_> = events.into_iter().map(Result::unwrap).collect();
+        assert!(
+            texts
+                .iter()
+                .any(|e| matches!(e, ModelEvent::TextDelta(t) if t == "hello"))
+        );
+        let (_line, raw_req) = req_rx.await.unwrap();
+        assert!(
+            raw_req.to_ascii_lowercase().contains("x-model-header: on"),
+            "{raw_req}"
+        );
+        assert!(raw_req.contains("Extra rules"), "{raw_req}");
+        assert!(
+            raw_req.find("Extra rules").unwrap() < raw_req.find("Be concise").unwrap(),
+            "{raw_req}"
         );
     }
 }

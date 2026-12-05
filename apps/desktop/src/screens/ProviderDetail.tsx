@@ -16,11 +16,15 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field, SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
+import { ContextMenu, MenuItem, MenuSeparator } from "../ui/Menu";
 import { NumberField } from "../ui/NumberField";
+import { copyText } from "../ui/Record";
 import { PageScroll } from "../ui/ScrollArea";
 import { SelectField } from "../ui/Select";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
+import { ModelSettingsDialog } from "./ModelSettingsDialog";
+import { groupModels, type ModelMaker } from "./providerModelGroups";
 
 export interface CustomProvidersCatalog {
   snapshot(): Promise<ProvidersSnapshot>;
@@ -49,22 +53,22 @@ export interface CustomProvidersCatalog {
   setKeyEnabled(providerId: string, keyId: string, enabled: boolean): Promise<ProvidersSnapshot>;
   removeKey(providerId: string, keyId: string): Promise<ProvidersSnapshot>;
   addModels(providerId: string, modelsJson: string): Promise<ProvidersSnapshot>;
-  updateModel(
-    providerId: string,
-    modelId: string,
-    displayName: string,
-    protocol: ProtocolKind | null,
-    images: boolean,
-    maxOutputTokens?: number | null,
-  ): Promise<ProvidersSnapshot>;
+  updateModels(providerId: string, updatesJson: string): Promise<ProvidersSnapshot>;
   setModelEnabled(
     providerId: string,
     modelId: string,
     enabled: boolean,
   ): Promise<ProvidersSnapshot>;
   removeModel(providerId: string, modelId: string): Promise<ProvidersSnapshot>;
+  testModel(providerId: string, modelId: string): Promise<DetectionView>;
   fetchModels(providerId: string): Promise<FetchedModelView[]>;
   previewModels(baseUrl: string, protocol: ProtocolKind, apiKey: string): Promise<FetchedModelView[]>;
+  testPreviewModel(
+    baseUrl: string,
+    apiKey: string,
+    protocol: ProtocolKind,
+    model: string,
+  ): Promise<DetectionView>;
   detectProtocols(
     baseUrl: string,
     apiKey: string,
@@ -84,7 +88,12 @@ type ModalState =
   | { kind: "addKey" }
   | { kind: "fetchModels" }
   | { kind: "addModel" }
-  | { kind: "editModel"; model: ProviderModelView };
+  | { kind: "discard" };
+
+type ModelTest =
+  | { status: "testing" }
+  | { status: "ok"; ms: number }
+  | { status: "error"; error: string };
 
 const INHERIT_PROTOCOL = "inherit";
 
@@ -143,60 +152,140 @@ function KeyRow(props: {
   );
 }
 
-function ModelRow(props: {
+function ModelChip(props: {
   model: () => ProviderModelView;
+  draft: () => boolean;
   busy: () => boolean;
+  testing: () => boolean;
+  testResult: () => ModelTest | null;
   onToggle: (enabled: boolean) => void;
   onEdit: () => void;
   onRemove: () => void;
+  onTest: () => void;
+  onCopy: () => void;
+  onToggleImages: () => void;
 }) {
   const m = () => props.model();
-  const label = () => m().displayName || m().id;
+  const label = () => {
+    const name = m().displayName || m().id;
+    return name.includes("/") ? name.slice(name.lastIndexOf("/") + 1) : name;
+  };
+  const context = () => {
+    const tokens = m().contextWindow;
+    if (!tokens) return "";
+    if (tokens >= 1_000_000) {
+      const millions = tokens / 1_000_000;
+      return `${millions.toFixed(1)}M`;
+    }
+    if (tokens >= 1_000) {
+      const thousands = tokens / 1_000;
+      return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1)}k`;
+    }
+    return String(tokens);
+  };
+  const testLabel = () => {
+    const result = props.testResult();
+    if (!result) return "";
+    if (result.status === "testing") return t("providers.models.test.testing");
+    if (result.status === "ok") {
+      return t("providers.models.test.ok", { ms: String(result.ms) });
+    }
+    return t("providers.models.test.failed");
+  };
+  const testTone = () => {
+    const result = props.testResult();
+    if (!result || result.status === "testing") return "text-muted-foreground";
+    return result.status === "ok" ? "text-success" : "text-warning";
+  };
+  const testTip = () => {
+    const result = props.testResult();
+    return result?.status === "error" ? result.error : undefined;
+  };
   return (
-    <View class="flex-row items-center justify-between gap-3 border-t border-border/60 py-2.5">
-      <View class="min-w-0 flex-1 gap-1">
-        <View class="flex-row flex-wrap items-center gap-2">
-          <Text class="truncate text-sm text-foreground">{label()}</Text>
+    <ContextMenu
+      disabled={props.busy()}
+      trigger={
+        <BaseButton
+          selected={m().enabled}
+          disabled={props.busy()}
+          testID={`provider-model-row-${m().id}`}
+          accessibilityLabel={t("providers.models.toggle", { name: label() })}
+          onPress={() => props.onToggle(!m().enabled)}
+          class={`min-h-8 max-w-full flex-row items-center gap-1.5 rounded-full border px-2.5 py-1 ${
+            m().enabled
+              ? "border-primary/40 bg-primary/10 text-primary"
+              : "border-border/70 bg-transparent text-muted-foreground opacity-70"
+          }`}
+        >
+          <If when={m().enabled}>
+            <Text class="shrink-0 text-[10px] font-semibold text-primary">✓</Text>
+          </If>
+          <Text class="min-w-0 truncate text-xs font-medium">{label()}</Text>
           <If when={m().protocol}>
-            <StatusBadge label={protocolTitle(m().protocol as ProtocolKind)} />
+            <Text class="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-muted-foreground">
+              {protocolTitle(m().protocol as ProtocolKind)}
+            </Text>
+          </If>
+          <If when={context()}>
+            <Text class="shrink-0 rounded-full border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground">
+              {context()}
+            </Text>
           </If>
           <If when={m().images}>
-            <StatusBadge label={t("providers.models.imagesBadge")} />
+            <Text class="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-muted-foreground">
+              {t("providers.models.imagesBadge")}
+            </Text>
           </If>
-        </View>
-        <If when={m().displayName && m().displayName !== m().id}>
-          <Text class="truncate font-mono text-xs text-muted-foreground">{m().id}</Text>
-        </If>
-      </View>
-      <View class="shrink-0 flex-row items-center gap-1.5">
-        <Button
-          variant="ghost"
-          size="sm"
-          label={t("providers.models.edit")}
-          accessibilityLabel={`${t("providers.models.edit")} ${m().id}`}
-          testID={`provider-model-edit-${m().id}`}
-          disabled={props.busy()}
-          onPress={props.onEdit}
-        />
-        <Switch
-          checked={m().enabled}
-          label={t("providers.models.toggle", { name: label() })}
-          testID={`provider-model-switch-${m().id}`}
-          disabled={props.busy()}
-          onChange={(ev) => props.onToggle(ev.checked)}
-        />
-        <Button
-          variant="ghost"
-          size="sm"
-          accessibilityLabel={`${t("providers.models.remove")} ${m().id}`}
-          testID={`provider-model-remove-${m().id}`}
-          disabled={props.busy()}
-          onPress={props.onRemove}
-        >
-          <Icon name="trash" size="sm" tone="muted" />
-        </Button>
-      </View>
-    </View>
+          <If when={props.draft()}>
+            <Text class="shrink-0 text-[10px] text-warning">
+              {t("providers.models.draft.unsaved")}
+            </Text>
+          </If>
+          <If when={props.testResult()}>
+            <View tooltip={testTip()}>
+              <Text class={`shrink-0 text-[10px] ${testTone()}`}>{testLabel()}</Text>
+            </View>
+          </If>
+        </BaseButton>
+      }
+    >
+      <MenuItem
+        disabled={props.testing() || props.busy()}
+        tooltip={
+          props.testing() ? t("providers.models.test.testing") : undefined
+        }
+        onSelect={props.onTest}
+      >
+        <Text class="text-sm text-popover-foreground">
+          {t("providers.models.menu.test")}
+        </Text>
+      </MenuItem>
+      <MenuItem disabled={props.busy()} onSelect={props.onCopy}>
+        <Text class="text-sm text-popover-foreground">
+          {t("providers.models.menu.copy")}
+        </Text>
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem disabled={props.busy()} onSelect={props.onToggleImages}>
+        <Text class="text-sm text-popover-foreground">
+          {m().images
+            ? t("providers.models.menu.imageOff")
+            : t("providers.models.menu.imageOn")}
+        </Text>
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem disabled={props.busy()} onSelect={props.onEdit}>
+        <Text class="text-sm text-popover-foreground">
+          {t("providers.models.menu.settings")}
+        </Text>
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem disabled={props.busy()} onSelect={props.onRemove}>
+        <Text class="text-sm text-warning">
+          {t("providers.models.menu.remove")}
+        </Text>
+      </MenuItem>
+    </ContextMenu>
   );
 }
 
@@ -216,6 +305,11 @@ export function ProviderDetail(props: {
   const actionError = signal<string | null>(null);
   const modal = signal<ModalState>(null);
   const modalError = signal<string | null>(null);
+  const draftModels = signal<Record<string, ProviderModelView>>({});
+  const showAllModels = signal(false);
+  const modelTests = signal<Record<string, ModelTest>>({});
+  const settingsOpen = signal(false);
+  const settingsId = signal<string | null>(null);
 
   // Add-key dialog form
   const keyLabel = signal("");
@@ -235,8 +329,18 @@ export function ProviderDetail(props: {
   const modelMaxTokens = signal("");
 
   let lastSyncedStamp = "";
+  let lastSyncedProvider = "";
   effect(() => {
     const p = props.provider();
+    if (p.id !== lastSyncedProvider) {
+      lastSyncedProvider = p.id;
+      // Drafts and test results belong to the provider they were staged on.
+      draftModels.set({});
+      modelTests.set({});
+      showAllModels.set(false);
+      settingsOpen.set(false);
+      settingsId.set(null);
+    }
     const stamp = `${p.id}|${p.name}|${p.baseUrl}|${p.protocol}`;
     if (stamp !== lastSyncedStamp) {
       lastSyncedStamp = stamp;
@@ -246,7 +350,7 @@ export function ProviderDetail(props: {
     }
   });
 
-  const dirty = () => {
+  const basicDirty = () => {
     const p = props.provider();
     return (
       name().trim() !== p.name ||
@@ -254,6 +358,9 @@ export function ProviderDetail(props: {
       protocol() !== p.protocol
     );
   };
+
+  const modelDirty = () => Object.keys(draftModels()).length > 0;
+  const dirty = () => basicDirty() || modelDirty();
 
   const basicValid = () => name().trim().length > 0 && baseUrl().trim().length > 0;
 
@@ -264,6 +371,50 @@ export function ProviderDetail(props: {
       enabled: String(enabledCount),
       total: String(models.length),
     });
+  };
+
+  const SHOWN_MODELS = 12;
+
+  const orderedModels = () =>
+    groupModels(props.provider().models).flatMap((group) => group.models);
+
+  const hiddenModelCount = () =>
+    showAllModels() ? 0 : Math.max(0, orderedModels().length - SHOWN_MODELS);
+
+  const modelGroups = () =>
+    groupModels(
+      showAllModels() ? orderedModels() : orderedModels().slice(0, SHOWN_MODELS),
+    );
+
+  const makerLabel = (maker: ModelMaker) => {
+    switch (maker) {
+      case "anthropic":
+        return t("providers.maker.anthropic");
+      case "openai":
+        return t("providers.maker.openai");
+      case "google":
+        return t("providers.maker.google");
+      case "deepseek":
+        return t("providers.maker.deepseek");
+      case "xai":
+        return t("providers.maker.xai");
+      case "qwen":
+        return t("providers.maker.qwen");
+      case "moonshot":
+        return t("providers.maker.moonshot");
+      case "zhipu":
+        return t("providers.maker.zhipu");
+      case "minimax":
+        return t("providers.maker.minimax");
+      case "mistral":
+        return t("providers.maker.mistral");
+      case "xiaomi":
+        return t("providers.maker.xiaomi");
+      case "stepfun":
+        return t("providers.maker.stepfun");
+      default:
+        return t("providers.maker.other");
+    }
   };
 
   const runAction = async (operation: () => Promise<ProvidersSnapshot>) => {
@@ -279,24 +430,125 @@ export function ProviderDetail(props: {
     }
   };
 
-  const saveBasic = async () => {
+  const saveAll = async () => {
     if (!dirty() || !basicValid() || busy() || saving()) return;
     saving.set(true);
     actionError.set(null);
     saved.set(false);
     try {
-      const next = await props.catalog.updateProvider(
-        props.provider().id,
-        name().trim(),
-        baseUrl().trim(),
-        protocol(),
-      );
-      props.onSnapshot(next);
+      const providerId = props.provider().id;
+      let next: ProvidersSnapshot | null = null;
+      if (basicDirty()) {
+        next = await props.catalog.updateProvider(
+          providerId,
+          name().trim(),
+          baseUrl().trim(),
+          protocol(),
+        );
+      }
+      // One atomic write for every staged model; a stale draft stops here and
+      // nothing on disk changes.
+      const updates = Object.values(draftModels());
+      if (updates.length > 0) {
+        next = await props.catalog.updateModels(providerId, JSON.stringify(updates));
+      }
+      if (next) props.onSnapshot(next);
+      draftModels.set({});
       saved.set(true);
     } catch (cause) {
       actionError.set(errorText(cause));
     } finally {
       saving.set(false);
+    }
+  };
+
+  const discardAll = () => {
+    const p = props.provider();
+    name.set(p.name);
+    baseUrl.set(p.baseUrl);
+    protocol.set(p.protocol);
+    draftModels.set({});
+    saved.set(false);
+  };
+
+  const requestBack = () => {
+    if (dirty()) {
+      modal.set({ kind: "discard" });
+      return;
+    }
+    props.onBack();
+  };
+
+  const effectiveModel = (model: ProviderModelView): ProviderModelView =>
+    draftModels()[model.id] ?? model;
+
+  const setDraftModel = (next: ProviderModelView) => {
+    draftModels.update((prev) => {
+      const draft = { ...prev };
+      const persisted = props.provider().models.find((m) => m.id === next.id);
+      if (!persisted || JSON.stringify(next) === JSON.stringify(persisted)) {
+        delete draft[next.id];
+      } else {
+        draft[next.id] = next;
+      }
+      return draft;
+    });
+  };
+
+  const toggleImages = (model: ProviderModelView) => {
+    const current = effectiveModel(model);
+    setDraftModel({ ...current, images: !current.images });
+  };
+
+  const removeDraft = (modelId: string) => {
+    draftModels.update((prev) => {
+      const draft = { ...prev };
+      delete draft[modelId];
+      return draft;
+    });
+  };
+
+  const openSettings = (model: ProviderModelView) => {
+    settingsId.set(model.id);
+    settingsOpen.set(true);
+  };
+
+  const settingsModel = () => {
+    const id = settingsId();
+    if (!id) return null;
+    const model = props.provider().models.find((m) => m.id === id) ?? null;
+    return model ? effectiveModel(model) : null;
+  };
+
+  const runTest = async (model: ProviderModelView) => {
+    if (modelTests()[model.id]?.status === "testing" || busy()) return;
+    modelTests.update((prev) => ({ ...prev, [model.id]: { status: "testing" } }));
+    try {
+      const result = await props.catalog.testModel(props.provider().id, model.id);
+      modelTests.update((prev) => ({
+        ...prev,
+        [model.id]: result.ok
+          ? { status: "ok", ms: result.ms }
+          : {
+              status: "error",
+              error: result.status
+                ? `${result.status} · ${result.error}`
+                : result.error || t("providers.models.test.failed"),
+            },
+      }));
+    } catch (cause) {
+      modelTests.update((prev) => ({
+        ...prev,
+        [model.id]: { status: "error", error: errorText(cause) },
+      }));
+    }
+  };
+
+  const copyModel = async (model: ProviderModelView) => {
+    try {
+      await copyText(model.id);
+    } catch (cause) {
+      actionError.set(errorText(cause));
     }
   };
 
@@ -411,20 +663,6 @@ export function ProviderDetail(props: {
     modal.set({ kind: "addModel" });
   };
 
-  const openEditModel = (model: ProviderModelView) => {
-    modelId.set(model.id);
-    modelDisplayName.set(model.displayName);
-    modelProtocol.set(model.protocol ?? INHERIT_PROTOCOL);
-    modelImages.set(model.images);
-    modelMaxTokens.set(
-      model.maxOutputTokens !== null && model.maxOutputTokens !== undefined
-        ? String(model.maxOutputTokens)
-        : "",
-    );
-    modalError.set(null);
-    modal.set({ kind: "editModel", model });
-  };
-
   const parsedMaxTokens = (): number | null | "invalid" => {
     const raw = modelMaxTokens().trim();
     if (!raw) return null;
@@ -435,10 +673,7 @@ export function ProviderDetail(props: {
   };
 
   const confirmModelForm = async () => {
-    const currentModal = modal();
-    if (!currentModal || (currentModal.kind !== "addModel" && currentModal.kind !== "editModel")) {
-      return;
-    }
+    if (modal()?.kind !== "addModel") return;
     const id = modelId().trim();
     const tokens = parsedMaxTokens();
     if (!id || tokens === "invalid" || busy()) return;
@@ -448,28 +683,18 @@ export function ProviderDetail(props: {
     busy.set(true);
     modalError.set(null);
     try {
-      const next =
-        currentModal.kind === "editModel"
-          ? await props.catalog.updateModel(
-              props.provider().id,
-              id,
-              displayName || id,
-              overrideProtocol,
-              modelImages(),
-              tokens,
-            )
-          : await props.catalog.addModels(
-              props.provider().id,
-              JSON.stringify([
-                {
-                  id,
-                  display_name: displayName,
-                  protocol: overrideProtocol,
-                  images: modelImages(),
-                  max_output_tokens: tokens,
-                },
-              ]),
-            );
+      const next = await props.catalog.addModels(
+        props.provider().id,
+        JSON.stringify([
+          {
+            id,
+            display_name: displayName,
+            protocol: overrideProtocol,
+            images: modelImages(),
+            max_output_tokens: tokens,
+          },
+        ]),
+      );
       props.onSnapshot(next);
       modal.set(null);
     } catch (cause) {
@@ -484,8 +709,6 @@ export function ProviderDetail(props: {
     ...protocolOptions(),
   ];
 
-  const isEditingModel = () => modal()?.kind === "editModel";
-
   return (
     <View class="min-h-0 flex-1">
       <PageScroll contentClass="grow gap-4">
@@ -496,7 +719,7 @@ export function ProviderDetail(props: {
               size="sm"
               label={t("common.back")}
               testID="provider-detail-back"
-              onPress={props.onBack}
+              onPress={requestBack}
             />
             <Text role="header" class="truncate text-base font-semibold text-foreground">
               {props.provider().name}
@@ -575,18 +798,31 @@ export function ProviderDetail(props: {
             <If when={saved()}>
               <Text class="text-xs text-success">{t("providers.detail.saved")}</Text>
             </If>
-            <If when={!saved()}>
+            <If when={!saved() && !dirty()}>
               <View />
             </If>
-            <Button
-              variant="primary"
-              size="sm"
-              label={t("providers.detail.save")}
-              testID="provider-detail-save"
-              disabled={!dirty() || !basicValid() || busy()}
-              loading={saving()}
-              onPress={() => void saveBasic()}
-            />
+            <If when={!saved() && dirty()}>
+              <Text class="text-xs text-warning">{t("providers.detail.unsaved")}</Text>
+            </If>
+            <View class="flex-row items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                label={t("providers.models.draft.discard")}
+                testID="provider-detail-discard"
+                disabled={!dirty() || busy()}
+                onPress={discardAll}
+              />
+              <Button
+                variant="primary"
+                size="sm"
+                label={t("providers.detail.save")}
+                testID="provider-detail-save"
+                disabled={!dirty() || !basicValid() || busy()}
+                loading={saving()}
+                onPress={() => void saveAll()}
+              />
+            </View>
           </View>
         </Surface>
 
@@ -670,26 +906,62 @@ export function ProviderDetail(props: {
           <If when={props.provider().models.length === 0}>
             <Text class="py-2 text-xs text-muted-foreground">{t("providers.models.empty")}</Text>
           </If>
-          <View>
-            <Each of={props.provider().models} key={(m) => m.id}>
-              {(m) => (
-                <ModelRow
-                  model={m}
-                  busy={busy}
-                  onToggle={(enabled) =>
-                    void runAction(() =>
-                      props.catalog.setModelEnabled(props.provider().id, m().id, enabled),
-                    )
-                  }
-                  onEdit={() => openEditModel(m())}
-                  onRemove={() =>
-                    void runAction(() =>
-                      props.catalog.removeModel(props.provider().id, m().id),
-                    )
-                  }
-                />
+          <View class="gap-4">
+            <Each of={modelGroups()} key={(group) => group.maker}>
+              {(group) => (
+                <View class="gap-2">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {makerLabel(group().maker)}
+                  </Text>
+                  <View class="flex-row flex-wrap gap-1.5">
+                    <Each of={group().models} key={(m) => m.id}>
+                      {(m) => (
+                        <ModelChip
+                          model={() => effectiveModel(m())}
+                          draft={() => draftModels()[m().id] !== undefined}
+                          busy={busy}
+                          testing={() => modelTests()[m().id]?.status === "testing"}
+                          testResult={() => modelTests()[m().id] ?? null}
+                          onToggle={(enabled) =>
+                            void runAction(() =>
+                              props.catalog.setModelEnabled(props.provider().id, m().id, enabled),
+                            )
+                          }
+                          onEdit={() => openSettings(m())}
+                          onRemove={() => {
+                            removeDraft(m().id);
+                            void runAction(() =>
+                              props.catalog.removeModel(props.provider().id, m().id),
+                            );
+                          }}
+                          onTest={() => void runTest(m())}
+                          onCopy={() => void copyModel(m())}
+                          onToggleImages={() => toggleImages(m())}
+                        />
+                      )}
+                    </Each>
+                  </View>
+                </View>
               )}
             </Each>
+            <If when={hiddenModelCount() > 0}>
+              <Button
+                variant="secondary"
+                size="sm"
+                label={t("providers.models.expand", { n: String(hiddenModelCount()) })}
+                testID="provider-models-expand"
+                onPress={() => showAllModels.set(true)}
+              />
+            </If>
+            <If when={showAllModels() && props.provider().models.length > SHOWN_MODELS}>
+              <Button
+                variant="ghost"
+                size="sm"
+                label={t("providers.models.collapse")}
+                testID="provider-models-collapse"
+                onPress={() => showAllModels.set(false)}
+              />
+            </If>
           </View>
         </Surface>
       </PageScroll>
@@ -827,12 +1099,8 @@ export function ProviderDetail(props: {
       </Dialog>
 
       <Dialog
-        open={modal()?.kind === "addModel" || modal()?.kind === "editModel"}
-        title={
-          isEditingModel()
-            ? t("providers.models.editDialog.editTitle")
-            : t("providers.models.editDialog.addTitle")
-        }
+        open={modal()?.kind === "addModel"}
+        title={t("providers.models.editDialog.addTitle")}
         cancelLabel={t("common.cancel")}
         confirmLabel={t("providers.models.editDialog.save")}
         confirmLoading={busy()}
@@ -845,7 +1113,6 @@ export function ProviderDetail(props: {
             label={t("providers.models.editDialog.id")}
             value={modelId()}
             placeholder={t("providers.models.editDialog.idPlaceholder")}
-            disabled={isEditingModel()}
             testID="provider-model-id"
             onChange={(value) => modelId.set(value)}
           />
@@ -889,6 +1156,39 @@ export function ProviderDetail(props: {
           </If>
         </View>
       </Dialog>
+
+      <ModelSettingsDialog
+        open={settingsOpen()}
+        model={settingsModel}
+        busy={busy}
+        onCancel={() => {
+          settingsOpen.set(false);
+          settingsId.set(null);
+        }}
+        onRestore={() => {
+          const id = settingsId();
+          if (id) removeDraft(id);
+        }}
+        onSave={(next) => {
+          setDraftModel(next);
+          settingsOpen.set(false);
+          settingsId.set(null);
+        }}
+      />
+
+      <Dialog
+        open={modal()?.kind === "discard"}
+        title={t("providers.models.draft.discardTitle")}
+        description={t("providers.models.draft.discardBody")}
+        cancelLabel={t("common.cancel")}
+        confirmLabel={t("providers.models.draft.discardConfirm")}
+        onCancel={() => modal.set(null)}
+        onConfirm={() => {
+          modal.set(null);
+          discardAll();
+          props.onBack();
+        }}
+      />
     </View>
   );
 }
