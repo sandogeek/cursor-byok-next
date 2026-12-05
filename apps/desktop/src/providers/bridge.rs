@@ -180,11 +180,19 @@ pub struct ProviderCreateResult {
     pub snapshot: ProvidersSnapshot,
 }
 
-/// One model discovered from `/models`.
-#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+/// One model discovered from `/models`, with the capabilities the response
+/// advertised so the add form can pre-fill the model rather than default it.
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct FetchedModelView {
     pub id: String,
     pub display_name: String,
+    pub context_window: Option<u32>,
+    pub max_output_tokens: Option<u32>,
+    pub images: bool,
+    pub efforts: Option<Vec<String>>,
+    pub fast: bool,
+    pub price: Option<ModelPriceView>,
+    pub protocol: Option<ProtocolKind>,
 }
 
 impl From<FetchedModel> for FetchedModelView {
@@ -192,6 +200,17 @@ impl From<FetchedModel> for FetchedModelView {
         Self {
             id: value.id,
             display_name: value.display_name,
+            context_window: value
+                .context_window
+                .and_then(|tokens| u32::try_from(tokens).ok()),
+            max_output_tokens: value
+                .max_output_tokens
+                .and_then(|tokens| u32::try_from(tokens).ok()),
+            images: value.images,
+            efforts: value.efforts,
+            fast: value.fast,
+            price: value.price.map(Into::into),
+            protocol: value.protocol,
         }
     }
 }
@@ -473,6 +492,27 @@ impl Providers {
         let store = this.with(|providers| providers.store.clone());
         run_store(store, move |store| {
             store.set_model_enabled(&provider_id, &model_id, Toggle::from(enabled))
+        })
+        .await
+        .map(Into::into)
+    }
+
+    /// Switches every listed model on or off in one atomic write, as a
+    /// group heading's toggle does.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary takes the switch's boolean directly"
+    )]
+    pub async fn set_models_enabled(
+        this: Instance<Self>,
+        provider_id: String,
+        model_ids_json: String,
+        enabled: bool,
+    ) -> Result<ProvidersSnapshot, Error> {
+        let model_ids: Vec<String> = serde_json::from_str(&model_ids_json)?;
+        let store = this.with(|providers| providers.store.clone());
+        run_store(store, move |store| {
+            store.set_models_enabled(&provider_id, &model_ids, Toggle::from(enabled))
         })
         .await
         .map(Into::into)

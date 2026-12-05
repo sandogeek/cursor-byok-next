@@ -13,6 +13,8 @@ import type {
   ProvidersSnapshot,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
+import { Chip } from "../ui/Chip";
+import { GroupHeading } from "../ui/GroupHeading";
 import { Dialog } from "../ui/Dialog";
 import { Field, SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
@@ -24,7 +26,7 @@ import { SelectField } from "../ui/Select";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
-import { groupModels, type ModelMaker } from "./providerModelGroups";
+import { groupModels } from "./providerModelGroups";
 
 export interface CustomProvidersCatalog {
   snapshot(): Promise<ProvidersSnapshot>;
@@ -57,6 +59,11 @@ export interface CustomProvidersCatalog {
   setModelEnabled(
     providerId: string,
     modelId: string,
+    enabled: boolean,
+  ): Promise<ProvidersSnapshot>;
+  setModelsEnabled(
+    providerId: string,
+    modelIdsJson: string,
     enabled: boolean,
   ): Promise<ProvidersSnapshot>;
   removeModel(providerId: string, modelId: string): Promise<ProvidersSnapshot>;
@@ -111,6 +118,17 @@ export const protocolTitle = (protocol: ProtocolKind): string => {
 
 const errorText = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
+
+/** A model's context window as `1.0M` / `128k` / `900`. */
+const formatContext = (tokens: number | null | undefined): string => {
+  if (!tokens) return "";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) {
+    const thousands = tokens / 1_000;
+    return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1)}k`;
+  }
+  return String(tokens);
+};
 
 function KeyRow(props: {
   keyItem: () => ProviderKeyView;
@@ -170,19 +188,7 @@ function ModelChip(props: {
     const name = m().displayName || m().id;
     return name.includes("/") ? name.slice(name.lastIndexOf("/") + 1) : name;
   };
-  const context = () => {
-    const tokens = m().contextWindow;
-    if (!tokens) return "";
-    if (tokens >= 1_000_000) {
-      const millions = tokens / 1_000_000;
-      return `${millions.toFixed(1)}M`;
-    }
-    if (tokens >= 1_000) {
-      const thousands = tokens / 1_000;
-      return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1)}k`;
-    }
-    return String(tokens);
-  };
+  const context = () => formatContext(m().contextWindow);
   const testLabel = () => {
     const result = props.testResult();
     if (!result) return "";
@@ -201,52 +207,42 @@ function ModelChip(props: {
     const result = props.testResult();
     return result?.status === "error" ? result.error : undefined;
   };
+  const hasBadges = () =>
+    Boolean(context()) || props.draft() || Boolean(props.testResult());
   return (
     <ContextMenu
       disabled={props.busy()}
       trigger={
-        <BaseButton
+        <Chip
+          label={label()}
           selected={m().enabled}
+          faded={!m().enabled}
+          strong
           disabled={props.busy()}
           testID={`provider-model-row-${m().id}`}
           accessibilityLabel={t("providers.models.toggle", { name: label() })}
           onPress={() => props.onToggle(!m().enabled)}
-          class={`min-h-8 max-w-full flex-row items-center gap-1.5 rounded-full border px-2.5 py-1 ${
-            m().enabled
-              ? "border-primary/40 bg-primary/10 text-primary"
-              : "border-border/70 bg-transparent text-muted-foreground opacity-70"
-          }`}
         >
-          <If when={m().enabled}>
-            <Text class="shrink-0 text-[10px] font-semibold text-primary">✓</Text>
-          </If>
-          <Text class="min-w-0 truncate text-xs font-medium">{label()}</Text>
-          <If when={m().protocol}>
-            <Text class="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-muted-foreground">
-              {protocolTitle(m().protocol as ProtocolKind)}
-            </Text>
-          </If>
-          <If when={context()}>
-            <Text class="shrink-0 rounded-full border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground">
-              {context()}
-            </Text>
-          </If>
-          <If when={m().images}>
-            <Text class="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-muted-foreground">
-              {t("providers.models.imagesBadge")}
-            </Text>
-          </If>
-          <If when={props.draft()}>
-            <Text class="shrink-0 text-[10px] text-warning">
-              {t("providers.models.draft.unsaved")}
-            </Text>
-          </If>
-          <If when={props.testResult()}>
-            <View tooltip={testTip()}>
-              <Text class={`shrink-0 text-[10px] ${testTone()}`}>{testLabel()}</Text>
+          <If when={hasBadges()}>
+            <View class="flex-row items-center gap-1.5">
+              <If when={context()}>
+                <Text class="shrink-0 rounded-full border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground">
+                  {context()}
+                </Text>
+              </If>
+              <If when={props.draft()}>
+                <Text class="shrink-0 text-[10px] text-warning">
+                  {t("providers.models.draft.unsaved")}
+                </Text>
+              </If>
+              <If when={props.testResult()}>
+                <View tooltip={testTip()}>
+                  <Text class={`shrink-0 text-[10px] ${testTone()}`}>{testLabel()}</Text>
+                </View>
+              </If>
             </View>
           </If>
-        </BaseButton>
+        </Chip>
       }
     >
       <MenuItem
@@ -386,37 +382,6 @@ export function ProviderDetail(props: {
       showAllModels() ? orderedModels() : orderedModels().slice(0, SHOWN_MODELS),
     );
 
-  const makerLabel = (maker: ModelMaker) => {
-    switch (maker) {
-      case "anthropic":
-        return t("providers.maker.anthropic");
-      case "openai":
-        return t("providers.maker.openai");
-      case "google":
-        return t("providers.maker.google");
-      case "deepseek":
-        return t("providers.maker.deepseek");
-      case "xai":
-        return t("providers.maker.xai");
-      case "qwen":
-        return t("providers.maker.qwen");
-      case "moonshot":
-        return t("providers.maker.moonshot");
-      case "zhipu":
-        return t("providers.maker.zhipu");
-      case "minimax":
-        return t("providers.maker.minimax");
-      case "mistral":
-        return t("providers.maker.mistral");
-      case "xiaomi":
-        return t("providers.maker.xiaomi");
-      case "stepfun":
-        return t("providers.maker.stepfun");
-      default:
-        return t("providers.maker.other");
-    }
-  };
-
   const runAction = async (operation: () => Promise<ProvidersSnapshot>) => {
     if (busy() || saving()) return;
     busy.set(true);
@@ -428,6 +393,23 @@ export function ProviderDetail(props: {
     } finally {
       busy.set(false);
     }
+  };
+
+  /** Whether every model in a group is switched on. */
+  const groupAllEnabled = (models: ProviderModelView[]) =>
+    models.length > 0 && models.every((model) => model.enabled);
+
+  /** The group heading's toggle: all on clears them, anything less turns all on. */
+  const toggleGroupEnabled = async (models: ProviderModelView[]) => {
+    if (models.length === 0) return;
+    const enable = !groupAllEnabled(models);
+    await runAction(() =>
+      props.catalog.setModelsEnabled(
+        props.provider().id,
+        JSON.stringify(models.map((model) => model.id)),
+        enable,
+      ),
+    );
   };
 
   const saveAll = async () => {
@@ -634,8 +616,17 @@ export function ProviderDetail(props: {
       .filter((m) => selected.has(m.id))
       .map((m) => ({
         id: m.id,
-        display_name: m.displayName || m.id,
-        images: false,
+        displayName: m.displayName || m.id,
+        protocol:
+          m.protocol && m.protocol !== props.provider().protocol ? m.protocol : null,
+        images: m.images,
+        maxOutputTokens: m.maxOutputTokens ?? null,
+        contextWindow: m.contextWindow ?? null,
+        price: m.price ?? null,
+        efforts: m.efforts ?? null,
+        fast: m.fast,
+        systemPrompt: null,
+        headers: [],
       }));
     busy.set(true);
     modalError.set(null);
@@ -688,10 +679,10 @@ export function ProviderDetail(props: {
         JSON.stringify([
           {
             id,
-            display_name: displayName,
+            displayName,
             protocol: overrideProtocol,
             images: modelImages(),
-            max_output_tokens: tokens,
+            maxOutputTokens: tokens,
           },
         ]),
       );
@@ -907,43 +898,52 @@ export function ProviderDetail(props: {
             <Text class="py-2 text-xs text-muted-foreground">{t("providers.models.empty")}</Text>
           </If>
           <View class="gap-4">
-            <Each of={modelGroups()} key={(group) => group.maker}>
-              {(group) => (
-                <View class="gap-2">
-                  <Text class="text-xs font-medium text-muted-foreground">
-                    {makerLabel(group().maker)}
-                  </Text>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    <Each of={group().models} key={(m) => m.id}>
-                      {(m) => (
-                        <ModelChip
-                          model={() => effectiveModel(m())}
-                          draft={() => draftModels()[m().id] !== undefined}
-                          busy={busy}
-                          testing={() => modelTests()[m().id]?.status === "testing"}
-                          testResult={() => modelTests()[m().id] ?? null}
-                          onToggle={(enabled) =>
-                            void runAction(() =>
-                              props.catalog.setModelEnabled(props.provider().id, m().id, enabled),
-                            )
-                          }
-                          onEdit={() => openSettings(m())}
-                          onRemove={() => {
-                            removeDraft(m().id);
-                            void runAction(() =>
-                              props.catalog.removeModel(props.provider().id, m().id),
-                            );
-                          }}
-                          onTest={() => void runTest(m())}
-                          onCopy={() => void copyModel(m())}
-                          onToggleImages={() => toggleImages(m())}
-                        />
-                      )}
-                    </Each>
+            <View class="flex-row flex-wrap items-start gap-4">
+              <Each of={modelGroups()} key={(group) => group.prefix || "other"}>
+                {(group) => (
+                  <View class="min-w-0 max-w-full gap-2">
+                    <GroupHeading
+                      label={group().prefix || t("providers.group.other")}
+                      all={groupAllEnabled(group().models)}
+                      disabled={busy()}
+                      accessibilityLabel={t("providers.models.groupToggle", {
+                        group: group().prefix || t("providers.group.other"),
+                      })}
+                      testID={`provider-model-group-toggle-${group().prefix || "other"}`}
+                      onPress={() => void toggleGroupEnabled(group().models)}
+                    />
+                    <View class="flex-row flex-wrap gap-1.5">
+                      <Each of={group().models} key={(m) => m.id}>
+                        {(m) => (
+                          <ModelChip
+                            model={() => effectiveModel(m())}
+                            draft={() => draftModels()[m().id] !== undefined}
+                            busy={busy}
+                            testing={() => modelTests()[m().id]?.status === "testing"}
+                            testResult={() => modelTests()[m().id] ?? null}
+                            onToggle={(enabled) =>
+                              void runAction(() =>
+                                props.catalog.setModelEnabled(props.provider().id, m().id, enabled),
+                              )
+                            }
+                            onEdit={() => openSettings(m())}
+                            onRemove={() => {
+                              removeDraft(m().id);
+                              void runAction(() =>
+                                props.catalog.removeModel(props.provider().id, m().id),
+                              );
+                            }}
+                            onTest={() => void runTest(m())}
+                            onCopy={() => void copyModel(m())}
+                            onToggleImages={() => toggleImages(m())}
+                          />
+                        )}
+                      </Each>
+                    </View>
                   </View>
-                </View>
-              )}
-            </Each>
+                )}
+              </Each>
+            </View>
             <If when={hiddenModelCount() > 0}>
               <Button
                 variant="secondary"
@@ -1074,6 +1074,11 @@ export function ProviderDetail(props: {
                           <If when={item().displayName && item().displayName !== id()}>
                             <Text class="truncate font-mono text-xs text-muted-foreground">
                               {id()}
+                            </Text>
+                          </If>
+                          <If when={item().contextWindow}>
+                            <Text class="truncate font-mono text-[11px] text-muted-foreground">
+                              {formatContext(item().contextWindow)}
                             </Text>
                           </If>
                         </View>

@@ -499,6 +499,7 @@ const providers = {
     model: "",
   }),
   setModelEnabled: async () => sampleProviders,
+  setModelsEnabled: async () => sampleProviders,
   removeModel: async () => sampleProviders,
   fetchModels: async () => [],
   previewModels: async () => [],

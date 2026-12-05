@@ -1079,6 +1079,26 @@ impl Store {
         })
     }
 
+    /// Switches every listed model on or off in one atomic write: a single
+    /// unknown id leaves the whole group as it was.
+    pub(super) fn set_models_enabled(
+        &self,
+        provider_id: &str,
+        model_ids: &[String],
+        state: Toggle,
+    ) -> Result<ProvidersSnapshotData> {
+        self.mutate(|file| {
+            let provider = find_provider_mut(file, provider_id)?;
+            let enabled = state.is_enabled();
+            for model_id in model_ids {
+                let model = find_model_mut(provider, model_id)?;
+                model.enabled = enabled;
+            }
+            provider.updated_at_ms = crate::time::now_ms();
+            Ok(())
+        })
+    }
+
     pub(super) fn remove_model(
         &self,
         provider_id: &str,
@@ -1639,5 +1659,77 @@ mod tests {
         let target = store.resolve_test(&id, "m").unwrap();
         assert_eq!(target.protocol, ProtocolKind::Anthropic);
         assert_eq!(target.upstream_model_id, "m");
+    }
+
+    #[test]
+    fn set_models_enabled_writes_the_whole_group_or_none() {
+        let (dir, store) = temp_store();
+        let (id, _) = store
+            .create_provider(
+                "grouped",
+                "https://example.com/v1",
+                ProtocolKind::OpenAiChat,
+                None,
+                None,
+            )
+            .unwrap();
+        store.add_key(&id, "k1", "sk-1234567890").unwrap();
+        store
+            .add_models(
+                &id,
+                vec![
+                    AddModelInput {
+                        id: "g1/a".into(),
+                        ..AddModelInput::default()
+                    },
+                    AddModelInput {
+                        id: "g1/b".into(),
+                        ..AddModelInput::default()
+                    },
+                ],
+            )
+            .unwrap();
+        let ids = vec!["g1/a".to_owned(), "g1/b".to_owned()];
+
+        store
+            .set_models_enabled(&id, &ids, Toggle::Disabled)
+            .unwrap();
+        assert!(
+            store.snapshot().providers[0]
+                .models
+                .iter()
+                .all(|m| !m.enabled)
+        );
+        let reopened = Store::open(dir.path().join("providers.json")).unwrap();
+        assert!(
+            reopened.snapshot().providers[0]
+                .models
+                .iter()
+                .all(|m| !m.enabled)
+        );
+
+        store
+            .set_models_enabled(&id, &ids, Toggle::Enabled)
+            .unwrap();
+        assert!(
+            store.snapshot().providers[0]
+                .models
+                .iter()
+                .all(|m| m.enabled)
+        );
+
+        // One unknown id leaves every model as it was.
+        let mixed = vec!["g1/a".to_owned(), "missing".to_owned()];
+        assert!(
+            store
+                .set_models_enabled(&id, &mixed, Toggle::Disabled)
+                .is_err()
+        );
+        assert!(
+            store.snapshot().providers[0]
+                .models
+                .iter()
+                .all(|m| m.enabled)
+        );
     }
 }

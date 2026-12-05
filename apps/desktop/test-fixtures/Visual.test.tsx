@@ -61,8 +61,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await app.waitUntil(() => !app.texts().includes("自定义供应商"));
     await app.press("id:provider-row-aihub-openai");
     await app.waitUntil(() => app.texts().includes("1.0M"));
-    expect(app.texts()).toContain("Anthropic");
-    expect(app.texts()).toContain("OpenAI");
+    expect(app.texts()).toContain("其他");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-detail.png`);
     await app.scroll("模型目录", 400);
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-models.png`);

@@ -207,6 +207,16 @@ impl ProviderStore {
         self.store.set_model_enabled(provider_id, model_id, state)
     }
 
+    /// Switches a group of models on or off in one atomic write.
+    pub(crate) fn set_models_enabled(
+        &self,
+        provider_id: &str,
+        model_ids: &[String],
+        state: Toggle,
+    ) -> Result<ProvidersSnapshotData> {
+        self.store.set_models_enabled(provider_id, model_ids, state)
+    }
+
     pub(crate) fn remove_model(
         &self,
         provider_id: &str,

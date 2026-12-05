@@ -151,6 +151,8 @@ const providers = {
     host.call<DetectionView>("providers.testModel", { providerId, modelId }),
   setModelEnabled: (providerId: string, modelId: string, enabled: boolean) =>
     host.call<ProvidersSnapshot>("providers.setModelEnabled", { providerId, modelId, enabled }),
+  setModelsEnabled: (providerId: string, modelIdsJson: string, enabled: boolean) =>
+    host.call<ProvidersSnapshot>("providers.setModelsEnabled", { providerId, modelIdsJson, enabled }),
   removeModel: (providerId: string, modelId: string) =>
     host.call<ProvidersSnapshot>("providers.removeModel", { providerId, modelId }),
   fetchModels: (providerId: string) =>

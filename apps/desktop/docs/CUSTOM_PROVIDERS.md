@@ -33,7 +33,7 @@ apps/desktop/src/
     └── ModelSettingsDialog.tsx # 单个模型的完整设置对话框（只写草稿，不直接落盘）
 ```
 
-`src/ui/Chip.tsx`：候选模型的切换芯片（`primary` 实心表示已选），被 `ProviderAddDialog` 的「获取模型」结果使用。
+`src/ui/Chip.tsx`：共用的大圆角切换芯片（主色淡底 + `✓` 预留槽位表示已选），被 `ProviderAddDialog` 的候选模型、`ProviderDetail` 的模型目录与 `ModelSettingsDialog` 的推理档位共用；模型目录通过 `children` 把协议 / 上下文 / 图片 / 草稿 / 测试徽标挂在同一个芯片里。
 
 同时已接入以下宿主模块：
 
@@ -55,18 +55,18 @@ apps/desktop/src/
 | 未保存就拉模型 | 添加表单 `Fetch models` 用当前 URL+密钥问 `/models` | `providers.previewModels`，保存前不写盘；拉取后以芯片展示候选模型，带实时「已选 n / all」计数与「全选 / 全不选」按钮 | 与 Magpie 一样：先挑模型再添加；一键全选 / 全不选避免逐个点选 |
 | 余额查询与批量模式 | 行内显示余额、工具栏「选择」批量编辑 | v1 暂不包含余额查询与批量选择模式 | 先收敛核心配置、多密钥轮询与 Cursor 端到端推理闭环 |
 
-## 模型芯片选中态（2026-12-04）
+## 模型芯片选中态（2026-12-04，2026-12-05 改为大圆角胶囊）
 
-拉取到的候选模型用 `ui/Chip`（新组件，基于 `nsh/base` 的 `Button`，`selected` 交给读屏器播报）展示，一次点选即切换：
+候选模型与供应商详情页的模型目录共用 `ui/Chip`（基于 `nsh/base` 的 `Button`，`selected` 交给读屏器播报），一次点选即切换；详情页通过 `children` 在同一个芯片尾部挂协议 / 上下文 / 图片 / 草稿 / 测试徽标，两边外观一致：
 
 | 状态 | 样式 | 说明 |
 |---|---|---|
-| 未选 | `border-border` 发丝描边 + `text-muted-foreground` | 保持可见的点击目标，选中时轮廓不改变 |
-| 已选 | `border-primary bg-primary` + `text-primary-foreground font-medium`；hover 只把描边换到 `primary-hover`（填充不变），active 才换填充到 `primary-active` | 唯一填充项，一眼能数出已选集合；已选芯片填充恒定，不会因为指针停在上面的次数不同而深浅不一 |
+| 未选 | `rounded-full border-border bg-transparent` + `text-muted-foreground` | 发丝描边胶囊，hover 提亮描边与背景，active 再抬一档 |
+| 已选 | `rounded-full border-primary/40 bg-primary/10` + `text-primary font-medium`，标签前加 `✓` | 与详情页模型芯片同一套：主色淡底 + 主色描边 + 对勾；亮暗外观都靠这三样表达选中，不依赖实心填充 |
 
-原因：原先已选芯片复用 `Button variant="secondary"`（`bg-card` + `border-border`），在暗色下与弹窗自身的 `card` 表面同色，只靠 1px 描边区分；`segment-*`（`ChoiceGroup` 的中性抬起填充）在亮色下是白底白边同样不可辨。改为 `primary` 实心后，亮暗两种外观都靠填充与亮度差而非色相单独表达选中。
+原因：供应商详情页的模型芯片本就是「大圆角胶囊 + 主色淡底 + ✓」，添加表单的候选芯片原先用 `rounded-(--radius)` 与实心 `primary` 填充，两处视觉不一致。统一成胶囊后未选中与已选中的轮廓不变，选中状态用对勾与主色直接读出来，不靠填充深浅。对勾外面套一个固定宽度的槽位，未选中时槽位仍在、只是不画对勾，所以点选只换描边/底色/对勾，芯片宽度不会变。
 
-验证：`nsh check`、`nsh test`（436 passed / 2 skipped）、`nsh test test-fixtures/Visual.test.tsx --target macos`（2/2）；用临时 fixture（`previewModels` 返回 12 个模型，勾选 3 个）在 `light` / `dark` 下截图核对已选芯片与未选芯片的对比。
+验证：`nsh check`、`nsh test`（候选芯片、模型设置与详情页模型列表用例）。
 
 ## 协议探测的请求形态（2026-12-04，对齐 Magpie `probe`）
 
@@ -102,7 +102,7 @@ apps/desktop/src/
 | 关闭 / 开启图片输入 | 按生效值取反，写入 `draftModels` | 只写草稿 |
 | 模型设置… | 打开 `ModelSettingsDialog`，保存后写 `draftModels` | 只写草稿 |
 
-添加表单里从 `/models` 拉到的候选芯片同样有右键菜单：测试此模型（用表单当前的 Base URL / 协议 / 密钥调 `providers.testPreviewModel`，不保存供应商）、复制模型 ID、暂存图片输入、打开模型设置；图片徽标与测试结果直接显示在芯片旁。设置对话框的改动写 `candidateDrafts`，提交「添加」时随 `addModels` 一起落盘；只改候选草稿也会让表单算作有未保存内容，关闭前先确认。
+添加表单里从 `/models` 拉到的候选芯片同样有右键菜单：测试此模型（用表单当前的 Base URL / 协议 / 密钥调 `providers.testPreviewModel`，不保存供应商）、复制模型 ID、暂存图片输入、打开模型设置；测试结果直接显示在芯片旁，图片与协议不显示徽标。设置对话框的改动写 `candidateDrafts`，提交「添加」时随 `addModels` 一起落盘；只改候选草稿也会让表单算作有未保存内容，关闭前先确认。
 
 草稿语义（对齐 Magpie `draft.modelPrefs`）：
 
@@ -126,31 +126,60 @@ Rust 侧对应字段：`CustomModelRecord` / `ProviderModelSnapshot` 新增 `con
 
 验证：`nsh test App.test.tsx` 新增「模型行右键菜单提供测试、复制、图片开关与模型设置，改动先暂存再一次性保存」；Rust `store.rs` 新增新字段 round-trip、`update_models` 批量原子性与单模型测试目标；`detect.rs` 新增只问指定协议；`client.rs` 新增系统提示词 / 请求头进入上游请求；`backend/catalog.rs` 新增上下文 / 档位 / Fast 收窄。
 
-## 供应商模型列表：按厂商分组的芯片（2026-12-05）
+## 供应商模型列表：按 id 前缀分组的芯片（2026-12-05）
 
-模型目录从「每行一个模型 + 右侧设置/开关/删除」改成 Magpie 编辑器式的分组芯片网格：
+模型目录从「每行一个模型 + 右侧设置/开关/删除」改成 Magpie 编辑器式的分组芯片网格，分组取模型 id 第一个 `/` 之前的前缀（`aihub-openai/gpt-6-astra` → `aihub-openai`）：
 
 ```text
 模型目录  1 / 1 已启用
-DeepSeek
-  [✓ DeepSeek-V4.1-Flash-1017  1.0M]
-月之暗面
-  [✓ Kimi-K3.1-Pro  1.0M]
-智谱
-  [✓ GLM-5.3  1.0M] [显示其余 6 个]
+aihub-openai ✓            grok ✓
+  [✓ GPT-6 Astra  922k]    [✓ Grok 4.6 @ 500k  500k] [✓ Grok 4.7 @ 500k  500k]
+  [✓ GPT-6.2 Sol  500k]
+runtoken ✓
+  [✓ Claude Opus 5.5  1.0M] [✓ Claude Sonnet 5.5  1.0M]
 ```
+
+每个组块仍是「组名一行 + 芯片一行」；外层是 `flex-row flex-wrap`，一个组块能整个放进上一行就并排，放不进才换行。单组内芯片仍按该组可用的宽度换行。
 
 | 维度 | 行为 |
 |---|---|
-| 分组 | `providerModelGroups.ts` 按模型 id / 显示名里的厂商词分组，固定顺序 Anthropic → OpenAI → Google → DeepSeek → xAI → Qwen → Moonshot → Zhipu → MiniMax → Mistral → Xiaomi → StepFun → 其他；同组保持供应商返回顺序 |
-| 芯片 | 左侧 `✓` 表示已启用；标签取显示名并去掉 `/` 前缀；上下文窗口显示 `1.0M` / `128k`；协议覆盖、图片、未保存、测试结果作为小徽标跟在后面 |
+| 分组 | `providerModelGroups.ts` 取模型 id 第一个 `/` 之前的前缀为组名；组按首次出现顺序排列，组内保持供应商返回顺序；没有前缀（如手写的 `gpt-5`）归「其他」 |
+| 组名 | 点组名整组启停：全组已启用时点一下停用全部，否则启用全部；一次 `providers.setModelsEnabled` 原子写入。全组启用时组名变主色并带 `✓`。添加表单的候选分组标题与详情页共用 `ui/GroupHeading` |
+| 芯片 | 左侧 `✓` 表示已启用；标签取显示名并去掉 `/` 前缀；上下文窗口显示 `1.0M` / `128k`；未保存与测试结果作为小徽标跟在后面。图片与协议不在芯片上显示，放到模型设置里看 |
 | 点击 | 点芯片切换该模型的 `enabled`（与旧开关一致，立即调 `setModelEnabled`） |
 | 右键 | 测试此模型 / 复制模型 ID / 图片开关 / 模型设置… / 移除模型；原有行内按钮移除，删除改从这里走 |
 | 折叠 | 首次最多显示 12 个芯片，余下按 `显示其余 N 个` 展开；展开后可 `收起` |
 
-与截图的差异：截图里的 `0.12×` 是 Magpie 的套餐计费倍率（`m.rate`），自定义供应商的模型没有这个字段，本实现不伪造倍率，只显示来自 `context_window` 的上下文徽标；Magpie 的发布日期排序也没有数据来源，因此同组按上游顺序保留。分组是名称启发式（模型 id 里没有 `maker` 字段），厂商词命中后归组，未命中的模型统一进「其他」。
+添加表单里从 `/models` 拉到的候选芯片也用同一套前缀分组，标题就是前缀（`aihub-openai`、`codearts`、`grok`…）。组名本身就是切换控件：该组未全选时点一下补齐组内全部候选，已全选时再点一下清空该组；全选时组名变主色并带 `✓`。弹窗顶部仍保留对所有组的全局「全选 / 全不选」，两处都实时反映「已选 n / all」计数。
+
+与截图的差异：截图里的 `0.12×` 是 Magpie 的套餐计费倍率（`m.rate`），自定义供应商的模型没有这个字段，本实现不伪造倍率，只显示来自 `context_window` 的上下文徽标；Magpie 的发布日期排序也没有数据来源，因此同组按上游顺序保留。分组不再猜厂商（id 里没有 `maker` 字段），直接信上游 id 自带的厂商前缀。
 
 验证：`providerModelGroups.test.ts` 覆盖分组顺序、厂商识别与「其他」兜底；`App.test.tsx` 覆盖分组标题、`1.0M` 徽标、12 个上限的折叠/展开，以及右键菜单中的「移除模型」项。
+
+## 利用 `/models` 的能力元数据（2026-12-05）
+
+`GET /models` 返回的不只是 `id`/`display_name`：每条还带上下文窗口、最大输出、模态、价格、推理档位、服务档位与原生端点。此前只取 id 与显示名，模型的窗口 / 价格 / 推理 / 图片 / 协议全部留空，用户得逐个手填。现在 `providers/fetch.rs` 的 `FetchedModel` 解析这些字段，`FetchedModelView` 原样镜像给 TSX，添加表单据此预填。
+
+| `/models` 字段 | 落到 | 规则 |
+|---|---|---|
+| `display_name` | 模型显示名 | 空则回退 `id` |
+| `context_window` / `context_length` | `contextWindow` | 取先有且 `>0`；不读 `max_context_window`（语义含输出，易夸大） |
+| `max_output_tokens` | `maxOutputTokens` | `>0` 才取 |
+| `modalities.input` 含 `image` / `pdf` | `images` | |
+| `pricing.prompt` / `completion` / `input_cache_read` / `input_cache_write` | `price` | OpenRouter 风格「每 token」，×1e6 换成每百万并四舍五入到 1e-6；无长上下文分档 |
+| `reasoning_levels` | `efforts` | 只保留 `low`/`medium`/`high`/`xhigh`/`max`（`none`/`ultra` 丢掉）；五个都在 → `None`（全开） |
+| `service_tiers` | `fast` | 有档位 → `true`；缺失或空 → `false` |
+| `native_endpoints` | 单模型 `protocol` | 恰好命中三种协议之一 → 该协议；命中多个 → `None`，交给供应商默认 |
+
+行为差异（相对此前只发 `{id}`）：
+
+- 添加表单 `candidateBase` 用上述字段构造草稿；即使一个芯片都不改，`submit` 也按 `candidateModel(id)` 落盘完整字段（此前 `candidateDrafts()[id] ?? { id }` 把元数据全丢了）。
+- 候选芯片标签改成「显示名 · 上下文」（同一供应商内显示名唯一）；候选芯片与保存后的模型芯片都不加图片 / 协议徽标，能力差异放到模型设置里看。
+- 详情页「从接口拉取模型」勾选后以 camelCase 全字段 `addModels` 提交。此前发的是 `display_name` / snake_case，`AddModelInput`（`rename_all = "camelCase"`）会把 `displayName` 当缺省，显示名与最大输出实际被丢弃；手动「添加模型」同样从 `display_name` / `max_output_tokens` 修正为 `displayName` / `maxOutputTokens`。
+
+已知限制：价格按「每 token」解释；若某上游 `/models` 直接给每百万价格会被放大 100 万倍，需在模型设置里手改。
+
+验证：`cargo test -p nsh-app-cursor-byok-next --lib providers::` 新增 `reads_the_capabilities_a_model_list_advertises`（窗口/输出/图片/价格/协议/档位）、`keeps_only_the_effort_depths_the_picker_knows_and_single_protocols`（档位过滤、单/多协议、无 fast）；`App.test.tsx` 新增「添加供应商时把 /models 的上下文与显示名预填进模型」。图片与协议预填由上述 Rust 单测覆盖（芯片上不再显示徽标）。`cargo clippy`、`deslop-please`、`nsh check`、`nsh test` 全绿。
 
 ## 关键不变量
 

@@ -54,6 +54,7 @@ providers:
     fetchPicked: "已选 %{n} / %{all}"
     selectAll: 全选
     selectNone: 全不选
+    groupToggle: "全选或全不选 %{group} 组"
     discard:
       title: 放弃已填写的内容？
       body: 关闭后这些内容将丢失。
@@ -112,19 +113,7 @@ providers:
       secret: API 密钥
       secretPlaceholder: sk-...
       confirm: 保存密钥
-  maker:
-    anthropic: Anthropic
-    openai: OpenAI
-    google: Google
-    deepseek: DeepSeek
-    xai: xAI
-    qwen: 通义千问
-    moonshot: 月之暗面
-    zhipu: 智谱
-    minimax: MiniMax
-    mistral: Mistral
-    xiaomi: 小米
-    stepfun: StepFun
+  group:
     other: 其他
   models:
     title: 模型目录
@@ -134,9 +123,9 @@ providers:
     addManual: 手动添加
     empty: 还没有配置模型。可以从 /models 拉取，或手动添加模型 ID。
     toggle: "开关模型 %{name}"
+    groupToggle: "启用或停用 %{group} 组全部模型"
     edit: 编辑
     remove: 移除
-    imagesBadge: 图片
     expand: "显示其余 %{n} 个"
     collapse: 收起
     menu:

@@ -612,6 +612,26 @@ function options(
           );
           return providerSnap();
         },
+        "providers.setModelsEnabled": ({
+          providerId,
+          modelIdsJson,
+          enabled,
+        }: {
+          providerId: string;
+          modelIdsJson: string;
+          enabled: boolean;
+        }) => {
+          const ids = new Set(JSON.parse(modelIdsJson) as string[]);
+          providerList = providerList.map((p) =>
+            p.id === providerId
+              ? {
+                ...p,
+                models: p.models.map((m) => (ids.has(m.id) ? { ...m, enabled } : m)),
+              }
+              : p,
+          );
+          return providerSnap();
+        },
         "providers.removeModel": ({
           providerId,
           modelId,
@@ -2333,8 +2353,8 @@ test("添加供应商的候选模型右键菜单可测试、复制、暂存图�
   const calls: string[] = [];
   const clipboard: string[] = [];
   const fetched: FetchedModelView[] = [
-    { id: "gpt-5", displayName: "GPT-5" },
-    { id: "claude-opus-4", displayName: "Claude Opus 4" },
+    { id: "gpt-5", displayName: "GPT-5", images: false, fast: true },
+    { id: "claude-opus-4", displayName: "Claude Opus 4", images: false, fast: true },
   ];
   const setup: OpenOptions = options(ready, calls, undefined, emptyCalls, [], fetched);
   setup.modules = {
@@ -2368,7 +2388,6 @@ test("添加供应商的候选模型右键菜单可测试、复制、暂存图�
 
   await app.rightClick("id:provider-add-fetch-chip-gpt-5");
   await app.press("开启图片输入");
-  await app.waitUntil(() => app.texts().includes("图片"));
 
   await app.rightClick("id:provider-add-fetch-chip-gpt-5");
   await app.press("模型设置…");
@@ -2384,7 +2403,84 @@ test("添加供应商的候选模型右键菜单可测试、复制、暂存图�
   await app.press("id:provider-add-submit");
   await app.waitUntil(() => app.texts().includes("基本信息"));
   expect(app.texts()).toContain("GPT-5 Custom");
-  expect(app.texts()).toContain("图片");
+});
+
+test("添加供应商时把 /models 的上下文与显示名预填进模型", async () => {
+  const fetched: FetchedModelView[] = [
+    {
+      id: "runtoken/claude-opus-5-5",
+      displayName: "Claude Opus 5.5",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      images: true,
+      efforts: null,
+      fast: false,
+      price: {
+        input: 4,
+        output: 20,
+        cacheRead: 0.2,
+        cacheWrite: 5,
+        cacheWrite1h: null,
+        tiers: [],
+      },
+      protocol: "anthropic",
+    },
+  ];
+  const app = await open(
+    "./test-fixtures/App.tsx",
+    options(ready, [], undefined, emptyCalls, [], fetched),
+  );
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+  await app.press("id:providers-add-open");
+  await app.type("id:provider-add-name", "runtoken");
+  await app.type("id:provider-add-base-url", "https://www.runtoken.ai/v1");
+  await app.press("id:provider-add-fetch-models");
+  await app.waitUntil(() => app.texts().includes("已选 0 / 1"));
+  // The chip names the model and carries its advertised context window.
+  expect(app.texts()).toContain("Claude Opus 5.5 · 1.0M");
+  await app.press("id:provider-add-fetch-chip-runtoken/claude-opus-5-5");
+  await app.press("id:provider-add-submit");
+  await app.waitUntil(() => app.texts().includes("基本信息"));
+  // The added model keeps what the response told us, not blanks.
+  expect(app.texts()).toContain("Claude Opus 5.5");
+  expect(app.texts()).toContain("1.0M");
+});
+
+test("添加供应商的候选模型可按前缀分组全选与全不选", async () => {
+  const fetched: FetchedModelView[] = [
+    { id: "aihub-openai/gpt-6-astra", displayName: "GPT-6 Astra", images: false, fast: true },
+    { id: "aihub-openai/gpt-6.2-sol", displayName: "GPT-6.2 Sol", images: false, fast: true },
+    { id: "codearts/glm-5.3", displayName: "GLM-5.3", images: false, fast: true },
+    { id: "codearts/kimi-k3.1-pro", displayName: "Kimi-K3.1 Pro", images: false, fast: true },
+  ];
+  const app = await open(
+    "./test-fixtures/App.tsx",
+    options(ready, [], undefined, emptyCalls, [], fetched),
+  );
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+  await app.press("id:providers-add-open");
+  await app.type("id:provider-add-name", "group-test");
+  await app.type("id:provider-add-base-url", "https://group.example.com/v1");
+  await app.press("id:provider-add-fetch-models");
+  await app.waitUntil(() => app.texts().includes("已选 0 / 4"));
+
+  // Not all picked: the group name selects the whole group.
+  await app.press("id:provider-add-group-toggle-aihub-openai");
+  await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
+  // All picked: the same click clears the group.
+  await app.press("id:provider-add-group-toggle-aihub-openai");
+  await app.waitUntil(() => app.texts().includes("已选 0 / 4"));
+
+  // One of two picked is still "not all": the group name completes it.
+  await app.press("id:provider-add-fetch-chip-aihub-openai/gpt-6-astra");
+  await app.waitUntil(() => app.texts().includes("已选 1 / 4"));
+  await app.press("id:provider-add-group-toggle-aihub-openai");
+  await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
+
+  await app.press("id:provider-add-group-toggle-codearts");
+  await app.waitUntil(() => app.texts().includes("已选 4 / 4"));
+  await app.press("id:provider-add-group-toggle-codearts");
+  await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
 });
 
 test("创建自定义供应商后进入详情页、展示脱敏密钥并支持保存基本配置", async () => {
@@ -2464,9 +2560,9 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
     },
   ];
   const fetched: FetchedModelView[] = [
-    { id: "gpt-existing", displayName: "GPT Existing" },
-    { id: "gpt-5", displayName: "GPT-5" },
-    { id: "claude-opus-4", displayName: "Claude Opus 4" },
+    { id: "gpt-existing", displayName: "GPT Existing", images: false, fast: true },
+    { id: "gpt-5", displayName: "GPT-5", images: false, fast: true },
+    { id: "claude-opus-4", displayName: "Claude Opus 4", images: false, fast: true },
   ];
   const app = await open("./test-fixtures/App.tsx", options(ready, [], undefined, emptyCalls, seed, fetched));
   await app.waitUntil(() => app.texts().includes("multi-gateway"));
@@ -2494,9 +2590,7 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
   await app.press("保存模型");
 
   await app.waitUntil(() => app.texts().includes("3 / 3 已启用"));
-  expect(app.texts()).toContain("图片");
-  expect(app.texts()).toContain("Anthropic");
-  expect(app.texts()).toContain("OpenAI");
+  expect(app.texts()).toContain("其他");
 
   await app.rightClick("id:provider-model-row-claude-sonnet-4");
   await app.press("模型设置…");
@@ -2504,13 +2598,59 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
   await app.press("Anthropic 兼容");
   await app.press("保存模型");
   await app.waitUntil(() => app.texts().includes("未保存"));
-  expect(app.texts()).toContain("Anthropic 兼容");
   await app.press("id:provider-detail-save");
   await app.waitUntil(() => !app.texts().includes("未保存"));
-  expect(app.texts()).toContain("Anthropic 兼容");
 });
 
-test("供应商模型列表按厂商分组，超过上限时折叠并可展开", async () => {
+test("供应商模型目录点组名可整组启用与停用", async () => {
+  const baseModel = (id: string, displayName: string, enabled: boolean) => ({
+    id,
+    displayName,
+    protocol: null,
+    images: false,
+    maxOutputTokens: null,
+    contextWindow: null,
+    price: null,
+    efforts: null,
+    fast: true,
+    systemPrompt: null,
+    headers: [],
+    enabled,
+  });
+  const seed: CustomProviderView[] = [
+    {
+      id: "p-group",
+      name: "group-gateway",
+      baseUrl: "https://group.example.com/v1",
+      host: "group.example.com",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-g...aaaa", enabled: true }],
+      models: [
+        baseModel("aihub-openai/a", "A", true),
+        baseModel("aihub-openai/b", "B", true),
+        baseModel("codearts/x", "X", false),
+        baseModel("codearts/y", "Y", false),
+      ],
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], undefined, emptyCalls, seed));
+  await app.waitUntil(() => app.texts().includes("group-gateway"));
+  await app.press("id:provider-row-p-group");
+  await app.waitUntil(() => app.texts().includes("2 / 4 已启用"));
+
+  // The whole group is on: the heading switches it off.
+  await app.press("id:provider-model-group-toggle-aihub-openai");
+  await app.waitUntil(() => app.texts().includes("0 / 4 已启用"));
+  // Not all on: the heading switches the group on.
+  await app.press("id:provider-model-group-toggle-codearts");
+  await app.waitUntil(() => app.texts().includes("2 / 4 已启用"));
+  // All on again: another click clears it.
+  await app.press("id:provider-model-group-toggle-codearts");
+  await app.waitUntil(() => app.texts().includes("0 / 4 已启用"));
+});
+
+test("供应商模型列表按 id 前缀分组，超过上限时折叠并可展开", async () => {
   const models = Array.from({ length: 15 }, (_, index) => ({
     id: `codearts/deepseek-model-${index}`,
     displayName: `DeepSeek Model ${index}`,
@@ -2541,7 +2681,7 @@ test("供应商模型列表按厂商分组，超过上限时折叠并可展开",
   await app.waitUntil(() => app.texts().includes("fold-gateway"));
   await app.press("id:provider-row-p-fold");
   await app.waitUntil(() => app.texts().includes("15 / 15 已启用"));
-  expect(app.texts()).toContain("DeepSeek");
+  expect(app.texts()).toContain("codearts");
   expect(app.texts()).toContain("显示其余 3 个");
   expect(app.texts()).not.toContain("DeepSeek Model 14");
 

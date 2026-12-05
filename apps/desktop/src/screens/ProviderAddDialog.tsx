@@ -11,6 +11,7 @@ import type {
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
+import { GroupHeading } from "../ui/GroupHeading";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
 import { fieldInputClass, SecretInput } from "../ui/Field";
@@ -23,6 +24,7 @@ import { StatusBadge } from "../ui/Surface";
 import { colorMotion } from "../ui/motion";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { protocolOptions, protocolTitle, type CustomProvidersCatalog } from "./ProviderDetail";
+import { groupModels } from "./providerModelGroups";
 import { respellUrl, typedIds, urlHint } from "./providerForm";
 
 const errorText = (cause: unknown): string =>
@@ -232,19 +234,24 @@ export function ProviderAddDialog(props: {
   };
 
   // What a fetched candidate would be added as; the model settings dialog
-  // edits this draft, and the menu's image switch writes it too.
+  // edits this draft, and the menu's image switch writes it too. Every field
+  // the `/models` response advertised is pre-filled here, so adding a model
+  // keeps its window, price, reasoning depths, image support and protocol
+  // instead of resetting them to blanks.
   const candidateBase = (id: string): ProviderModelView => {
     const listed = fetchedModels().find((item) => item.id === id);
+    const override =
+      listed?.protocol && listed.protocol !== protocol() ? listed.protocol : null;
     return {
       id,
       displayName: listed?.displayName || id,
-      protocol: null,
-      images: false,
-      maxOutputTokens: null,
-      contextWindow: null,
-      price: null,
-      efforts: null,
-      fast: true,
+      protocol: override,
+      images: listed?.images ?? false,
+      maxOutputTokens: listed?.maxOutputTokens ?? null,
+      contextWindow: listed?.contextWindow ?? null,
+      price: listed?.price ?? null,
+      efforts: listed?.efforts ?? null,
+      fast: listed?.fast ?? true,
       systemPrompt: null,
       headers: [],
       enabled: true,
@@ -344,6 +351,23 @@ export function ProviderAddDialog(props: {
   };
 
   const fetchedIds = () => fetchedModels().map((item) => item.id);
+  const groupedFetched = () => groupModels(fetchedModels());
+
+  const contextLabel = (tokens: number | null | undefined) => {
+    if (!tokens) return "";
+    if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+    if (tokens >= 1_000) {
+      const thousands = tokens / 1_000;
+      return `${Number.isInteger(thousands) ? thousands : thousands.toFixed(1)}k`;
+    }
+    return String(tokens);
+  };
+
+  const chipLabel = (item: FetchedModelView) => {
+    const name = item.displayName || item.id;
+    const context = contextLabel(item.contextWindow);
+    return context ? `${name} · ${context}` : name;
+  };
   const pickedCount = () => {
     const ids = typedIds(modelsText());
     return fetchedIds().filter((id) => ids.includes(id)).length;
@@ -368,6 +392,24 @@ export function ProviderAddDialog(props: {
     modelsText.set(typedIds(modelsText()).filter((id) => !all.has(id)).join(", "));
   };
 
+  const allGroupPicked = (ids: string[]) => {
+    const picked = typedIds(modelsText());
+    return ids.length > 0 && ids.every((id) => picked.includes(id));
+  };
+  const selectGroupFetched = (ids: string[]) => {
+    const next = typedIds(modelsText());
+    for (const id of ids) if (!next.includes(id)) next.push(id);
+    modelsText.set(next.join(", "));
+  };
+  const selectNoneGroupFetched = (ids: string[]) => {
+    const drop = new Set(ids);
+    modelsText.set(typedIds(modelsText()).filter((id) => !drop.has(id)).join(", "));
+  };
+  const toggleGroupFetched = (ids: string[]) => {
+    if (allGroupPicked(ids)) selectNoneGroupFetched(ids);
+    else selectGroupFetched(ids);
+  };
+
   const submit = async () => {
     const nextName = name().trim();
     const nextUrl = baseUrl().trim();
@@ -386,7 +428,7 @@ export function ProviderAddDialog(props: {
       if (ids.length > 0) {
         const snapshot = await props.catalog.addModels(
           created.providerId,
-          JSON.stringify(ids.map((id) => candidateDrafts()[id] ?? { id })),
+          JSON.stringify(ids.map((id) => candidateModel(id))),
         );
         props.onCreated({ providerId: created.providerId, snapshot });
       } else {
@@ -609,66 +651,83 @@ export function ProviderAddDialog(props: {
               />
             </View>
           </View>
-          <View class="flex-row flex-wrap gap-1.5">
-            <Each of={fetchedModels()} key={(item) => item.id}>
-              {(item) => (
-                <View class="flex-row items-center gap-1">
-                  <ContextMenu
+          <View class="gap-3">
+            <Each of={groupedFetched()} key={(group) => group.prefix || "other"}>
+              {(group) => (
+                <View class="gap-1.5">
+                  <GroupHeading
+                    label={group().prefix || t("providers.group.other")}
+                    all={allGroupPicked(group().models.map((item) => item.id))}
                     disabled={props.busy()}
-                    trigger={
-                      <Chip
-                        label={item().id}
-                        selected={typedIds(modelsText()).includes(item().id)}
-                        disabled={props.busy()}
-                        testID={`provider-add-fetch-chip-${item().id}`}
-                        onPress={() => toggleFetched(item().id)}
-                      />
+                    accessibilityLabel={t("providers.add.groupToggle", {
+                      group: group().prefix || t("providers.group.other"),
+                    })}
+                    testID={`provider-add-group-toggle-${group().prefix || "other"}`}
+                    onPress={() =>
+                      toggleGroupFetched(group().models.map((item) => item.id))
                     }
-                  >
-                    <MenuItem
-                      disabled={
-                        props.busy()
-                        || !baseUrl().trim()
-                        || candidateTests()[item().id]?.status === "testing"
-                      }
-                      tooltip={!baseUrl().trim() ? t("providers.add.testNeedsUrl") : undefined}
-                      onSelect={() => void runCandidateTest(item().id)}
-                    >
-                      <Text class="text-sm text-popover-foreground">
-                        {t("providers.models.menu.test")}
-                      </Text>
-                    </MenuItem>
-                    <MenuItem disabled={props.busy()} onSelect={() => void copyCandidate(item().id)}>
-                      <Text class="text-sm text-popover-foreground">
-                        {t("providers.models.menu.copy")}
-                      </Text>
-                    </MenuItem>
-                    <MenuSeparator />
-                    <MenuItem disabled={props.busy()} onSelect={() => toggleCandidateImages(item().id)}>
-                      <Text class="text-sm text-popover-foreground">
-                        {candidateModel(item().id).images
-                          ? t("providers.models.menu.imageOff")
-                          : t("providers.models.menu.imageOn")}
-                      </Text>
-                    </MenuItem>
-                    <MenuSeparator />
-                    <MenuItem disabled={props.busy()} onSelect={() => openCandidateSettings(item().id)}>
-                      <Text class="text-sm text-popover-foreground">
-                        {t("providers.models.menu.settings")}
-                      </Text>
-                    </MenuItem>
-                  </ContextMenu>
-                  <If when={candidateModel(item().id).images}>
-                    <StatusBadge label={t("providers.models.imagesBadge")} />
-                  </If>
-                  <If when={candidateTests()[item().id]}>
-                    <View tooltip={candidateTestTip(item().id)}>
-                      <StatusBadge
-                        label={candidateTestLabel(item().id)}
-                        tone={candidateTestTone(item().id)}
-                      />
-                    </View>
-                  </If>
+                  />
+                  <View class="flex-row flex-wrap gap-1.5">
+                    <Each of={group().models} key={(item) => item.id}>
+                      {(item) => (
+                        <View class="flex-row items-center gap-1">
+                          <ContextMenu
+                            disabled={props.busy()}
+                            trigger={
+                              <Chip
+                                label={chipLabel(item())}
+                                selected={typedIds(modelsText()).includes(item().id)}
+                                disabled={props.busy()}
+                                testID={`provider-add-fetch-chip-${item().id}`}
+                                onPress={() => toggleFetched(item().id)}
+                              />
+                            }
+                          >
+                            <MenuItem
+                              disabled={
+                                props.busy()
+                                || !baseUrl().trim()
+                                || candidateTests()[item().id]?.status === "testing"
+                              }
+                              tooltip={!baseUrl().trim() ? t("providers.add.testNeedsUrl") : undefined}
+                              onSelect={() => void runCandidateTest(item().id)}
+                            >
+                              <Text class="text-sm text-popover-foreground">
+                                {t("providers.models.menu.test")}
+                              </Text>
+                            </MenuItem>
+                            <MenuItem disabled={props.busy()} onSelect={() => void copyCandidate(item().id)}>
+                              <Text class="text-sm text-popover-foreground">
+                                {t("providers.models.menu.copy")}
+                              </Text>
+                            </MenuItem>
+                            <MenuSeparator />
+                            <MenuItem disabled={props.busy()} onSelect={() => toggleCandidateImages(item().id)}>
+                              <Text class="text-sm text-popover-foreground">
+                                {candidateModel(item().id).images
+                                  ? t("providers.models.menu.imageOff")
+                                  : t("providers.models.menu.imageOn")}
+                              </Text>
+                            </MenuItem>
+                            <MenuSeparator />
+                            <MenuItem disabled={props.busy()} onSelect={() => openCandidateSettings(item().id)}>
+                              <Text class="text-sm text-popover-foreground">
+                                {t("providers.models.menu.settings")}
+                              </Text>
+                            </MenuItem>
+                          </ContextMenu>
+                          <If when={candidateTests()[item().id]}>
+                            <View tooltip={candidateTestTip(item().id)}>
+                              <StatusBadge
+                                label={candidateTestLabel(item().id)}
+                                tone={candidateTestTone(item().id)}
+                              />
+                            </View>
+                          </If>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
                 </View>
               )}
             </Each>

@@ -1,42 +1,41 @@
 import { expect, test } from "nsh/test";
-import { groupModels, makerOf } from "./providerModelGroups";
+import { groupModels, prefixOf } from "./providerModelGroups";
 
-test("models are grouped under the vendor their id names, in Magpie's order", () => {
+test("models are grouped by the vendor prefix their id carries", () => {
   const groups = groupModels([
+    { id: "aihub-openai/gpt-6-astra", displayName: "GPT-6 Astra" },
     { id: "codearts/glm-5.3", displayName: "GLM-5.3" },
-    { id: "codearts/deepseek-v4.1-flash-1017", displayName: "DeepSeek-V4.1-Flash-1017" },
-    { id: "codearts/kimi-k3.1-pro", displayName: "Kimi-K3.1-Pro" },
-    { id: "openai/gpt-5", displayName: "GPT-5" },
-    { id: "anthropic/claude-opus-4", displayName: "Claude Opus 4" },
+    { id: "aihub-openai/gpt-6-astra-mini", displayName: "GPT-6 Astra Mini" },
+    { id: "grok/grok-4.7", displayName: "Grok 4.7" },
   ]);
-  expect(groups.map((group) => group.maker)).toEqual([
-    "anthropic",
-    "openai",
-    "deepseek",
-    "moonshot",
-    "zhipu",
+  expect(groups.map((group) => group.prefix)).toEqual([
+    "aihub-openai",
+    "codearts",
+    "grok",
   ]);
-  expect(groups.find((group) => group.maker === "zhipu")?.models.map((model) => model.id)).toEqual([
-    "codearts/glm-5.3",
-  ]);
+  expect(
+    groups.find((group) => group.prefix === "aihub-openai")?.models.map((model) => model.id),
+  ).toEqual(["aihub-openai/gpt-6-astra", "aihub-openai/gpt-6-astra-mini"]);
 });
 
-test("a model no vendor names goes under Other, and order inside a group is kept", () => {
-  expect(makerOf({ id: "relay/unknown-model" })).toBe("other");
-  expect(makerOf({ id: "relay/qwen3-coder" })).toBe("qwen");
-  expect(makerOf({ id: "relay/o3-mini" })).toBe("openai");
-  expect(makerOf({ id: "relay/o3-custom-suffix", displayName: "o3" })).toBe("openai");
-  expect(makerOf({ id: "relay/gemma-3" })).toBe("google");
+test("an id without a prefix goes under Other, and order inside a group is kept", () => {
+  expect(prefixOf({ id: "aihub-openai/gpt-6-astra" })).toBe("aihub-openai");
+  expect(prefixOf({ id: "gpt-5" })).toBe("");
+  expect(prefixOf({ id: "a/b/c" })).toBe("a");
 
   const groups = groupModels([
     { id: "relay/b" },
+    { id: "gpt-5" },
     { id: "relay/a" },
-    { id: "relay/x" },
+    { id: "claude-opus-4" },
   ]);
-  expect(groups.map((group) => group.maker)).toEqual(["other"]);
-  expect(groups[0]?.models.map((model) => model.id)).toEqual([
+  expect(groups.map((group) => group.prefix)).toEqual(["relay", ""]);
+  expect(groups.find((group) => group.prefix === "relay")?.models.map((model) => model.id)).toEqual([
     "relay/b",
     "relay/a",
-    "relay/x",
+  ]);
+  expect(groups.find((group) => group.prefix === "")?.models.map((model) => model.id)).toEqual([
+    "gpt-5",
+    "claude-opus-4",
   ]);
 });

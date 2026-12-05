@@ -54,6 +54,7 @@ providers:
     fetchPicked: "%{n} of %{all} picked"
     selectAll: Select all
     selectNone: Deselect all
+    groupToggle: "Select all or none in %{group}"
     discard:
       title: Discard what you typed?
       body: Closing loses these fields.
@@ -112,19 +113,7 @@ providers:
       secret: API key
       secretPlaceholder: sk-...
       confirm: Save key
-  maker:
-    anthropic: Anthropic
-    openai: OpenAI
-    google: Google
-    deepseek: DeepSeek
-    xai: xAI
-    qwen: Qwen
-    moonshot: Moonshot AI
-    zhipu: Zhipu
-    minimax: MiniMax
-    mistral: Mistral
-    xiaomi: Xiaomi
-    stepfun: StepFun
+  group:
     other: Other
   models:
     title: Models
@@ -134,9 +123,9 @@ providers:
     addManual: Add model
     empty: No models configured yet. Fetch from /models or add a model ID manually.
     toggle: "Toggle model %{name}"
+    groupToggle: "Enable or disable every model in %{group}"
     edit: Edit
     remove: Remove
-    imagesBadge: Images
     expand: "Show the other %{n}"
     collapse: Collapse
     menu:

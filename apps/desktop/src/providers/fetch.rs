@@ -3,11 +3,13 @@
 use std::{collections::HashSet, time::Duration};
 
 use serde::Deserialize;
+use serde_json::Value;
 use url::Url;
 
 use crate::{Error, Result};
 
 use super::{
+    ModelPrice,
     adapters::ProtocolKind,
     client::{auth_headers, resolve_models_url},
 };
@@ -19,11 +21,31 @@ const PROBE_LIST_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_MODELS_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_SNIPPET_BYTES: usize = 512;
 
-/// One model entry discovered from a provider's `/models` endpoint.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The reasoning depths the picker offers, in its canonical order. Levels a
+/// provider names outside this set (`none`, `ultra`) are dropped: Cursor's
+/// effort picker only knows these five.
+const CANONICAL_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// One model entry discovered from a provider's `/models` endpoint, with every
+/// capability the response advertises so the form can pre-fill the model.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FetchedModel {
     pub id: String,
     pub display_name: String,
+    /// The model's own input window (`context_window`, else `context_length`).
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    /// Whether the model accepts image or PDF input.
+    pub images: bool,
+    /// The reasoning depths it offers, `None` for every depth.
+    pub efforts: Option<Vec<String>>,
+    /// Whether it advertises a paid `Fast` service tier.
+    pub fast: bool,
+    /// Its per-million-token prices, when the response carries them.
+    pub price: Option<ModelPrice>,
+    /// The one protocol it speaks, when the response names exactly one of the
+    /// three this app adapts. `None` leaves the provider's default in charge.
+    pub protocol: Option<ProtocolKind>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -37,6 +59,43 @@ struct RawModelEntry {
     id: String,
     #[serde(default, alias = "name")]
     display_name: Option<String>,
+    #[serde(default)]
+    context_window: Option<u64>,
+    #[serde(default)]
+    context_length: Option<u64>,
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
+    #[serde(default)]
+    modalities: Option<Modalities>,
+    #[serde(default)]
+    pricing: Option<RawPricing>,
+    #[serde(default)]
+    reasoning_levels: Option<Vec<String>>,
+    /// Empty or absent means the model advertises no `Fast` tier.
+    #[serde(default)]
+    service_tiers: Vec<Value>,
+    /// The upstream paths the model answers on, e.g. `/v1/chat/completions`.
+    #[serde(default)]
+    native_endpoints: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Modalities {
+    #[serde(default)]
+    input: Vec<String>,
+}
+
+/// Prices as OpenRouter-style per-token numbers, string or JSON number.
+#[derive(Debug, Deserialize)]
+struct RawPricing {
+    #[serde(default)]
+    prompt: Option<Value>,
+    #[serde(default)]
+    completion: Option<Value>,
+    #[serde(default)]
+    input_cache_read: Option<Value>,
+    #[serde(default)]
+    input_cache_write: Option<Value>,
 }
 
 pub(super) async fn fetch_models(
@@ -129,17 +188,129 @@ fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
         if id.is_empty() || !seen.insert(id.clone()) {
             continue;
         }
-        let display_name = entry
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&id)
-            .to_owned();
-        models.push(FetchedModel { id, display_name });
+        models.push(fetched_model(&entry, id));
     }
     models.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(models)
+}
+
+fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
+    let display_name = entry
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&id)
+        .to_owned();
+    FetchedModel {
+        context_window: entry
+            .context_window
+            .or(entry.context_length)
+            .filter(|tokens| *tokens > 0),
+        max_output_tokens: entry.max_output_tokens.filter(|tokens| *tokens > 0),
+        images: accepts_images(entry.modalities.as_ref()),
+        efforts: entry
+            .reasoning_levels
+            .as_deref()
+            .and_then(canonical_efforts),
+        fast: !entry.service_tiers.is_empty(),
+        price: price_from(entry.pricing.as_ref()),
+        protocol: protocol_from_endpoints(&entry.native_endpoints),
+        id,
+        display_name,
+    }
+}
+
+fn accepts_images(modalities: Option<&Modalities>) -> bool {
+    modalities.is_some_and(|modalities| {
+        modalities.input.iter().any(|input| {
+            let input = input.to_ascii_lowercase();
+            input == "image" || input == "pdf"
+        })
+    })
+}
+
+fn canonical_efforts(levels: &[String]) -> Option<Vec<String>> {
+    let chosen: Vec<String> = CANONICAL_EFFORTS
+        .iter()
+        .filter(|effort| {
+            levels
+                .iter()
+                .any(|level| level.eq_ignore_ascii_case(effort))
+        })
+        .map(|effort| (*effort).to_owned())
+        .collect();
+    if chosen.is_empty() || chosen.len() == CANONICAL_EFFORTS.len() {
+        None
+    } else {
+        Some(chosen)
+    }
+}
+
+fn value_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(number) => number.as_f64(),
+        Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// A per-token price as the store keeps it: US dollars per million tokens,
+/// rounded to a millionth so `0.00001 * 1e6` reads as `10` and not `10.000000001`.
+fn per_million(per_token: f64) -> f64 {
+    let dollars = per_token * 1_000_000.0;
+    (dollars * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn price_from(pricing: Option<&RawPricing>) -> Option<ModelPrice> {
+    let pricing = pricing?;
+    let input = per_million(value_f64(pricing.prompt.as_ref()?)?);
+    let output = per_million(value_f64(pricing.completion.as_ref()?)?);
+    if !input.is_finite() || !output.is_finite() {
+        return None;
+    }
+    let cache_read = pricing
+        .input_cache_read
+        .as_ref()
+        .and_then(value_f64)
+        .map_or(0.0, per_million);
+    let cache_write = pricing
+        .input_cache_write
+        .as_ref()
+        .and_then(value_f64)
+        .map_or(0.0, per_million);
+    Some(ModelPrice {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        cache_write_1h: None,
+        tiers: Vec::new(),
+    })
+}
+
+fn protocol_from_endpoints(endpoints: &[String]) -> Option<ProtocolKind> {
+    let mut kinds: Vec<ProtocolKind> = Vec::new();
+    for endpoint in endpoints {
+        let found = if endpoint.ends_with("/messages") {
+            Some(ProtocolKind::Anthropic)
+        } else if endpoint.ends_with("/responses") {
+            Some(ProtocolKind::OpenAiResponses)
+        } else if endpoint.ends_with("/chat/completions") {
+            Some(ProtocolKind::OpenAiChat)
+        } else {
+            None
+        };
+        if let Some(kind) = found
+            && !kinds.contains(&kind)
+        {
+            kinds.push(kind);
+        }
+    }
+    match kinds.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -151,18 +322,74 @@ mod tests {
     fn parses_openai_and_anthropic_model_lists_deduped_and_sorted() {
         let openai = br#"{"data":[{"id":"gpt-5"},{"id":"claude-3.7","display_name":"Claude 3.7"},{"id":"gpt-5"},{"id":""}]}"#;
         let parsed = parse_models_payload(openai).unwrap();
+        let listed: Vec<(&str, &str)> = parsed
+            .iter()
+            .map(|model| (model.id.as_str(), model.display_name.as_str()))
+            .collect();
         assert_eq!(
-            parsed,
-            vec![
-                FetchedModel {
-                    id: "claude-3.7".into(),
-                    display_name: "Claude 3.7".into(),
-                },
-                FetchedModel {
-                    id: "gpt-5".into(),
-                    display_name: "gpt-5".into(),
-                },
-            ]
+            listed,
+            vec![("claude-3.7", "Claude 3.7"), ("gpt-5", "gpt-5")]
+        );
+    }
+
+    #[test]
+    fn reads_the_capabilities_a_model_list_advertises() {
+        let payload = br#"{"data":[{
+            "id":"aihub-openai/gpt-6-astra",
+            "display_name":"GPT-6 Astra",
+            "context_window":922000,
+            "max_output_tokens":128000,
+            "modalities":{"input":["text","image","pdf"]},
+            "pricing":{"prompt":"0.00001","completion":"0.00005","input_cache_read":"0.000001","input_cache_write":"0.0000125"},
+            "reasoning_levels":["low","medium","high","xhigh","max","ultra"],
+            "service_tiers":[{"id":"priority","name":"Fast"}],
+            "native_endpoints":["/v1/responses"]
+        }]}"#;
+        let model = parse_models_payload(payload).unwrap().remove(0);
+        assert_eq!(model.context_window, Some(922_000));
+        assert_eq!(model.max_output_tokens, Some(128_000));
+        assert!(model.images);
+        assert!(model.fast);
+        assert_eq!(model.protocol, Some(ProtocolKind::OpenAiResponses));
+        // `ultra` is dropped; the five canonical depths keep all -> None.
+        assert_eq!(model.efforts, None);
+        let price = model.price.expect("price");
+        assert!((price.input - 10.0).abs() < 1e-9);
+        assert!((price.output - 50.0).abs() < 1e-9);
+        assert!((price.cache_read - 1.0).abs() < 1e-9);
+        assert!((price.cache_write - 12.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn keeps_only_the_effort_depths_the_picker_knows_and_single_protocols() {
+        let payload = br#"{"data":[
+            {"id":"grok/grok-4.7","modalities":{"input":["text","image"]},"reasoning_levels":["low","medium","high","xhigh"],"native_endpoints":["/v1/responses"]},
+            {"id":"plain","reasoning_levels":["none"],"native_endpoints":["/v1/chat/completions","/v1/responses"]}
+        ]}"#;
+        let models = parse_models_payload(payload).unwrap();
+        let grok = models
+            .iter()
+            .find(|model| model.id == "grok/grok-4.7")
+            .unwrap();
+        assert_eq!(
+            grok.efforts,
+            Some(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into()
+            ])
+        );
+        assert!(!grok.fast);
+        assert_eq!(grok.protocol, Some(ProtocolKind::OpenAiResponses));
+        let plain = models.iter().find(|model| model.id == "plain").unwrap();
+        assert_eq!(
+            plain.efforts, None,
+            "a model with no canonical depth offers none"
+        );
+        assert_eq!(
+            plain.protocol, None,
+            "two protocols leave the provider default"
         );
     }
 
