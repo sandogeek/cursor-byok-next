@@ -49,6 +49,14 @@ Your OpenAI- / Anthropic-compatible API
 The Rust side is the only writer of proxy, CA, settings and database state; TSX
 holds a mirror and calls methods.
 
+## Data overview
+
+The **Overview** screen summarizes the selected time range: a stacked token-usage
+chart, cache hit rate, LLM call counts, token usage, estimated cost, and a
+year-long contribution calendar. All of it is computed locally from the call log.
+
+![Cursor-BYOK-Next overview screen](images/overview.png)
+
 ## Requirements
 
 - macOS 14+, Windows 10 1809+ or Linux with GTK 4.14+ and glibc 2.39 (Ubuntu 24.04 and later)

@@ -43,6 +43,12 @@ Magpie 插件（QuickJS）    按网关选择模型并转发响应
 
 Rust 是代理、CA、Grok Build 设置与数据库的唯一写者；TSX 只持有镜像并调用方法。
 
+## 数据概览
+
+**Overview** 页按所选时间范围汇总：堆叠的 Token 用量图、缓存命中率、LLM 调用次数、Token 用量、预估费用，以及一整年的贡献日历。全部由本机调用记录计算。
+
+![Cursor-BYOK-Next 数据概览](images/overview.png)
+
 ## 环境要求
 
 - macOS 14+、Windows 10 1809+，或 GTK 4.14+ 与 glibc 2.39 的 Linux（Ubuntu 24.04 及以后）
