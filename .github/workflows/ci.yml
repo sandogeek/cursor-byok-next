@@ -49,10 +49,6 @@ jobs:
         run: npm run icons:check
       - name: Test icon sync script
         run: npm run icons:test
-      - name: Check and test declarative plugin UI SDK
-        run: |
-          npm --workspace @cursor-byok/plugin-ui run typecheck
-          npm --workspace @cursor-byok/plugin-ui test
       - name: Test release scripts
         run: node --test .github/scripts/*.test.mjs
 
@@ -102,17 +98,6 @@ jobs:
       - uses: ./.github/actions/install-nsh
         with:
           version: ${{ env.NSH_VERSION }}
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-
-      - name: Install JS workspace dependencies
-        run: npm ci
-
-      - name: Build built-in Magpie plugin
-        shell: bash
-        run: node .github/scripts/builtin-magpie.mjs build
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -193,17 +178,6 @@ jobs:
       - uses: ./.github/actions/install-nsh
         with:
           version: ${{ env.NSH_VERSION }}
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-
-      - name: Install JS workspace dependencies
-        run: npm ci
-
-      - name: Build built-in Magpie plugin
-        shell: bash
-        run: node .github/scripts/builtin-magpie.mjs build
 
       - name: Package the app
         working-directory: apps/desktop

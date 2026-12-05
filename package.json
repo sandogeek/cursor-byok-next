@@ -1,10 +1,6 @@
 {
   "name": "cursor-byok-next",
   "private": true,
-  "workspaces": [
-    "packages/*",
-    "crates/builtin-magpie/ui"
-  ],
   "scripts": {
     "icons:sync": "node scripts/sync-icons.mjs",
     "icons:check": "node scripts/sync-icons.mjs --check",

@@ -20,7 +20,6 @@ nav:
   modelConfig: Models
   settings: Settings
   providers: Providers
-  plugins: Plugins
   systemSettings: System settings
 
 providers:
@@ -275,99 +274,6 @@ takeover:
       confirm: Copy command
       hint: Paste the command into a terminal, then come back and refresh this page.
       copied: Command copied
-
-plugins:
-  error:
-    status: Could not read plugin state
-  loading: Reading plugin state…
-  runtime:
-    failed: Magpie could not load
-    retry: Try loading the built-in plugin again.
-    refresh: Refresh
-  status:
-    degraded: Degraded
-    configured: Configured
-    unconfigured: Not configured
-    unverified: Publisher unverified
-  action:
-    updateBundled: Update plugin
-    more: More actions
-  command:
-    succeeded: Action completed.
-    error:
-      closed: Plugin instance is unavailable.
-      unknownMethod: Unknown plugin action.
-      invalidParams: Invalid action parameters.
-      denied: Permission denied for this action.
-      busy: Plugin is busy; try again in a moment.
-      timeout: Action timed out.
-      failed: Action failed.
-      unavailable: This plugin action is not available.
-  update:
-    available: "Version %{version} is available in this app build."
-  install:
-    title: Install plugin from package
-    description: Pick a .byokplugin package; the next step lists its permissions and network hosts first.
-    open: Install plugin
-    pathLabel: Package path
-    placeholder: /path/to/plugin.byokplugin
-    preview: Review package…
-    previewTitle: Install plugin?
-    updateTitle: "Update plugin to %{version}?"
-    confirm: Install
-    updateConfirm: Update
-    unverified: Publisher unverified. Only install packages from sources you trust.
-    versionLine: "Version: %{version}"
-    versionUpdate: "Version: %{from} → %{to}"
-    permissions: Declared permissions
-    network: "Network hosts: %{hosts}"
-    networkNone: "Network hosts: none"
-    methods: "Methods: %{methods}"
-    methodsNone: "Methods: none"
-    resourceOrigin: Can call configured resource origins
-    diffExpanded: "Permission changes: expanded"
-    diffNarrowed: "Permission changes: narrowed"
-    diffUnchanged: "Permission changes: unchanged"
-    addedNetwork: "Added network: %{items}"
-    addedMethods: "Added methods: %{items}"
-    removedNetwork: "Removed network: %{items}"
-    removedMethods: "Removed methods: %{items}"
-    originChanged: Resource origin permission changed
-    restoreRetained: Retained data from an earlier uninstall was found. Restore it?
-  uninstall:
-    button: Uninstall
-    title: "Uninstall %{name}?"
-    body: Removes the installed plugin package from disk.
-    activeTasks: "Warning: %{count} running tasks will be interrupted and cancelled."
-    removeData: Also delete saved plugin data and credentials
-    confirm: Uninstall
-  view:
-    loadFailed: Could not load plugin view.
-    loading: Loading plugin view…
-    statusLoading: Loading
-    statusReady: Running
-    statusError: Stopped
-    reload: Reload
-    errorTitle: Plugin view stopped
-    actionTimeout: Action took longer than expected and was reset.
-  card:
-    meta: "%{accounts} accounts · %{models} models"
-
-plugin:
-  error:
-    vm_failed: Plugin VM initialization failed. Please retry.
-    builtin_unavailable: Magpie could not load. Please retry.
-    storage_unreadable: Could not read saved gateways. Check the plugin data file and try again.
-    storage_save_failed: Could not save the gateway. Check the plugin data directory.
-    storage_remove_failed: Could not remove the gateway. Check the plugin data directory.
-    failed: The plugin call failed.
-    http_status: "The provider answered HTTP %{status}."
-    invalid_response: The provider's response could not be read.
-    network_timeout: The provider did not answer in time.
-    network_connect: Could not connect to the provider.
-    network_request: The request to the provider failed.
-    response_too_large: The provider's response was too large.
-    access_denied: The plugin is not allowed to reach that server.
 
 calls:
   error:

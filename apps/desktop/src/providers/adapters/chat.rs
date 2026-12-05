@@ -7,8 +7,8 @@ use super::{
     map_text_field, parse_object,
 };
 use crate::{
+    Error, Result,
     model::{ContentPart, ModelInvocation, ModelLatency, Usage},
-    plugins::{Error, Result},
     provider::{FinishReason, ModelEvent},
 };
 
@@ -298,7 +298,7 @@ fn assistant_message(
     replay_state: Option<&crate::model::ProviderReplayState>,
     tool_calls: &[crate::model::ToolCallContent],
     tool_names: &ToolNames,
-) -> crate::plugins::Result<Option<Value>> {
+) -> crate::Result<Option<Value>> {
     let reasoning = replay_state
         .filter(|state| state.provider_kind == REPLAY_KIND)
         .and_then(|state| state.value.as_object())

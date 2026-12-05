@@ -24,67 +24,44 @@ pub fn is_sensitive_header(name: &str) -> bool {
     )
 }
 
-/// Where a plugin model's calls go, for the call records screen.
+/// Where a custom provider model's calls go, for the call records screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginRequestUrl {
-    /// The provider's own model id, without the plugin prefix.
+pub struct ProviderRequestUrl {
+    /// The provider's own model id, without the `custom:<provider>/` prefix.
     pub model: String,
     /// The provider family recorded for the call.
     pub provider: String,
-    /// The `plugin://<plugin>/<provider>` URL the provider call went to.
+    /// The `custom://<provider>` URL the provider call went to.
     pub url: String,
 }
 
 /// Builds the call-record coordinates for a Cursor model id.
-///
-/// A model id that is not a plugin id is reported as its own model under a
-/// `plugin://` URL built from the id itself.
-pub fn plugin_request_url(model_id: &str) -> PluginRequestUrl {
+pub fn provider_request_url(model_id: &str) -> ProviderRequestUrl {
     if let Some(rest) = model_id.strip_prefix(crate::model::CUSTOM_MODEL_ID_PREFIX)
         && let Some((provider, model)) = rest.split_once('/')
         && !provider.is_empty()
         && !model.is_empty()
     {
-        return PluginRequestUrl {
+        return ProviderRequestUrl {
             model: model.to_owned(),
             provider: "custom".into(),
             url: format!("custom://{provider}"),
         };
     }
-    crate::model::parse_model_id(model_id).map_or_else(
-        || PluginRequestUrl {
-            model: model_id.to_owned(),
-            provider: "plugin".into(),
-            url: format!("plugin://{model_id}"),
-        },
-        |id| PluginRequestUrl {
-            model: id.model.to_owned(),
-            provider: "plugin".into(),
-            url: format!("plugin://{}/{}", id.plugin, id.provider),
-        },
-    )
+    ProviderRequestUrl {
+        model: model_id.to_owned(),
+        provider: "custom".into(),
+        url: format!("custom://{model_id}"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::plugin_request_url;
-
-    #[test]
-    fn plugin_request_url_uses_plugin_and_provider() {
-        let request = plugin_request_url(
-            "plugin:dev.cursorbyoknext.plugins.magpie/magpie/resource-1/openai/gpt-5",
-        );
-        assert_eq!(request.model, "resource-1/openai/gpt-5");
-        assert_eq!(request.provider, "plugin");
-        assert_eq!(
-            request.url,
-            "plugin://dev.cursorbyoknext.plugins.magpie/magpie"
-        );
-    }
+    use super::provider_request_url;
 
     #[test]
     fn custom_request_url_uses_custom_scheme_and_provider() {
-        let request = plugin_request_url("custom:prov-1/openai/gpt-5");
+        let request = provider_request_url("custom:prov-1/openai/gpt-5");
         assert_eq!(request.model, "openai/gpt-5");
         assert_eq!(request.provider, "custom");
         assert_eq!(request.url, "custom://prov-1");

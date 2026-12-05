@@ -151,12 +151,12 @@ async fn send_cancellable(
     tokio::select! {
         () = cancellation.cancelled() => Err(Error::Cancelled),
         () = tokio::time::sleep(REQUEST_TIMEOUT) => Err(Error::Provider(format!(
-            "plugin network request timed out after {} seconds",
+            "provider network request timed out after {} seconds",
             REQUEST_TIMEOUT.as_secs()
         ))),
         response = request.send() => {
             response.map_err(|error| {
-                Error::Provider(format!("plugin network request failed: {error}"))
+                Error::Provider(format!("provider network request failed: {error}"))
             })
         }
     }
@@ -205,7 +205,7 @@ async fn read_sse(
             () = cancellation.cancelled() => return Err(Error::Cancelled),
             () = tokio::time::sleep(STREAM_IDLE_TIMEOUT) => {
                 return Err(Error::Provider(format!(
-                    "plugin network stream idle timeout: no events received for {} seconds",
+                    "provider network stream idle timeout: no events received for {} seconds",
                     STREAM_IDLE_TIMEOUT.as_secs()
                 )));
             }
@@ -213,12 +213,12 @@ async fn read_sse(
         };
         let Some(chunk) = chunk else { break };
         let chunk = chunk.map_err(|error| {
-            Error::Provider(format!("cannot read plugin network stream: {error}"))
+            Error::Provider(format!("cannot read provider network stream: {error}"))
         })?;
         total = total.saturating_add(chunk.len());
         if total > MAX_STREAM_BYTES {
             return Err(Error::Provider(
-                "plugin network stream is larger than allowed".into(),
+                "provider network stream is larger than allowed".into(),
             ));
         }
         if let Some(recorder) = recorder {
@@ -681,7 +681,7 @@ mod tests {
                     instructions: "You are concise.".into(),
                     tools: Vec::new(),
                 },
-                model: ModelSpec::new("plugin:p/c/m"),
+                model: ModelSpec::new("custom:p/m"),
                 history: vec![ProjectedMessage {
                     message_id: "m1".into(),
                     role: Role::User,

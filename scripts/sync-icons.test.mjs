@@ -198,5 +198,5 @@ test("runSync keeps tray.svg fixture synced as a regular file and rejects symlin
 
 test("repository icons.generated.ts matches canonical sources", () => {
   const checked = runSync({ check: true });
-  assert.ok(checked.count >= 16);
+  assert.ok(checked.count >= 15);
 });

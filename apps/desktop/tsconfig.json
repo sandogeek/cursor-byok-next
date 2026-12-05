@@ -3,11 +3,5 @@
   "compilerOptions": {
     "resolveJsonModule": true
   },
-  "include": [
-    "**/*.ts",
-    "**/*.tsx",
-    "../../packages/plugin-ui/src/protocol.ts",
-    "../../packages/plugin-ui/src/protocol-schema.json"
-  ],
-  "exclude": ["src/plugins/sdk/**"]
+  "include": ["**/*.ts", "**/*.tsx"]
 }

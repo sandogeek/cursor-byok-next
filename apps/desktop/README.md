@@ -2,7 +2,7 @@
 
 An NSH mixed app: `App.tsx` is the entry (TSX), and this directory is also the Rust
 crate (`nsh.json` `"rust": "."`) behind `cursor-byok-next/native`. The crate owns
-the proxy, CA, local loop, plugins and call log; the TSX screens mirror that state.
+the proxy, CA, local loop, custom providers and call log; the TSX screens mirror that state.
 
 ```sh
 nsh run                      # this machine's window

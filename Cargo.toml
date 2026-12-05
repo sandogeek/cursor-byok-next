@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "apps/desktop",
-    "crates/builtin-magpie",
     "crates/cursor-protocol-extractor",
     "crates/cursor-capture",
 ]

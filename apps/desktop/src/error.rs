@@ -25,7 +25,7 @@ pub enum Error {
     Busy(String),
     #[error("{0}")]
     NotFound(String),
-    /// A plugin VM is unavailable.
+    /// An internal runtime task or bridge failed.
     #[error("{0}")]
     Runtime(String),
     /// A storage operation failed and the message is all there is to say.

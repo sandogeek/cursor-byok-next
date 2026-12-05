@@ -221,8 +221,6 @@ export function packageWithCapture(root = ROOT, target = "macos") {
   };
 
   try {
-    console.log("[package-with-capture] building the built-in Magpie bundle...");
-    run(process.execPath, [".github/scripts/builtin-magpie.mjs", "build"], root);
     console.log(
       `[package-with-capture] packaging for ${target} into ${outDir} with --features ${HOST_DEP}/${FEATURE}...`,
     );

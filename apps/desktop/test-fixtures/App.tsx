@@ -10,9 +10,6 @@ import type {
   FetchedModelView,
   HarnessState,
   ModelsState,
-  PluginCommandResult,
-  PluginPackagePreview,
-  PluginSnapshot,
   ProtocolKind,
   ProviderCreateResult,
   ProvidersSnapshot,
@@ -64,28 +61,6 @@ const takeover =
           debuggerUrl: () => null,
         }
       : baseTakeover;
-
-const plugins = {
-  snapshot: () => host.call<PluginSnapshot>("plugins.snapshot"),
-  invokeCommand: (pluginId: string, methodId: string, paramsJson?: string) =>
-    host.call<PluginCommandResult>("plugins.invokeCommand", { pluginId, methodId, paramsJson }),
-  previewPackage: (archivePath: string) =>
-    host.call<PluginPackagePreview>("plugins.previewPackage", { archivePath }),
-  installPackage: (archivePath: string, restoreRetained: boolean, expectedSha256?: string) =>
-    host.call<PluginSnapshot>("plugins.installPackage", { archivePath, restoreRetained, expectedSha256 }),
-  uninstallPlugin: (pluginId: string, removeData: boolean) =>
-    host.call<PluginSnapshot>("plugins.uninstallPlugin", { pluginId, removeData }),
-  openView: (pluginId: string, viewId: string, appearance: string, locale: string) =>
-    host.call<string>("plugins.openView", { pluginId, viewId, appearance, locale }),
-  pollView: (sessionId: string) =>
-    host.call<string[]>("plugins.pollView", { sessionId }),
-  dispatchViewEvent: (sessionId: string, rev: number, nodeId: string, handlerId: string, dataJson?: string | null) =>
-    host.call<void>("plugins.dispatchViewEvent", { sessionId, rev, nodeId, handlerId, dataJson }),
-  setViewEnv: (sessionId: string, appearance: string, locale: string) =>
-    host.call<void>("plugins.setViewEnv", { sessionId, appearance, locale }),
-  closeView: (sessionId: string) =>
-    host.call<void>("plugins.closeView", { sessionId }),
-};
 
 const calls = {
   snapshot: () => host.call<CallsSnapshot>("calls.snapshot"),
@@ -188,7 +163,7 @@ void Promise.all([
   const silentStart = !development && desktopState.silentStart;
   let window: WindowRef | undefined;
   installScrollbarTheme();
-  mount(() => <Cursor takeover={takeover} plugins={plugins} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
   if (!silentStart) window?.focus();
   host.on("tray.open", () => window?.focus());
   host.on("window.minimize", () => window?.minimize());

@@ -182,7 +182,6 @@ fn invocation_cancellation_propagates_from_the_run() {
 async fn the_last_subscription_cancels_a_disconnected_run_after_its_grace_period() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
@@ -218,7 +217,6 @@ async fn the_last_subscription_cancels_a_disconnected_run_after_its_grace_period
 async fn pending_route_is_shared_by_retries_and_followups_but_not_unrelated_ids() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
@@ -249,7 +247,6 @@ async fn pending_route_is_shared_by_retries_and_followups_but_not_unrelated_ids(
 async fn failed_or_cancelled_route_wakes_followers_and_allows_fresh_start() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
@@ -291,7 +288,6 @@ async fn failed_or_cancelled_route_wakes_followers_and_allows_fresh_start() {
 async fn wait_route_times_out_when_no_bidi_append_arrives() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
@@ -311,13 +307,12 @@ async fn wait_route_times_out_when_no_bidi_append_arrives() {
 async fn a_local_run_without_a_subscriber_expires_after_the_handshake() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
     let route = service
-        .begin("orphaned", &plugin_run_message())
+        .begin("orphaned", &custom_run_message())
         .await
         .unwrap();
     let InferenceRoute::Local(run) = route else {
@@ -344,13 +339,12 @@ async fn a_local_run_without_a_subscriber_expires_after_the_handshake() {
 async fn subscribing_before_the_handshake_deadline_keeps_the_run() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
     let route = service
-        .begin("subscribed", &plugin_run_message())
+        .begin("subscribed", &custom_run_message())
         .await
         .unwrap();
     let InferenceRoute::Local(run) = route else {
@@ -371,13 +365,12 @@ async fn subscribing_before_the_handshake_deadline_keeps_the_run() {
 async fn finishing_an_unsubscribed_run_forgets_its_route() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
     let route = service
-        .begin("finished-unsubscribed", &plugin_run_message())
+        .begin("finished-unsubscribed", &custom_run_message())
         .await
         .unwrap();
     let InferenceRoute::Local(run) = route else {
@@ -414,14 +407,13 @@ async fn finishing_an_unsubscribed_run_forgets_its_route() {
     assert!(run.output.is_closed());
 }
 
-fn plugin_run_message() -> pb::RunInferenceClientMessage {
+fn custom_run_message() -> pb::RunInferenceClientMessage {
     pb::RunInferenceClientMessage {
         message: Some(pb::run_inference_client_message::Message::RunRequest(
             pb::RunInferenceRunRequest {
                 conversation_id: "conversation".into(),
                 requested_model: Some(pb::InferenceRequestedModel {
-                    model_id: "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model"
-                        .into(),
+                    model_id: SERVED_MODEL_ID.into(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -430,7 +422,7 @@ fn plugin_run_message() -> pb::RunInferenceClientMessage {
     }
 }
 
-const SERVED_MODEL_ID: &str = "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model";
+const SERVED_MODEL_ID: &str = "custom:missing/model";
 
 fn run_setup<'a>(model: Option<&'a LocalModel>, models: &'a [CatalogModel]) -> RunSetup<'a> {
     RunSetup {
@@ -675,13 +667,12 @@ fn prompt_model_metadata_advertises_the_run_ready_flags() {
 async fn a_run_ready_frame_names_the_plugin_id_the_run_serves() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
     );
     let route = service
-        .begin("display-name-run", &plugin_run_message())
+        .begin("display-name-run", &custom_run_message())
         .await
         .unwrap();
     let InferenceRoute::Local(run) = route else {
@@ -725,7 +716,6 @@ async fn official_models_do_not_create_call_records() {
     let root = tempfile::tempdir().unwrap();
     let store = CallStore::at(root.path().join("calls.db"));
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         store.clone(),
@@ -771,7 +761,6 @@ fn output_replays_until_close_then_releases_its_history() {
 async fn idle_run_emits_server_heartbeats_without_polluting_replay_history() {
     let root = tempfile::tempdir().unwrap();
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         ProviderStore::at(root.path().join("providers.json")).unwrap(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
@@ -784,9 +773,7 @@ async fn idle_run_emits_server_heartbeats_without_polluting_replay_history() {
                     pb::RunInferenceRunRequest {
                         conversation_id: "conversation".into(),
                         requested_model: Some(pb::InferenceRequestedModel {
-                            model_id:
-                                "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model"
-                                    .into(),
+                            model_id: SERVED_MODEL_ID.into(),
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -957,7 +944,7 @@ fn summarized_flag_does_not_leak_across_thinking_blocks() {
 /// is exactly what the buffer path needs to keep a summarized part at all.
 #[test]
 fn the_canonical_message_keeps_the_signed_reasoning_part() {
-    let mut encoder = ResponseEncoder::new("plugin:p/w/claude".into(), "msg_1".into());
+    let mut encoder = ResponseEncoder::new("custom:p/claude".into(), "msg_1".into());
     let mut send = |_: pb::InferenceStreamResponse| {};
     for event in [
         ModelEvent::ThinkingStart { summarized: true },
@@ -972,7 +959,7 @@ fn the_canonical_message_keeps_the_signed_reasoning_part() {
         encoder.push(&event, None, &mut send);
     }
     let info = encoder.finish().expect("a turn with output is canonical");
-    assert_eq!(info.model, "plugin:p/w/claude");
+    assert_eq!(info.model, "custom:p/claude");
     assert_eq!(info.supports_self_summary, Some(true));
     assert_eq!(info.messages.len(), 1);
     let assistant = &info.messages[0];
@@ -983,7 +970,7 @@ fn the_canonical_message_keeps_the_signed_reasoning_part() {
         .expect("reasoning must be kept");
     assert_eq!(part.text, "summary");
     assert_eq!(part.signature.as_deref(), Some("sig"));
-    assert_eq!(part.model_name.as_deref(), Some("plugin:p/w/claude"));
+    assert_eq!(part.model_name.as_deref(), Some("custom:p/claude"));
 }
 
 /// An invocation that produced nothing (including an empty thinking block with
@@ -1120,7 +1107,7 @@ fn a_signature_after_redacted_reasoning_opens_its_own_part() {
 /// next turn's Responses `input` without abusing Anthropic's `signature`.
 #[test]
 fn openai_responses_encrypted_reasoning_survives_two_turn_round_trip() {
-    let mut encoder = ResponseEncoder::new("plugin:p/w/gpt-5".into(), "msg_1".into());
+    let mut encoder = ResponseEncoder::new("custom:p/gpt-5".into(), "msg_1".into());
     let mut send = |_: pb::InferenceStreamResponse| {};
     let reasoning_item = serde_json::json!({
         "type": "reasoning",
@@ -1200,7 +1187,7 @@ fn openai_responses_encrypted_reasoning_survives_two_turn_round_trip() {
         ..Default::default()
     };
 
-    let projected = project::project(&turn2_request, "plugin:p/w/gpt-5", None, &[]).unwrap();
+    let projected = project::project(&turn2_request, "custom:p/gpt-5", None, &[]).unwrap();
     let body = crate::providers::adapters::responses_body_for_test(
         "gpt-5",
         &ModelInvocation {
@@ -1451,7 +1438,7 @@ fn large_integers_in_nested_tool_arguments_round_trip_without_f64_rounding() {
 #[test]
 fn u64_overflow_integers_in_tool_arguments_round_trip_verbatim() {
     let raw_args = r#"{"id":18446744073709551617}"#;
-    let mut encoder = ResponseEncoder::new("plugin:p/w/gpt-5".into(), "msg".into());
+    let mut encoder = ResponseEncoder::new("custom:p/gpt-5".into(), "msg".into());
     let mut send = |_: pb::InferenceStreamResponse| {};
     for event in [
         ModelEvent::ToolCallStart {
@@ -1481,7 +1468,7 @@ fn u64_overflow_integers_in_tool_arguments_round_trip_verbatim() {
         }],
         ..Default::default()
     };
-    let projected = project::project(&next_turn, "plugin:p/w/gpt-5", None, &[]).unwrap();
+    let projected = project::project(&next_turn, "custom:p/gpt-5", None, &[]).unwrap();
     let body = crate::providers::adapters::responses_body_for_test(
         "gpt-5",
         &ModelInvocation {
@@ -1779,7 +1766,6 @@ async fn custom_provider_model_routes_to_local_inference_and_records_call() {
     let full_id = format!("custom:{pid}/gpt-5");
     let store = CallStore::at(root.path().join("calls.db"));
     let service = InferenceService::new(
-        PluginHost::for_test(root.path()).unwrap(),
         providers,
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         store.clone(),

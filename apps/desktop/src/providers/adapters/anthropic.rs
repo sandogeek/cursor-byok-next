@@ -7,8 +7,8 @@ use super::{
     object_mut, parse_object, text_field,
 };
 use crate::{
+    Error, Result,
     model::{ContentPart, ModelInvocation},
-    plugins::{Error, Result},
     provider::{FinishReason, ModelEvent},
 };
 

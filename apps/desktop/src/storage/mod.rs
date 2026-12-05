@@ -1,9 +1,10 @@
 //! The app's own data directory: `~/.cursor-byok-next` (or `~/.cursor-byok-next-dev` in development).
 //!
-//! Every store (`harness.json`, `ca/`, `desktop.json`, `calls.db`, `plugins/`,
-//! `rules/`) lives under this one path, so it is resolved here rather than in
-//! any single owner. Takeover, the local loop backend, the plugin host and the
-//! desktop settings all need it; none of them should have to depend on the
+//! Every store (`harness.json`, `ca/`, `desktop.json`, `calls.db`,
+//! `providers.json`, `rules/`) lives under this one path, so it is resolved
+//! here rather than in any single owner. Takeover, the local loop backend,
+//! custom providers and the desktop settings all need it; none of them should
+//! have to depend on the
 //! others to find it.
 //!
 //! Failures are [`std::io::Error`] because that is what both owners already

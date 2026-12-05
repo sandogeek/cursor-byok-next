@@ -1,6 +1,6 @@
 import { mount, appInfo, platform } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import { Harness, Plugins, Calls, Desktop, Models, Providers } from "cursor-byok-next/native";
+import { Harness, Calls, Desktop, Models, Providers } from "cursor-byok-next/native";
 import { Cursor } from "./src/screens/Cursor";
 import { restoreLocale } from "./src/screens/Language";
 import { checkForUpdates } from "./src/screens/updates";
@@ -10,7 +10,6 @@ import trayIcon from "./assets/tray.svg";
 
 // Native objects own sockets and database handles; keep them for the app's lifetime.
 const takeover = new Harness();
-const plugins = new Plugins();
 const calls = new Calls();
 const desktop = new Desktop();
 const models = new Models();
@@ -32,7 +31,6 @@ void Promise.all([
   mount(() => (
     <Cursor
       takeover={takeover}
-      plugins={plugins}
       calls={calls}
       desktop={desktop}
       models={models}

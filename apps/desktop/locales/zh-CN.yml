@@ -20,7 +20,6 @@ nav:
   modelConfig: 模型配置
   settings: 设置
   providers: 供应商
-  plugins: 插件配置
   systemSettings: 系统设置
 
 providers:
@@ -275,99 +274,6 @@ takeover:
       confirm: 复制命令
       hint: 将下方命令粘贴到终端执行，然后回到此页刷新状态。
       copied: 命令已复制
-
-plugins:
-  error:
-    status: 暂时无法读取插件状态
-  loading: 正在读取插件状态…
-  runtime:
-    failed: 无法加载 Magpie 插件
-    retry: 请重试加载内置插件。
-    refresh: 刷新状态
-  status:
-    degraded: 状态异常
-    configured: 已配置
-    unconfigured: 未配置
-    unverified: 来源未验证
-  action:
-    updateBundled: 更新插件
-    more: 更多操作
-  command:
-    succeeded: 操作已完成。
-    error:
-      closed: 插件实例已关闭或不可用。
-      unknownMethod: 未找到对应的插件方法。
-      invalidParams: 动作参数校验失败。
-      denied: 插件权限不足，已拒绝执行。
-      busy: 插件正忙，请稍后重试。
-      timeout: 动作执行超时。
-      failed: 动作执行失败。
-      unavailable: 当前无法执行该插件动作。
-  update:
-    available: "随本版本提供新版 %{version}，确认后将保留已有配置就地更新。"
-  install:
-    title: 从本地包安装插件
-    description: 选择 .byokplugin 包，下一步会先列出它的权限与网络目标。
-    open: 安装插件
-    pathLabel: 插件包路径
-    placeholder: /path/to/plugin.byokplugin
-    preview: 查看安装信息…
-    previewTitle: 确认安装此插件？
-    updateTitle: "确认更新至 %{version}？"
-    confirm: 安装
-    updateConfirm: 更新
-    unverified: 发布者未验证，请仅安装来源可信的插件包。
-    versionLine: "版本：%{version}"
-    versionUpdate: "版本：%{from} → %{to}"
-    permissions: 声明权限
-    network: "网络白名单：%{hosts}"
-    networkNone: "网络白名单：无"
-    methods: "可调用方法：%{methods}"
-    methodsNone: "可调用方法：无"
-    resourceOrigin: 允许访问已配置资源源站
-    diffExpanded: "权限变化：权限扩大"
-    diffNarrowed: "权限变化：权限收窄"
-    diffUnchanged: "权限变化：权限未变"
-    addedNetwork: "新增网络主机：%{items}"
-    addedMethods: "新增方法：%{items}"
-    removedNetwork: "已移除网络主机：%{items}"
-    removedMethods: "已移除方法：%{items}"
-    originChanged: 资源源站访问权限已变更
-    restoreRetained: 检测到曾保留的插件数据，是否恢复？
-  uninstall:
-    button: 卸载
-    title: "卸载 %{name}？"
-    body: 将从本地插件目录移除该安装包。
-    activeTasks: "警告：当前有 %{count} 个运行中的后台任务将被中止并取消。"
-    removeData: 同时删除保存的插件数据与凭证
-    confirm: 确认卸载
-  view:
-    loadFailed: 无法加载插件视图。
-    loading: 正在加载插件视图…
-    statusLoading: 加载中
-    statusReady: 运行中
-    statusError: 已停止
-    reload: 重新加载
-    errorTitle: 插件视图已停止
-    actionTimeout: 操作响应超时，已重置状态。
-  card:
-    meta: "%{accounts} 个账号 · %{models} 个模型"
-
-plugin:
-  error:
-    vm_failed: 插件虚拟机初始化失败，请重试。
-    builtin_unavailable: 无法加载内置 Magpie 插件，请重试。
-    storage_unreadable: 无法读取已保存的网关，请检查插件数据文件后重试。
-    storage_save_failed: 无法保存网关，请检查插件数据目录。
-    storage_remove_failed: 无法移除网关，请检查插件数据目录。
-    failed: 插件调用失败。
-    http_status: 网关返回 HTTP %{status}。
-    invalid_response: 无法读取网关的响应。
-    network_timeout: 网关没有及时响应。
-    network_connect: 无法连接网关。
-    network_request: 请求网关失败。
-    response_too_large: 网关响应过大。
-    access_denied: 插件无权访问该服务器。
 
 calls:
   error:

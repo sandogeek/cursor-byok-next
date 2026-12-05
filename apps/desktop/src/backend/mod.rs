@@ -34,7 +34,6 @@ use crate::{
     calls::CallStore,
     harness,
     loop_service::{InferenceRoute, InferenceService, KnowledgeService, decode_append},
-    plugins::PluginHost,
     protocol::{
         self,
         proto::{agent::v1 as agent, aiserver::v1 as ai, inference::v1 as inference},
@@ -65,13 +64,11 @@ impl std::fmt::Debug for Backend {
 
 impl Backend {
     pub async fn start(
-        plugins: PluginHost,
         providers: ProviderStore,
         calls: CallStore,
         #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
     ) -> Result<Self> {
         Self::start_with(
-            plugins,
             providers,
             calls,
             crate::storage::data_subdir("rules")?,
@@ -83,7 +80,6 @@ impl Backend {
     }
 
     async fn start_with(
-        plugins: PluginHost,
         providers: ProviderStore,
         calls: CallStore,
         rules_dir: std::path::PathBuf,
@@ -91,14 +87,12 @@ impl Backend {
         #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
     ) -> Result<Self> {
         let knowledge = KnowledgeService::with_root(rules_dir)?;
-        let inference =
-            InferenceService::new(plugins.clone(), providers.clone(), knowledge.clone(), calls);
+        let inference = InferenceService::new(providers.clone(), knowledge.clone(), calls);
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let app = router(
             RouterServices {
-                plugins,
                 providers,
                 inference,
                 proxy,
@@ -244,7 +238,6 @@ pub(crate) fn provides(path: &str) -> bool {
 }
 
 struct RouterServices {
-    plugins: PluginHost,
     providers: ProviderStore,
     inference: InferenceService,
     proxy: proxy::CursorProxy,
@@ -258,7 +251,6 @@ fn router(
     #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
 ) -> Router {
     let RouterServices {
-        plugins,
         providers,
         inference,
         proxy,
@@ -287,7 +279,6 @@ fn router(
         .layer(Extension(proxy))
         .layer(Extension(knowledge))
         .layer(Extension(inference))
-        .layer(Extension(plugins))
         .layer(Extension(providers))
         .layer(Extension(catalog))
 }
@@ -509,18 +500,13 @@ pub(crate) async fn local_or_forward(
 }
 
 #[cfg(test)]
-pub(crate) fn router_for_test(
-    plugins: PluginHost,
-    knowledge: KnowledgeService,
-    proxy: proxy::CursorProxy,
-) -> Router {
+pub(crate) fn router_for_test(knowledge: KnowledgeService, proxy: proxy::CursorProxy) -> Router {
     // The store owns the file for the test's lifetime, so the directory has to
     // outlive this function.
     let directory = tempfile::tempdir().expect("temporary call store").keep();
     let providers =
         ProviderStore::at(directory.join("providers.json")).expect("temporary provider store");
     let inference = InferenceService::new(
-        plugins.clone(),
         providers.clone(),
         knowledge.clone(),
         CallStore::at(directory.join("calls.db")),
@@ -528,7 +514,6 @@ pub(crate) fn router_for_test(
     let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
     router(
         RouterServices {
-            plugins,
             providers,
             inference,
             proxy,
@@ -553,8 +538,8 @@ mod tests {
     use prost::Message;
     use tower::ServiceExt;
 
-    fn plugin_id() -> String {
-        "plugin:dev.cursorbyoknext.plugins.magpie/magpie/missing/model".into()
+    fn custom_model_id() -> String {
+        "custom:missing/model".into()
     }
 
     #[test]
@@ -576,9 +561,8 @@ mod tests {
     #[tokio::test]
     async fn every_provided_path_is_actually_served_locally() {
         let root = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(root.path()).unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
-        let router = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let router = router_for_test(knowledge, proxy::CursorProxy::default());
         for path in provided_paths() {
             // `DELETE` matches no route, so axum answers 405 for a registered path
             // and 404 for an unregistered one without running any handler.
@@ -625,16 +609,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plugin_model_starts_a_local_inference_run() {
+    async fn custom_model_starts_a_local_inference_run() {
         let root = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(root.path()).unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
         std::fs::write(
             root.path().join("rules").join("local-always.md"),
             "使用中文输出结果",
         )
         .unwrap();
-        let router = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let router = router_for_test(knowledge, proxy::CursorProxy::default());
         append(
             &router,
             "inference-test",
@@ -644,7 +627,7 @@ mod tests {
                     pb::RunInferenceRunRequest {
                         conversation_id: "conversation-test".into(),
                         requested_model: Some(pb::InferenceRequestedModel {
-                            model_id: plugin_id(),
+                            model_id: custom_model_id(),
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -691,9 +674,8 @@ mod tests {
     #[tokio::test]
     async fn out_of_order_bidi_append_completes_local_inference_run() {
         let root = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(root.path()).unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
-        let router = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let router = router_for_test(knowledge, proxy::CursorProxy::default());
         append(
             &router,
             "ooo-run",
@@ -703,7 +685,7 @@ mod tests {
                     pb::RunInferenceRunRequest {
                         conversation_id: "conversation-ooo".into(),
                         requested_model: Some(pb::InferenceRequestedModel {
-                            model_id: plugin_id(),
+                            model_id: custom_model_id(),
                             ..Default::default()
                         }),
                         ..Default::default()
@@ -792,13 +774,8 @@ mod tests {
     #[tokio::test]
     async fn shutdown_releases_the_port_and_drop_stops_serving() {
         let root = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(root.path()).unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
-        let app = router_for_test(
-            plugins.clone(),
-            knowledge.clone(),
-            proxy::CursorProxy::default(),
-        );
+        let app = router_for_test(knowledge.clone(), proxy::CursorProxy::default());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let backend = Backend::serve(listener, addr, app);
@@ -812,7 +789,7 @@ mod tests {
             .expect("the port was released");
         drop(rebound);
 
-        let app = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let app = router_for_test(knowledge, proxy::CursorProxy::default());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let backend = Backend::serve(listener, addr, app);
@@ -829,22 +806,15 @@ mod tests {
     #[tokio::test]
     async fn start_without_a_store_uses_memory_and_serves_the_debug_ui() {
         let root = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(root.path()).unwrap();
         let providers = ProviderStore::at(root.path().join("providers.json")).unwrap();
         let calls = CallStore::at(root.path().join("calls.db"));
         let catalog = Arc::new(catalog::CatalogSettings::at(
             root.path().join("catalog.json"),
         ));
-        let backend = Backend::start_with(
-            plugins,
-            providers,
-            calls,
-            root.path().join("rules"),
-            catalog,
-            None,
-        )
-        .await
-        .unwrap();
+        let backend =
+            Backend::start_with(providers, calls, root.path().join("rules"), catalog, None)
+                .await
+                .unwrap();
         let url = format!("http://{}/__debuger__/", backend.addr());
         let response = reqwest::Client::new().get(&url).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
@@ -857,9 +827,8 @@ mod tests {
     #[tokio::test]
     async fn router_for_test_serves_the_debug_api_on_the_backend_port() {
         let root = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(root.path()).unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
-        let app = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let app = router_for_test(knowledge, proxy::CursorProxy::default());
         let response = app
             .oneshot(
                 Request::builder()
@@ -884,9 +853,8 @@ mod tests {
     #[tokio::test]
     async fn debug_ui_is_absent_when_the_feature_is_off() {
         let root = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(root.path()).unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
-        let app = router_for_test(plugins, knowledge, proxy::CursorProxy::default());
+        let app = router_for_test(knowledge, proxy::CursorProxy::default());
         let response = app
             .oneshot(
                 Request::builder()

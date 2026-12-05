@@ -44,11 +44,6 @@ pub(crate) fn option_i32_from_usize(value: usize) -> Option<i32> {
     i32::try_from(value).ok()
 }
 
-/// `usize` as `u32`, for a generated `uint32` field.
-pub(crate) fn u32_from_usize(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
-}
-
 /// 2^64: the first `f64` past `u64`'s range. Exactly representable.
 const U64_LIMIT: f64 = 18_446_744_073_709_551_616.0;
 
@@ -82,7 +77,6 @@ mod tests {
             i64::try_from(usize::MAX).unwrap_or(i64::MAX)
         );
         assert_eq!(i32_from_u64(u64::MAX), i32::MAX);
-        assert_eq!(u32_from_usize(usize::MAX), u32::MAX);
         assert_eq!(option_i32_from_u64(u64::MAX), None);
         assert_eq!(option_i32_from_usize(usize::MAX), None);
     }
@@ -97,6 +91,5 @@ mod tests {
         assert_eq!(i32_from_u64(7), 7);
         assert_eq!(option_i32_from_u64(7), Some(7));
         assert_eq!(option_i32_from_usize(7), Some(7));
-        assert_eq!(u32_from_usize(7), 7);
     }
 }

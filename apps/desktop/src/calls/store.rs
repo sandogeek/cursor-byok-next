@@ -934,11 +934,11 @@ mod tests {
             run_id: format!("run-{call_id}"),
             conversation_id: "conversation".into(),
             provider_call_index: 0,
-            model_hash: format!("plugin:test/provider/{model_id}"),
-            provider_type: "plugin".into(),
-            provider_url: "plugin://test/provider".into(),
-            request_type: "plugin".into(),
-            request_url: "plugin://test/provider".into(),
+            model_hash: format!("custom:test-provider/{model_id}"),
+            provider_type: "custom".into(),
+            provider_url: "custom://test-provider".into(),
+            request_type: "custom".into(),
+            request_url: "custom://test-provider".into(),
             model_id: model_id.into(),
             display_name: model_id.into(),
             reasoning_effort: None,
@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(call.finish_reason.as_deref(), Some("stop"));
         assert_eq!(
             call.model_hash.as_deref(),
-            Some("plugin:test/provider/gpt-test")
+            Some("custom:test-provider/gpt-test")
         );
         assert!(!call.detailed);
     }

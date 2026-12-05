@@ -9,9 +9,8 @@ import { StatusBadge } from "./Surface";
 const LIVE_RESOURCE_PREFIX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\//i;
 
 /**
- * The model id without the live-catalog resource id `PluginHost` binds in front
- * of it (`state` generates those ids as UUIDs); `modelHash` on the details
- * screen still carries the whole id.
+ * The model id without a legacy UUID resource prefix; `modelHash` on the
+ * details screen still carries the whole id.
  */
 export function modelLabel(modelId: string) {
   return modelId.replace(LIVE_RESOURCE_PREFIX, "");

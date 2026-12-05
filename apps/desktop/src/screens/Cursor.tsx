@@ -10,7 +10,6 @@ import { NavigationGroup, NavigationItem, Surface } from "../ui/Surface";
 import type { Appearance } from "../ui/appearance";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
-import { Plugins, type PluginCatalog, type PluginViewTarget } from "./Plugins";
 import { Providers, type CustomProvidersCatalog } from "./Providers";
 import { SystemSettings } from "./SystemSettings";
 import {
@@ -23,7 +22,7 @@ import {
 
 export type { CursorTakeover };
 
-type Page = "providers" | "plugins" | "calls" | "settings";
+type Page = "providers" | "calls" | "settings";
 
 export interface DesktopPreferences {
   snapshot(): Promise<DesktopState>;
@@ -39,7 +38,7 @@ export interface ModelPreferences {
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
 }
 
-export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
+export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
   const isDev = Boolean(props.development);
@@ -95,34 +94,21 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
   }
   const page = signal<Page>("providers");
   const selectedCall = signal<string | null>(null);
-  // The plugins page's own chrome: which plugin view is open, and whether the
-  // install dialog is showing. Both live here because the header renders the
-  // install action and the two are mutually exclusive.
-  const pluginView = signal<PluginViewTarget | null>(null);
-  const installOpen = signal(false);
   const selectedProviderId = signal<string | null>(null);
   const addProviderOpen = signal(false);
   const providersRefresh = signal(0);
   const takeoverController = createTakeoverController(props.takeover);
   const title = () =>
-    page() === "plugins" ? t("nav.plugins")
-      : page() === "calls" ? t("nav.calls")
-        : page() === "settings" ? t("nav.systemSettings")
-          : t("nav.providers");
-  // Leaving the plugins page drops its chrome, as it did when the page owned
-  // these signals and unmounted.
+    page() === "calls" ? t("nav.calls")
+      : page() === "settings" ? t("nav.systemSettings")
+        : t("nav.providers");
   const go = (next: Page) => {
-    if (next !== "plugins") {
-      pluginView.set(null);
-      installOpen.set(false);
-    }
     if (next !== "providers") {
       selectedProviderId.set(null);
       addProviderOpen.set(false);
     }
     page.set(next);
   };
-  const canInstallPlugin = () => Boolean(props.plugins.previewPackage && props.plugins.installPackage);
 
   return (
     <View class="flex-1 flex-row bg-background">
@@ -159,12 +145,6 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
             />
             <NavigationGroup label={t("nav.settings")} />
             <NavigationItem
-              label={t("nav.plugins")}
-              icon="plugin"
-              selected={page() === "plugins"}
-              onPress={() => go("plugins")}
-            />
-            <NavigationItem
               label={t("nav.systemSettings")}
               icon="settings"
               selected={page() === "settings"}
@@ -195,26 +175,8 @@ export function Cursor(props: { takeover: CursorTakeover; plugins: PluginCatalog
               />
             </View>
           </If>
-          <If when={page() === "plugins" && pluginView() === null && canInstallPlugin()}>
-            <Button
-              accessibilityLabel={t("plugins.install.open")}
-              onPress={() => installOpen.set(true)}
-            >
-              <Icon name="plus" size="sm" tone="card" />
-              <Text class="text-sm text-card-foreground">{t("plugins.install.open")}</Text>
-            </Button>
-          </If>
         </View>
 
-        <If when={page() === "plugins"}>
-          <Plugins
-            catalog={props.plugins}
-            view={pluginView}
-            onViewChange={(view) => pluginView.set(view)}
-            installOpen={installOpen}
-            onInstallOpenChange={(open) => installOpen.set(open)}
-          />
-        </If>
         <If when={page() === "settings"}>
           <SystemSettings
             takeover={props.takeover}

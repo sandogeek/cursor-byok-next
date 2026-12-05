@@ -1,6 +1,6 @@
 //! Atomic file replacement, so a crash cannot leave a half-written file.
 //!
-//! Cursor, the harness and the plugin store all rewrite files while another
+//! Cursor, the harness and the provider store all rewrite files while another
 //! process may be reading them, so every write goes through a temporary file in
 //! the same directory and a rename.
 

@@ -16,7 +16,6 @@ use crate::{
     backend::ContextPreset,
     backend::proxy::{self, CursorProxy},
     model::CatalogModel,
-    plugins::PluginHost,
     protocol::{self, proto::agent::v1 as agent},
     providers::ProviderStore,
 };
@@ -344,30 +343,14 @@ pub fn shared_settings() -> Result<Arc<CatalogSettings>> {
     Ok(Arc::clone(SHARED.get_or_init(|| settings)))
 }
 
-async fn all_configured_models(
-    providers: &ProviderStore,
-    plugins: &PluginHost,
-) -> Vec<CatalogModel> {
-    let mut models = providers.configured_models();
-    models.extend(
-        plugins
-            .configured_models()
-            .await
-            .iter()
-            .map(CatalogModel::from),
-    );
-    models
-}
-
 /// Merges the configured local models into Cursor's `AvailableModels`, falling back to the local catalog when upstream fails.
 pub async fn available_models(
     Extension(providers): Extension<ProviderStore>,
-    Extension(plugins): Extension<PluginHost>,
     Extension(proxy): Extension<CursorProxy>,
     Extension(settings): Extension<Arc<CatalogSettings>>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let local_models = all_configured_models(&providers, &plugins).await;
+    let local_models = providers.configured_models();
     tracing::info!(
         local_model_count = local_models.len(),
         "appending local models to Cursor AvailableModels"
@@ -393,11 +376,10 @@ pub async fn available_models(
 /// Merges the configured local models into `GetUsableModels`, which is what the CLI reads.
 pub async fn usable_models(
     Extension(providers): Extension<ProviderStore>,
-    Extension(plugins): Extension<PluginHost>,
     Extension(proxy): Extension<CursorProxy>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let local_models = all_configured_models(&providers, &plugins).await;
+    let local_models = providers.configured_models();
     tracing::info!(
         local_model_count = local_models.len(),
         "appending local models to Cursor GetUsableModels"
@@ -418,9 +400,8 @@ pub async fn usable_models(
 /// Answers `GetDefaultModelForCli` with the first configured local model.
 pub async fn default_model_for_cli(
     Extension(providers): Extension<ProviderStore>,
-    Extension(plugins): Extension<PluginHost>,
 ) -> Result<Response<Body>> {
-    let local_models = all_configured_models(&providers, &plugins).await;
+    let local_models = providers.configured_models();
     Ok(super::proto_bytes_response(
         agent::GetDefaultModelForCliResponse {
             model: local_models.first().map(usable_plugin_model),
@@ -432,9 +413,8 @@ pub async fn default_model_for_cli(
 /// Answers `GetDefaultModel` with the first configured local model, as its own thinking model.
 pub async fn default_model(
     Extension(providers): Extension<ProviderStore>,
-    Extension(plugins): Extension<PluginHost>,
 ) -> Result<Response<Body>> {
-    let local_models = all_configured_models(&providers, &plugins).await;
+    let local_models = providers.configured_models();
     let model = local_models
         .first()
         .map(|model| model.id.clone())
@@ -453,9 +433,8 @@ pub async fn default_model(
 /// Answers `GetDefaultModelNudgeData`: no nudge, and every local model exempt from a default switch.
 pub async fn default_model_nudge(
     Extension(providers): Extension<ProviderStore>,
-    Extension(plugins): Extension<PluginHost>,
 ) -> Result<Response<Body>> {
-    let local_models = all_configured_models(&providers, &plugins).await;
+    let local_models = providers.configured_models();
     Ok(super::proto_bytes_response(
         DefaultModelNudgeDataResponse {
             nudge_date: "0".into(),
@@ -781,7 +760,7 @@ mod tests {
 
     fn descriptor() -> CatalogModel {
         CatalogModel {
-            id: "plugin:test/provider/model".into(),
+            id: "custom:test/model".into(),
             model_id: "model".into(),
             display_name: "Plugin Model".into(),
             description: None,
@@ -797,7 +776,7 @@ mod tests {
     #[test]
     fn cli_plugin_model_details_use_local_routing_credentials() {
         let details = usable_plugin_model(&descriptor());
-        assert_eq!(details.model_id, "plugin:test/provider/model");
+        assert_eq!(details.model_id, "custom:test/model");
         let agent::model_details::Credentials::ApiKeyCredentials(credentials) =
             details.credentials.expect("API credentials")
         else {
@@ -945,10 +924,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn available_models_includes_enabled_custom_provider_models() {
+    #[test]
+    fn available_models_includes_enabled_custom_provider_models() {
         let dir = tempfile::tempdir().unwrap();
-        let plugins = PluginHost::for_test(dir.path()).unwrap();
         let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
         let (pid, _) = providers
             .create_provider(
@@ -973,7 +951,7 @@ mod tests {
             )
             .unwrap();
 
-        let combined = all_configured_models(&providers, &plugins).await;
+        let combined = providers.configured_models();
         assert!(
             combined
                 .iter()

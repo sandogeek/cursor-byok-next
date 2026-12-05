@@ -142,7 +142,7 @@ pub struct HarnessStatus {
     /// The port the user chose in system settings. `0` asks the OS to pick;
     /// absent means no choice was saved, so the last bound port is reused.
     pub preferred_proxy_port: Option<u16>,
-    /// Where this app keeps `harness.json`, the CA and its plugins.
+    /// Where this app keeps `harness.json`, the CA, providers and settings.
     pub data_dir: String,
     pub ca_install_command: Option<String>,
 }

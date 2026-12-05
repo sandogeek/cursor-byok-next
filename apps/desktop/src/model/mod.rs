@@ -1,13 +1,12 @@
 //! Provider-independent model types used by the local loop.
 
-mod id;
 mod inference;
 mod message;
 mod projection;
 mod token_count;
 mod tool;
 
-pub use id::{ADAPTER_ID_PREFIX, CUSTOM_MODEL_ID_PREFIX, ModelId, model_id, parse_model_id};
+pub const CUSTOM_MODEL_ID_PREFIX: &str = "custom:";
 
 /// Unified model descriptor advertised to Cursor's picker and local loop.
 #[derive(Clone, Debug, PartialEq, Eq)]

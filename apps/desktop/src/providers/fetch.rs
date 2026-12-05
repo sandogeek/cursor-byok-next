@@ -52,18 +52,24 @@ pub struct FetchedModel {
 struct ModelsEnvelope {
     #[serde(default)]
     data: Vec<RawModelEntry>,
+    #[serde(default)]
+    models: Vec<RawModelEntry>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RawModelEntry {
     id: String,
-    #[serde(default, alias = "name")]
+    #[serde(default)]
+    magpie_label: Option<String>,
+    #[serde(default, alias = "displayName", alias = "name")]
     display_name: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
     #[serde(default)]
     context_window: Option<u64>,
     #[serde(default)]
     context_length: Option<u64>,
-    #[serde(default)]
+    #[serde(default, alias = "maxOutputTokens")]
     max_output_tokens: Option<u64>,
     #[serde(default)]
     modalities: Option<Modalities>,
@@ -75,7 +81,7 @@ struct RawModelEntry {
     #[serde(default)]
     service_tiers: Vec<Value>,
     /// The upstream paths the model answers on, e.g. `/v1/chat/completions`.
-    #[serde(default)]
+    #[serde(default, alias = "nativeEndpoints")]
     native_endpoints: Vec<String>,
 }
 
@@ -173,7 +179,11 @@ async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>> {
 
 fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
     let entries = if let Ok(envelope) = serde_json::from_slice::<ModelsEnvelope>(bytes) {
-        envelope.data
+        if envelope.data.is_empty() {
+            envelope.models
+        } else {
+            envelope.data
+        }
     } else if let Ok(list) = serde_json::from_slice::<Vec<RawModelEntry>>(bytes) {
         list
     } else {
@@ -184,6 +194,9 @@ fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
     let mut seen = HashSet::new();
     let mut models = Vec::new();
     for entry in entries {
+        if is_media_kind(entry.kind.as_deref()) {
+            continue;
+        }
         let id = entry.id.trim().to_owned();
         if id.is_empty() || !seen.insert(id.clone()) {
             continue;
@@ -194,12 +207,27 @@ fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
     Ok(models)
 }
 
+fn is_media_kind(kind: Option<&str>) -> bool {
+    let Some(kind) = kind else {
+        return false;
+    };
+    let kind = kind.trim().to_ascii_lowercase();
+    kind == "image" || kind == "video"
+}
+
 fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
     let display_name = entry
-        .display_name
+        .magpie_label
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
+        .or_else(|| {
+            entry
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
         .unwrap_or(&id)
         .to_owned();
     FetchedModel {
@@ -439,5 +467,24 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, Error::HttpStatus { status: 401, .. }));
+    }
+
+    #[test]
+    fn parses_magpie_models_envelope_filters_media_and_prefers_magpie_label() {
+        let payload = br#"{"models":[
+            {"id":"flux-pro","kind":"image","magpie_label":"Flux"},
+            {"id":"veo-3","kind":"VIDEO"},
+            {"id":"m-chat","kind":"chat","magpie_label":"Magpie Label","displayName":"Fallback","maxOutputTokens":8192,"nativeEndpoints":["/v1/messages"]},
+            {"id":"m-camel","displayName":"Camel Name","maxOutputTokens":4096}
+        ]}"#;
+        let models = parse_models_payload(payload).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "m-camel");
+        assert_eq!(models[0].display_name, "Camel Name");
+        assert_eq!(models[0].max_output_tokens, Some(4096));
+        assert_eq!(models[1].id, "m-chat");
+        assert_eq!(models[1].display_name, "Magpie Label");
+        assert_eq!(models[1].max_output_tokens, Some(8192));
+        assert_eq!(models[1].protocol, Some(ProtocolKind::Anthropic));
     }
 }

@@ -11,10 +11,7 @@ cursor-byok-nsh/
 ├── docs/
 │   └── protocol/                  # 协议分析：README / agent-v1 / aiserver-v1 / cursor-inference-service / cursor-agent-loop-routing
 ├── protocols/cursor/              # 提取器产物：agent_v1.proto、aiserver_v1.proto
-├── packages/
-│   └── plugin-ui/                 # @cursor-byok/plugin-ui 声明式插件 UI SDK 与 react-reconciler
 ├── crates/
-│   ├── builtin-magpie/            # 内置 Magpie 插件源码、声明式 React UI、打包与已核实哈希表
 │   ├── cursor-protocol-extractor/ # 从 Cursor JS bundle 提取 agent.v1 / aiserver.v1
 │   └── cursor-capture/            # Cursor API 抓包调试器（Rust 逻辑 + 原版 web）
 └── apps/desktop/                  # nsh mixed 应用：App.tsx + 同目录 Rust crate
@@ -29,26 +26,17 @@ cursor-byok-nsh/
     │   ├── CURSOR_CAPTURE.md      # 协议调试器移植记录
     │   ├── CURSOR_UI.md           # 接管页 UI
     │   ├── I18N.md                # 界面语言（nsh/i18n）
-    │   ├── PLUGIN_CATALOG.md      # Magpie 插件目录
-    │   ├── PLUGIN_CARD_UI.md      # 插件配置页卡片网格（对照上游 PluginManagementPage）
-    │   ├── PLUGIN_QUICKJS_PRD.md  # PRD：Bun 子进程 → 进程内 QuickJS VM
-    │   ├── PLUGIN_RUNTIME_VM.md   # 独立 QuickJS VM、oxc 编译、native 能力与验收
-    │   ├── PLUGIN_PROTOCOL_ADAPTERS.md # 协议适配器下沉 Rust
+    │   ├── CUSTOM_PROVIDERS.md    # 自定义供应商与协议适配器
     │   ├── LOCAL_LOOP.md          # local loop 服务端接入
     │   ├── RUN_READY_PARITY.md    # RunReady 字段对齐上游：补/不补清单与落地顺序
-    │   ├── MODEL_CALLS.md         # Magpie 调用记录
-    │   ├── SYSTEM_SETTINGS.md     # 系统设置：端口 / 调用记录 / 外观 / 语言 / 数据目录
-    │   ├── PLUGIN_DECLARATIVE_UI.md # 插件 View 声明式 UI 协议、白名单与 QuickJS UI VM
-    │   └── BUILTIN_MAGPIE_PACKAGING.md # 内置 Magpie 的独立 crate 与打包管线
+    │   ├── MODEL_CALLS.md         # 模型调用记录
+    │   └── SYSTEM_SETTINGS.md     # 系统设置：端口 / 调用记录 / 外观 / 语言 / 数据目录
     └── src/
-        ├── lib.rs                 # #[native_module("cursor-byok-next/native")]：Harness + Plugins + Calls
+        ├── lib.rs                 # #[native_module("cursor-byok-next/native")]：Harness + Providers + Calls
         ├── harness/               # 上游 server/src/local_app 的移植
-        ├── plugins/               # 插件宿主、QuickJS VM、声明式 view_host UI VM、协议适配器
-        │   ├── vm/               # 每插件独立线程/堆、表内 loader、native Promise、timers
-        │   ├── view_host/        # 独立 QuickJS UI VM、ui.render/patch 校验与 plugin.* 桥
-        │   └── sdk/host.ts       # cursor-byok-next:host 六能力桥（仅插件 VM）
+        ├── providers/             # 自定义供应商、存储、协议适配器与模型目录拉取
         ├── calls/                 # 调用记录 SQLite 与生命周期
-        ├── screens/               # Cursor / Plugins / Calls / CallDetails / SystemSettings / Language
+        ├── screens/               # Cursor / Providers / ProviderDetail / Calls / CallDetails / SystemSettings / Language
         └── ui/                    # 样式控件（Button / Field / NumberField / Select / ChoiceGroup / SettingRow / Surface …）
 ```
 
@@ -81,7 +69,7 @@ cursor-byok-nsh/
 7. **状态只读接口不返回错误。** 自愈失败记日志，让 UI 显示 `degraded`，不要抛错。
 8. **路径与端口发生变化时必须持久化**，否则 Cursor 的 `http.proxy` 会指向死端口。
 9. 不提交任何真实密钥；测试一律指向临时目录，不读 `~/Library/Application Support/Cursor`。
-10. **用户可见文案只放 `locales/`**，界面与 Rust 都走 `t()` / `t!`；插件自带的 locale map 由 `localized()` 运行时解析，不在 Rust 边界提前压平。
+10. **用户可见文案只放 `locales/`**，界面与 Rust 都走 `t()` / `t!`。
 
 ## 与上游不同时的处理
 
@@ -99,12 +87,9 @@ cursor-byok-nsh/
 | Bundle id | `dev.cursorbyoknext.app`（`nsh.json` `id`） |
 | Crate | `nsh-app-cursor-byok-next` |
 | TSX 导入 | `cursor-byok-next/native` |
-| 应用数据目录 | `~/.cursor-byok-next`（`harness.json`、`ca/`、`plugins/`） |
+| 应用数据目录 | `~/.cursor-byok-next`（`harness.json`、`ca/`、`providers.json`、`calls.db`） |
 | CA 主题 | `Cursor-BYOK-Next Local CA` / `Cursor-BYOK-Next` |
 | Linux 锚文件 | `cursor-byok-next-local-ca.crt` |
-| Magpie 插件 id | `dev.cursorbyoknext.plugins.magpie` |
-| 插件 SDK specifier | `cursor-byok-next:plugin` / `:provider` / `:model` / `:resource` / `:host` |
-| descriptor 前缀 | `CURSOR_BYOK_NEXT_PLUGIN_DEFINITION:` |
 
 上游 `cursor-byok` 的名字只作为移植来源出现在对照表里，不作为本应用的标识。
 

@@ -207,3 +207,18 @@ cd apps/desktop
 nsh check
 nsh test
 ```
+
+## 移除插件平台与 Magpie `/models` 兼容（2026-12-05）
+
+应用精简了定位，移除独立 QuickJS 插件平台（`src/plugins/`、`packages/plugin-ui/`、`crates/builtin-magpie/`、`PluginView`、`PLUGIN_*` 文档）及 `CatalogMode::Live` 内存缓存：所有模型供应商（包括 Magpie 等多模型聚合网关）统一走自定义供应商配置，通过 `GET /models` 拉取目录、按需勾选并持久化。
+
+为此 `providers/fetch.rs` 补充了以下兼容字段：
+
+| 字段 / 规则 | 处理方式 |
+|---|---|
+| 信封键名 | 同时接受 `data` 与 Magpie 的 `models` 数组 |
+| `kind` | 值为 `"image"` 或 `"video"`（大小写不敏感）时跳过，仅保留对话/推理模型 |
+| 显示名优先级 | `magpie_label` → `display_name` / `displayName` → `name` → `id` |
+| camelCase 别名 | 补充 `displayName`、`maxOutputTokens`、`nativeEndpoints` 别名，兼容不同网关 JSON 风格 |
+
+同时移除了旧 `plugin:<plugin_id>/...` 模型 ID 前缀解析与回退逻辑，目录与调用记录只保留 `custom:<provider_id>/<upstream_model_id>` 与 `provider_request_url`（`custom://...`）。

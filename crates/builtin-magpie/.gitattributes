@@ -1,7 +1,0 @@
-* text=auto eol=lf
-*.json text eol=lf
-*.svg text eol=lf
-*.ts text eol=lf
-*.tsx text eol=lf
-*.rs text eol=lf
-*.toml text eol=lf

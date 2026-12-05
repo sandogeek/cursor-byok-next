@@ -46,15 +46,15 @@ pub struct CallRecord {
     pub conversation_id: String,
     /// Provider call index inside the run.
     pub provider_call_index: i64,
-    /// Stable plugin model id.
+    /// Stable provider model id.
     pub model_hash: Option<String>,
-    /// Provider family, such as `"plugin"`.
+    /// Provider family, such as `"custom"`.
     pub provider_type: String,
-    /// Plugin URL used for attribution.
+    /// Provider URL used for attribution.
     pub provider_url: String,
-    /// Request family, such as `"plugin"`.
+    /// Request family, such as `"custom"`.
     pub request_type: String,
-    /// Plugin URL used for the request.
+    /// Provider URL used for the request.
     pub request_url: String,
     /// Upstream model id.
     pub model_id: String,

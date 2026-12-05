@@ -106,7 +106,7 @@
   "capabilities": {
     "application": true,
     "clipboard": true,
-    "host": ["cursor.*", "plugins.*", "calls.*", "desktop.*", "models.*", "providers.*"],
+    "host": ["cursor.*", "calls.*", "desktop.*", "models.*", "providers.*"],
     "statusBar": true,
     "openUrl": { "schemes": ["http", "https"] }
   }
