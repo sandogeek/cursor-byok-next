@@ -1,9 +1,5 @@
 # AGENTS.md
-
-当前目标：
-- 逐步移植 cursor-byok 到 nsh 版本，产物名为 **Cursor-BYOK-Next**
-- 不做 engine 部分，只做 agent local loop
-- 当前仍是 beta：不考虑向后兼容。破坏性改动直接改，不写兼容层、旧路径回退、数据迁移或双份默认值；旧的配置/CA/数据库需要重建就重建。
+当前仍是 beta：不考虑向后兼容。破坏性改动直接改，不写兼容层、旧路径回退、数据迁移或双份默认值；旧的配置/CA/数据库需要重建就重建。
 
 ## 仓库结构
 
@@ -157,20 +153,3 @@ nsh package --target macos
   - `field-leak` & `shallow-module`：追问这些字段与公开函数为何存在、调用模式是什么，将实现细节整体收敛在窄接口之后，而非逐个打补丁。
   - 较大的结构调整前，先画架构对照图说明重构前后的边界变化。
 
-## 当前进度
-
-- [x] 让 Cursor 走本地：`harness/`（见 `apps/desktop/docs/CURSOR_TAKEOVER.md`）
-- [x] 协议提取器：`crates/cursor-protocol-extractor/`（见 `apps/desktop/docs/PROTOCOL_EXTRACTOR.md`）
-- [x] 协议调试器：`crates/cursor-capture/`（见 `apps/desktop/docs/CURSOR_CAPTURE.md`）；桌面可选 feature `cursor-capture` 把同一套存储和 `/__debuger__/` 编进 backend
-- [x] 接管页 UI（`src/ui/` + `src/screens/Cursor.tsx`）
-- [x] Magpie 插件目录（`src/plugins/` + `src/screens/Plugins.tsx`，见 `apps/desktop/docs/PLUGIN_CATALOG.md`）
-- [x] 插件配置页卡片网格 + 插件自管业务页面（`plugins.card.meta` + `plugin.business` 桥，见 `apps/desktop/docs/PLUGIN_CARD_UI.md`、`PLUGIN_DECLARATIVE_UI.md` §5.3）
-- [x] 界面语言（`locales/` + `nsh/i18n`，见 `apps/desktop/docs/I18N.md`）
-- [ ] 协议字段分析（`docs/protocol/`）
-- [x] local loop 服务端接入（`set_backend_addr`）：只做 `InferenceService/RunInferenceSSE` + `BidiService/BidiAppend`；`AgentService/Run*` 属 backend loop，不接管（见 `docs/protocol/cursor-agent-loop-routing.md`、`apps/desktop/docs/LOCAL_LOOP.md`）
-- [x] 把 Magpie 模型广告给 Cursor picker
-- [x] 模型调用 / 调用记录（见 `apps/desktop/docs/MODEL_CALLS.md`）
-- [x] 插件协议适配器下沉 Rust（见 `apps/desktop/docs/PLUGIN_PROTOCOL_ADAPTERS.md`）
-- [x] 系统设置页（见 `apps/desktop/docs/SYSTEM_SETTINGS.md`）
-- [x] GitHub 配置与发布线：`.github/`（CI / 发布 / 脚本 / 模板 / dependabot）+ 应用内更新检查（见 `apps/desktop/docs/GITHUB_CI.md`）
-- [x] 内嵌插件进程内 QuickJS VM：`plugins/vm/`（loader/globals/timers/native/collector/runtime），构建期 oxc 去 TS，无外部运行时、子进程或临时模块目录（见 `apps/desktop/docs/PLUGIN_RUNTIME_VM.md`）。
