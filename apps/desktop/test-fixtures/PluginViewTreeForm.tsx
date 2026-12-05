@@ -1,20 +1,13 @@
 import { host, mount, signal, View } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { restoreLocale } from "../src/screens/Language";
-import { applyPatch, type PatchOp, type ViewNode } from "../src/ui/pluginViewProtocol";
+import { type ViewNode } from "../src/ui/pluginViewProtocol";
 import { PluginViewTree } from "../src/ui/PluginViewTree";
 
 const tree = signal<ViewNode | null>(null);
 
 host.on("tree.render", (next: unknown) => {
   tree.set(next as ViewNode | null);
-});
-
-host.on("tree.patch", (ops: unknown) => {
-  const current = tree();
-  if (current) {
-    tree.set(applyPatch(current, ops as PatchOp[]));
-  }
 });
 
 function TestFormHost() {

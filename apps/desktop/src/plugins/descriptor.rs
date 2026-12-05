@@ -162,11 +162,7 @@ pub struct ResourceDefinition {
     pub can_remove: bool,
 }
 
-/// One "add a resource" flow. `fields` belongs to [`AddMethodKind::Form`] and
-/// is empty for every other kind; `callback` is the OAuth redirect the host
-/// listens on. The two extra kinds the SDK declares (`oauth2.0` and
-/// `oauth2.authorization-code`) are rejected at load time, so only `form`
-/// reaches this struct today.
+/// One "add a resource" flow. Only [`AddMethodKind::Form`] is accepted.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AddMethodDefinition {
@@ -176,8 +172,6 @@ pub struct AddMethodDefinition {
     pub display_name: LocalizedText,
     #[serde(default)]
     pub description: LocalizedText,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub callback: Option<OAuthCallbackDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<FormFieldDefinition>,
 }
@@ -235,15 +229,6 @@ pub struct FormFieldDefinition {
     pub required: bool,
     #[serde(default)]
     pub placeholder: LocalizedText,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct OAuthCallbackDefinition {
-    #[serde(default)]
-    pub port: Option<u16>,
-    #[serde(default)]
-    pub path: Option<String>,
 }
 
 pub const FORM_ADD_METHOD: &str = "form";

@@ -1,7 +1,7 @@
 # 移植记录：插件模型目录（Magpie）
 
 上游实现：`cursor-byok/server/src/plugin/` + `server/plugins/build-in/magpie/`。
-本移植：`apps/desktop/src/plugins/` + `apps/desktop/plugins/build-in/magpie/` + `src/screens/Plugins.tsx`。
+本移植：`apps/desktop/src/plugins/` + `crates/builtin-magpie/` + `src/screens/Plugins.tsx`。
 
 范围只有一件事：**让 Magpie 网关的实时模型目录出现在本应用的插件配置页**。不接入 Cursor `AvailableModels` / `GetUsableModels`，不实现 `provider.invoke` 调用，不在核心 UI 内置通用模型增删改。
 
@@ -21,14 +21,14 @@ cursor-byok/server/src/plugin/              apps/desktop/src/plugins/
 ├── descriptor.rs   稳定 ID / 投影            ├── descriptor.rs    稳定 ID / 投影
 ├── manifest.rs     plugin.json               ├── manifest.rs      plugin.json
 ├── protocol.rs     JSONL 消息                ├── protocol.rs      JSONL 消息
-├── builtin.rs      预装内置插件              ├── builtin.rs       JS 静态模块表，不写盘
-└── sdk/            Deno import map           └── sdk/             QuickJS 静态模块映射
+├── builtin.rs      预装内置插件              ├── catalog/install.rs 随附 `.byokplugin` 播种到安装目录
+└── sdk/            Deno import map           └── sdk/             QuickJS 静态模块映射（oxc 编进二进制）
     ├── plugin.ts / model.ts / resource.ts
     ├── collect.ts / worker.ts
     （`:protocol/*` 已删除，见 PLUGIN_PROTOCOL_ADAPTERS.md）
 
-cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie/
-├── plugin.json / main.ts / catalog.ts / resources.ts / provider.ts
+cursor-byok/server/plugins/build-in/magpie/ crates/builtin-magpie/
+├── plugin.json / magpie/*.ts / ui/App.tsx    打包为 `.byokplugin`，首次启动解包到数据目录
 └── magpie_test.ts                            生产解析与表单由 QuickJS 集成测试覆盖
 ```
 
@@ -50,9 +50,9 @@ cursor-byok/server/plugins/build-in/magpie/ apps/desktop/plugins/build-in/magpie
 | 2 | UI 交付 | React 插件页渲染在宿主 TSX | 插件声明 `gateways` View 并自带业务 UI；宿主 `Plugins.tsx` 只有卡片，`PluginView` 渲染插件发来的声明式树 | 页面归属插件；宿主不再维护第二套资源/目录表单，入口由 manifest 决定 |
 | 3 | 能力范围 | `models.list` + `provider.invoke` + OAuth/import | form 添加、present、remove、`models.list`、invoke | invoke 接到 `LOCAL_LOOP.md`；协议适配器见 `PLUGIN_PROTOCOL_ADAPTERS.md` |
 | 4 | 模型广告 | 追加到 Cursor AvailableModels | 本步只在插件页展示 | 广告接到 `LOCAL_LOOP.md` |
-| 5 | 运行时安装 | 下载/校验 Deno | 无安装步骤 | 引擎静态链接，模块在构建期编译内嵌 |
+| 5 | 运行时安装 | 下载/校验 Deno | 无外部运行时；Magpie 以 `.byokplugin` 播种到安装目录 | 引擎静态链接；插件包落盘，SDK 模块在构建期编译内嵌 |
 | 6 | SDK 协议 helper | Deno import map 含 openai/anthropic | 已删除；`context.protocol.stream` 走 Rust 适配器 | 见 `PLUGIN_PROTOCOL_ADAPTERS.md` |
-| 7 | 内置插件加载 | 从安装目录发现插件 | JS 静态模块表；collector / worker 各独立 VM | 只执行内嵌模块，不写盘、不扫描安装目录 |
+| 7 | 内置插件加载 | 从安装目录发现插件 | 随附包播种后按安装目录加载；SDK 仍是静态模块表 | Magpie 源码与 UI bundle 在包内，不把 Magpie TS 静态嵌入 worker；SDK specifier 只走表 |
 | 8 | 失败反馈 | 通用插件错误 | 按资源保留旧目录和失败信息；存储读失败单独提示；错误文案由宿主措辞，不回显网关响应体 | 让用户区分离线、未配置与本地存储故障；措辞只有一份，见 #18 |
 | 9 | 插件源类型检查 | 桌面端单独 `tsconfig.node.json`，`include: ["plugins/**/*.ts"]` | 应用 `tsconfig.json` 纳入 `plugins/**` 并映射五个 SDK specifier（含 `:host`） | NSH 应用只有一份 tsconfig；插件源不再落在任何 TS 工程外，编辑器与 `tsc` 才能解析 `cursor-byok-next:*` |
 | 10 | `import` / `actions` 能力 | 资源定义携带导入与动作描述，SDK worker 有 `import.parse` / `resource.action` | 三处一起删除：`ResourceDefinition` 字段、`sdk/plugin.ts` 的 `__descriptor` 输出、`sdk/worker.ts` 的两个 method | beta 不做向后兼容：宿主没有执行路径，保留类型与字段只会让插件以为导入和动作可用。重新移植时按 `resource.ts`/`plugin.ts`/`worker.ts`/`descriptor.rs` 四层一起补 |

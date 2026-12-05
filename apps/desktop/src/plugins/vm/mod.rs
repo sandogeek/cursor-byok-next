@@ -11,7 +11,6 @@ mod timers;
 pub(in crate::plugins) use allocator::HeapAllocator;
 pub(super) use collect::collect;
 pub(in crate::plugins) use globals::install as install_globals;
-pub(in crate::plugins) use runtime::charged_now;
 pub(super) use runtime::{Session, spawn};
 pub(in crate::plugins) use timers::Timers;
 

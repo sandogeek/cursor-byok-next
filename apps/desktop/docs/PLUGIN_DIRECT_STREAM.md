@@ -1,3 +1,20 @@
+# 未落地：先选定方案 A 或 B
+
+本文件是候选设计，**不要实现**。
+
+必须先在下面两条路之间做出选择：
+
+| | 方案 A | 方案 B |
+|---|---|---|
+| 推理 | 继续走插件 VM：`provider.invoke` → `context.protocol.stream` | Rust 直连适配器，绕过 QuickJS |
+| 目录 | 继续走 JS `models.list` + CatalogCache **15s TTL** | Rust 拉 catalog；刷新不能只靠删 TTL |
+| 若单独落地本文件 | 会掏空后台 VM（推理不再进 JS） | 见下 |
+| 若只删 TTL | HTTP 网关 catalog 不再自动过期刷新，picker 会停在旧列表 | 必须另接刷新（推送 / 强制 / 周期），不能只删时钟 |
+
+选定前本仓库保持现状：JS catalog / invoke + 15s TTL。不要把本文件当施工单。
+
+---
+
 # 计划：插件模型调用直连（绕过 QuickJS）
 
 状态：设计已收敛（grill 会话 4 轮），未实现。

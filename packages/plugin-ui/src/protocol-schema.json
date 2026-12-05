@@ -1,0 +1,126 @@
+{
+  "limits": {
+    "maxStringPropBytes": 4096,
+    "maxTextNodeBytes": 16384,
+    "maxTreeBytes": 262144,
+    "maxTreeNodes": 2000,
+    "maxTreeDepth": 32
+  },
+  "nodes": {
+    "Stack": {
+      "events": [],
+      "props": {
+        "direction": { "kind": "enum", "values": ["row", "column"] },
+        "gap": { "kind": "enum", "values": ["none", "xs", "sm", "md", "lg"] },
+        "align": { "kind": "enum", "values": ["start", "center", "end", "stretch"] },
+        "justify": { "kind": "enum", "values": ["start", "center", "end", "between"] },
+        "wrap": { "kind": "boolean" },
+        "padding": { "kind": "enum", "values": ["none", "sm", "md", "lg"] },
+        "surface": { "kind": "enum", "values": ["none", "card", "inset"] }
+      }
+    },
+    "Text": {
+      "events": [],
+      "props": {
+        "variant": { "kind": "enum", "values": ["body", "caption", "title", "mono"] },
+        "tone": { "kind": "enum", "values": ["default", "muted", "success", "warning", "destructive"] },
+        "selectable": { "kind": "boolean" },
+        "role": { "kind": "enum", "values": ["header", "alert"] }
+      }
+    },
+    "Button": {
+      "events": ["onPress"],
+      "props": {
+        "label": { "kind": "string" },
+        "variant": { "kind": "enum", "values": ["primary", "secondary", "ghost"] },
+        "size": { "kind": "enum", "values": ["sm", "md"] },
+        "disabled": { "kind": "boolean" },
+        "loading": { "kind": "boolean" },
+        "submit": { "kind": "boolean" },
+        "testID": { "kind": "string" }
+      }
+    },
+    "Input": {
+      "events": ["onChange", "onSubmit"],
+      "props": {
+        "value": { "kind": "string" },
+        "placeholder": { "kind": "string" },
+        "secret": { "kind": "boolean" },
+        "disabled": { "kind": "boolean" },
+        "keyboardType": { "kind": "enum", "values": ["default", "url"] },
+        "name": { "kind": "string" },
+        "testID": { "kind": "string" }
+      }
+    },
+    "Select": {
+      "events": ["onChange"],
+      "props": {
+        "value": { "kind": "string" },
+        "options": { "kind": "selectOptions" },
+        "label": { "kind": "string" },
+        "disabled": { "kind": "boolean" },
+        "name": { "kind": "string" },
+        "testID": { "kind": "string" }
+      }
+    },
+    "Switch": {
+      "events": ["onChange"],
+      "props": {
+        "value": { "kind": "boolean" },
+        "label": { "kind": "string" },
+        "disabled": { "kind": "boolean" },
+        "name": { "kind": "string" },
+        "testID": { "kind": "string" }
+      }
+    },
+    "List": {
+      "events": [],
+      "props": {
+        "emptyText": { "kind": "string" }
+      }
+    },
+    "ListItem": {
+      "events": ["onPress"],
+      "props": {
+        "title": { "kind": "string" },
+        "subtitle": { "kind": "string" },
+        "accessory": { "kind": "string" },
+        "disabled": { "kind": "boolean" }
+      }
+    },
+    "Form": {
+      "events": ["onSubmit"],
+      "props": {
+        "gap": { "kind": "enum", "values": ["none", "xs", "sm", "md", "lg"] }
+      }
+    },
+    "Field": {
+      "events": [],
+      "props": {
+        "label": { "kind": "string" },
+        "hint": { "kind": "string" },
+        "error": { "kind": "string" }
+      }
+    },
+    "Badge": {
+      "events": [],
+      "props": {
+        "label": { "kind": "string" },
+        "tone": { "kind": "enum", "values": ["neutral", "success", "warning"] }
+      }
+    },
+    "Progress": {
+      "events": [],
+      "props": {
+        "value": { "kind": "number" },
+        "label": { "kind": "string" }
+      }
+    },
+    "Divider": {
+      "events": [],
+      "props": {
+        "orientation": { "kind": "enum", "values": ["horizontal", "vertical"] }
+      }
+    }
+  }
+}

@@ -52,71 +52,6 @@ export type ResourceView = {
 };
 
 /**
- * OAuth 2.0 设备码式添加流程。宿主负责绘制 UI、驱动轮询循环
- * (间隔、slow-down 退避、超时判定),并在流程存续期内在内存中持有
- * `session`;插件只实现两次 HTTP 状态转移。
- */
-export type OAuth2AddMethod = {
-  type: "oauth2.0";
-  id: string;
-  displayName: LocalizedText;
-  description?: LocalizedText;
-  begin(context: PluginContext): Promise<OAuth2Begin>;
-  poll(session: JsonValue, context: PluginContext): Promise<OAuth2Poll>;
-};
-
-export type OAuth2Begin = {
-  /** 不透明流程状态(如设备码);永远不会持久化。 */
-  session: JsonValue;
-  userCode: string;
-  verificationUrl: string;
-  verificationUrlComplete?: string;
-  expiresAtMs: number;
-  pollIntervalMs: number;
-};
-
-export type OAuth2Poll =
-  | { status: "pending"; session?: JsonValue }
-  | { status: "slow-down"; session?: JsonValue }
-  | { status: "completed"; resources: ResourceDraft[] }
-  | { status: "denied"; message?: string }
-  | { status: "failed"; message: string };
-
-/** Core 托管浏览器回调、state 与 PKCE 的 OAuth 2.0 授权码流程。 */
-export type OAuth2AuthorizationCodeAddMethod = {
-  type: "oauth2.authorization-code";
-  id: string;
-  displayName: LocalizedText;
-  description?: LocalizedText;
-  /** 仅在上游 OAuth 客户端要求固定 loopback 地址时指定。 */
-  callback?: { port?: number; path?: string };
-  begin(
-    input: {
-      redirectUri: string;
-      state: string;
-      codeChallenge: string;
-    },
-    context: PluginContext,
-  ): Promise<OAuth2AuthorizationCodeBegin>;
-  complete(
-    session: JsonValue,
-    input: {
-      code: string;
-      redirectUri: string;
-      codeVerifier: string;
-    },
-    context: PluginContext,
-  ): Promise<ResourceDraft[]>;
-};
-
-export type OAuth2AuthorizationCodeBegin = {
-  session: JsonValue;
-  authorizationUrl: string;
-  expiresAtMs: number;
-  pollIntervalMs?: number;
-};
-
-/**
  * 表单添加流程。宿主绘制字段并提交;插件只校验并返回 draft,不在未持久化前访问网络。
  * 连通性由随后的 live `models.list` 报告。
  */
@@ -136,7 +71,7 @@ export type FormAddField = {
   placeholder?: LocalizedText;
 };
 
-export type ResourceAddMethod = OAuth2AddMethod | OAuth2AuthorizationCodeAddMethod | FormAddMethod;
+export type ResourceAddMethod = FormAddMethod;
 
 export type ResourceSupport = {
   type: string;

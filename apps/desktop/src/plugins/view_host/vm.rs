@@ -20,16 +20,18 @@ use rquickjs::{
     Context, Ctx, Function, Module, Promise, Runtime, Value,
     loader::{Loader, Resolver},
     module::Declared,
-    promise::PromiseState,
 };
 
 use crate::plugins::{
     Error, Result,
-    vm::{HeapAllocator, Timers, charged_now, install_globals},
+    engine::{
+        EngineLimits, HEAP_BYTES, Interrupt, LimitKind, STACK_BYTES, join_vm_thread, poll_loading,
+    },
+    vm::{HeapAllocator, Timers, install_globals},
 };
 
-pub(crate) const VIEW_HEAP_BYTES: usize = 64 << 20;
-pub(crate) const VIEW_STACK_BYTES: usize = 512 * 1024;
+pub(crate) const VIEW_HEAP_BYTES: usize = HEAP_BYTES;
+pub(crate) const VIEW_STACK_BYTES: usize = STACK_BYTES;
 pub(crate) const VIEW_LOAD_BUDGET: Duration = Duration::from_secs(10);
 pub(crate) const VIEW_CALL_BUDGET: Duration = Duration::from_secs(2);
 pub(crate) const CLOSE_BUDGET: Duration = Duration::from_millis(500);
@@ -123,15 +125,7 @@ impl Drop for UiVmHandle {
         if !self.closing.load(Ordering::Acquire) {
             self.force_stop.store(true, Ordering::Release);
         }
-        if let Some(thread) = self.thread.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn_blocking(move || {
-                    let _ = thread.join();
-                });
-            } else {
-                let _ = thread.join();
-            }
-        }
+        join_vm_thread(self.thread.take());
     }
 }
 
@@ -257,29 +251,9 @@ fn run_ui_vm(
         DenyLoader(Rc::clone(&denied_import)),
     );
 
-    let deadline = Rc::new(Cell::new(Duration::MAX));
-    let fatal = Arc::new(AtomicBool::new(false));
-    rt.set_interrupt_handler(Some(Box::new({
-        let force_stop = Arc::clone(force_stop);
-        let deadline = Rc::clone(&deadline);
-        let fatal = Arc::clone(&fatal);
-        let exhausted = Arc::clone(&exhausted);
-        move || {
-            let hit = force_stop.load(Ordering::Acquire)
-                || exhausted.load(Ordering::Acquire)
-                || charged_now() >= deadline.get();
-            if hit {
-                fatal.store(true, Ordering::Release);
-            }
-            hit
-        }
-    })));
-
-    let limits = VmLimits {
-        force_stop,
-        fatal: &fatal,
-        exhausted: &exhausted,
-    };
+    let interrupt = Interrupt::new(Arc::clone(force_stop), exhausted);
+    interrupt.install(&rt);
+    let limits = interrupt.limits(LimitKind::Ui);
 
     let context = Context::full(&rt).map_err(|_| vm_err("UI VM context init failed"))?;
     let outcome = context.with(|ctx| -> Result<()> {
@@ -292,7 +266,7 @@ fn run_ui_vm(
             .map_err(|err| extract_ctx_error(&ctx, &err, "UI VM bridge install failed"))?;
 
         let run_result = (|| -> Result<()> {
-            deadline.set(charged_now().saturating_add(VIEW_LOAD_BUDGET));
+            interrupt.set_budget(VIEW_LOAD_BUDGET);
             let load_started = Instant::now();
             let promise = Module::evaluate(ctx.clone(), "ui/bundle.js", code).map_err(|err| {
                 if let Some(specifier) = denied_import.borrow().as_deref() {
@@ -307,19 +281,28 @@ fn run_ui_vm(
             loop {
                 if !ready {
                     limits.check()?;
-                    deadline.set(charged_now().saturating_add(VIEW_LOAD_BUDGET));
-                    if poll_loading(&ctx, &promise, load_started, &limits)? {
+                    interrupt.set_budget(VIEW_LOAD_BUDGET);
+                    if poll_loading(
+                        &ctx,
+                        &promise,
+                        load_started,
+                        VIEW_LOAD_BUDGET,
+                        &limits,
+                        "plugin UI module loading timed out",
+                        "plugin UI module evaluation rejected",
+                    )? {
                         ready = true;
                         (callbacks.on_ready)();
                     }
                 }
                 limits.check()?;
-                deadline.set(Duration::MAX);
+                interrupt.clear_budget();
 
                 if ready {
                     match receiver.recv_timeout(timers.wait()) {
                         Ok(inbound) => {
-                            if handle_inbound(&ctx, &state, &timers, inbound, &deadline, &limits)? {
+                            if handle_inbound(&ctx, &state, &timers, inbound, &interrupt, &limits)?
+                            {
                                 return Ok(());
                             }
                         }
@@ -328,14 +311,14 @@ fn run_ui_vm(
                     }
                 } else {
                     while let Ok(inbound) = receiver.try_recv() {
-                        if handle_inbound(&ctx, &state, &timers, inbound, &deadline, &limits)? {
+                        if handle_inbound(&ctx, &state, &timers, inbound, &interrupt, &limits)? {
                             return Ok(());
                         }
                     }
                     std::thread::sleep(timers.wait());
                 }
 
-                deadline.set(charged_now().saturating_add(VIEW_CALL_BUDGET));
+                interrupt.set_budget(VIEW_CALL_BUDGET);
                 limits.drain_jobs(&ctx)?;
                 timers
                     .run()
@@ -423,50 +406,22 @@ fn install_bridge_globals<'js>(
     Ok(state)
 }
 
-struct VmLimits<'a> {
-    force_stop: &'a AtomicBool,
-    fatal: &'a AtomicBool,
-    exhausted: &'a AtomicBool,
-}
-
-impl VmLimits<'_> {
-    fn check(&self) -> Result<()> {
-        if self.force_stop.load(Ordering::Acquire) {
-            return Err(Error::Cancelled);
-        }
-        if self.exhausted.load(Ordering::Acquire) {
-            return Err(vm_err("plugin UI memory limit exceeded"));
-        }
-        if self.fatal.load(Ordering::Acquire) {
-            return Err(vm_err("plugin UI CPU time budget exceeded"));
-        }
-        Ok(())
-    }
-
-    fn drain_jobs(&self, ctx: &Ctx<'_>) -> Result<()> {
-        while ctx.execute_pending_job() {
-            self.check()?;
-        }
-        self.check()
-    }
-}
-
 fn handle_inbound<'js>(
     ctx: &Ctx<'js>,
     state: &ViewVmState<'js>,
     timers: &Timers<'_>,
     inbound: VmInbound,
-    deadline: &Cell<Duration>,
-    limits: &VmLimits<'_>,
+    interrupt: &Interrupt,
+    limits: &EngineLimits<'_>,
 ) -> Result<bool> {
     match inbound {
         VmInbound::Frame(frame_json) => {
-            deadline.set(charged_now().saturating_add(VIEW_CALL_BUDGET));
+            interrupt.set_budget(VIEW_CALL_BUDGET);
             deliver_to_listeners(ctx, state, &frame_json, limits)?;
             Ok(false)
         }
         VmInbound::CallReply { id, result } => {
-            deadline.set(charged_now().saturating_add(VIEW_CALL_BUDGET));
+            interrupt.set_budget(VIEW_CALL_BUDGET);
             if let Some(pending) = state.waiting.borrow_mut().remove(&id) {
                 match result {
                     Ok(payload_json) => {
@@ -496,7 +451,7 @@ fn handle_inbound<'js>(
         }
         VmInbound::Close { view_id } => {
             let close_wall_deadline = Instant::now() + CLOSE_BUDGET;
-            deadline.set(charged_now().saturating_add(CLOSE_BUDGET));
+            interrupt.set_budget(CLOSE_BUDGET);
             let closed_frame = serde_json::json!({
                 "type": "ui.closed",
                 "viewId": view_id,
@@ -513,7 +468,7 @@ fn deliver_to_listeners<'js>(
     ctx: &Ctx<'js>,
     state: &ViewVmState<'js>,
     frame_json: &str,
-    limits: &VmLimits<'_>,
+    limits: &EngineLimits<'_>,
 ) -> Result<()> {
     let fns: Vec<Function<'js>> = state.listeners.borrow().values().cloned().collect();
     for listener in fns {
@@ -529,7 +484,7 @@ fn drain_close_timers(
     ctx: &Ctx<'_>,
     timers: &Timers<'_>,
     close_wall_deadline: Instant,
-    limits: &VmLimits<'_>,
+    limits: &EngineLimits<'_>,
 ) -> Result<()> {
     // Allow React ConcurrentRoot unmount and useEffect cleanup (scheduled via
     // setTimeout(..., 0), clamped to 1 ms in Timers) to finish within CLOSE_BUDGET
@@ -555,27 +510,6 @@ fn drain_close_timers(
             .run()
             .map_err(|err| extract_ctx_error(ctx, &err, "plugin UI timer failed"))?;
         limits.drain_jobs(ctx)?;
-    }
-}
-
-fn poll_loading(
-    ctx: &Ctx<'_>,
-    promise: &Promise<'_>,
-    started: Instant,
-    limits: &VmLimits<'_>,
-) -> Result<bool> {
-    if started.elapsed() > VIEW_LOAD_BUDGET && promise.state() == PromiseState::Pending {
-        return Err(vm_err("plugin UI module loading timed out"));
-    }
-    limits.drain_jobs(ctx)?;
-    match promise.state() {
-        PromiseState::Rejected => {
-            let _ = promise.result::<Value<'_>>();
-            let _ = ctx.catch();
-            Err(vm_err("plugin UI module evaluation rejected"))
-        }
-        PromiseState::Resolved => Ok(true),
-        PromiseState::Pending => Ok(false),
     }
 }
 

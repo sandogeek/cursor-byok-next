@@ -1,6 +1,6 @@
 # 内置 Magpie 的源码与 UI bundle 归属
 
-状态：**已实施**（2026-11-28，声明式 UI `esbuild` 管线；2026-11-29 业务页面归插件，Magpie 0.4.0 声明 `gateways` View；2026-11-30 0.4.1 修正 View 读取资源 `state.status`；2026-12-04 0.4.2 已连接网关始终可移除）。
+状态：**已实施**（2026-11-28，声明式 UI `esbuild` 管线；2026-11-29 业务页面归插件，Magpie 0.4.0 声明 `gateways` View；2026-11-30 0.4.1 修正 View 读取资源 `state.status`；2026-12-04 0.4.2 已连接网关始终可移除；2026-12-05 0.4.3 表单消费 `connect.fields`，URL 校验只走 Magpie `submit`）。
 
 `crates/builtin-magpie/` 拥有 Magpie 源码、打包逻辑和嵌入宿主的 `.byokplugin`。`apps/desktop/` 只消费内置包，不再负责编译 Magpie。UI 改为基于 `@cursor-byok/plugin-ui`（`jsxImportSource: "@cursor-byok/plugin-ui"`）编写 React TSX，经 `tsc --noEmit` 与 `esbuild`（production ESM，`NODE_ENV="production"`）生成 `ui/dist/bundle.js`，打包成品与 `dist/` 不进 git。
 
@@ -21,8 +21,8 @@ crates/builtin-magpie/             内置插件源码与发行包
 ├── src/lib.rs                    导出 BUNDLED_PLUGINS、BundledPlugin、BundledPluginVersion
 ├── src/compile.rs                构建期 TS 擦除（由 build.rs 与 tests/compile.rs 通过 #[path] 复用）
 ├── tests/compile.rs              迁入原有三个编译测试 + 包布局/哈希校验/release 核对测试
-├── plugin.json                   插件身份、版本（0.4.2）、`gateways` View 与卡片 action
-├── hashes.json                   经发布包核实的逐文件哈希（保留 0.2.0 / 0.3.0 / 0.4.0 / 0.4.1 / 0.4.2），只读入库
+├── plugin.json                   插件身份、版本（0.4.3）、`gateways` View 与卡片 action
+├── hashes.json                   经发布包核实的逐文件哈希（保留 0.2.0 / 0.3.0 / 0.4.0 / 0.4.1 / 0.4.2 / 0.4.3），只读入库
 ├── assets/magpie.svg             插件图标
 ├── magpie/                       后台 main/catalog/provider/resources.ts、globals.d.ts 与独立 tsconfig.json
 └── ui/                           声明式 React TSX（jsxImportSource: @cursor-byok/plugin-ui）、tsconfig.json、dist/（被忽略）

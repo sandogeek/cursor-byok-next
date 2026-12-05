@@ -1,10 +1,8 @@
 # Plugin runtime: isolated QuickJS VMs
 
-The embedded Magpie plugin runs inside the application, with one dedicated OS
-thread and an independent QuickJS runtime per active plugin. It never runs in
-NSH's UI VM. There is no plugin subprocess, downloaded runtime, runtime workspace,
-filesystem module loader, installation scan, market, import action, or migration
-of old plugin installations.
+The embedded Magpie **SDK** (`cursor-byok-next:plugin` / `:provider` / `:model` / `:resource` / `:host`) is oxc-compiled into the binary as a static module table. Magpie itself is a packaged `.byokplugin` that the catalog seeds onto disk (`~/.cursor-byok-next/plugins/`) and loads from the install tree; UI bundles are read with `catalog::read_package_text`. There is no plugin subprocess, downloaded runtime, filesystem module loader for SDK specifiers, market, import action, or migration of old plugin installations.
+
+Plugin worker VMs and UI VMs share one engine base in `plugins/engine.rs` (`Interrupt` / `EngineLimits` / `join_vm_thread` / `poll_loading`). Each still has its own OS thread, heap, and globals: the worker gets `fetch`/`protocol.stream`; the UI VM does not.
 
 ## Module map
 
@@ -12,8 +10,8 @@ of old plugin installations.
 | --- | --- |
 | TypeScript evaluation in an external executable | `plugin_compile.rs` (build time), `vm/runtime.rs` (runtime) |
 | `definition.rs`, temporary SDK/workspace, cleanup | `vm/collect.rs`: fresh in-memory collector VM |
-| `builtin.rs` source materialization | generated static module table; embedded manifest/icon |
-| `catalog.rs` path discovery | embedded manifest, module-id lookup, existing descriptor validation |
+| `builtin.rs` source materialization | bundled `.byokplugin` seeded to the install dir; SDK remains a generated static module table |
+| `catalog.rs` path discovery | installed package scan + bundled Magpie seed; SDK specifiers stay table-only |
 | child stdin/stdout and stderr readers | `worker.rs` session orchestration; VM channel reader |
 | capability frames and response multiplexer | `vm/natives.rs`, `vm/host_module.rs`, `sdk/host.ts` |
 | runtime global objects | `vm/globals.rs`, `vm/timers.rs` |
@@ -101,9 +99,9 @@ Catalog failures retain old cached models, with only host-observed status shown.
 ## Transport and shutdown
 
 Host → VM: complete JSON `request` or `cancel` frames. VM → host: complete JSON
-`result` or `event` frames. Field names and ordering remain stable. Legacy
-`host_call` samples can still be parsed for diagnostics, but received production
-frames are rejected and never dispatched to the host.
+`result` or `event` frames. Field names and ordering remain stable. A leftover
+`host_call` frame fails serde parse and stops the session; the enum no longer
+has a `HostCall` variant.
 
 The request queue holds 32 frames. VM output holds at most 4096 frames, each
 limited to 16 MiB; a saturated/oversized output is fatal instead of blocking the

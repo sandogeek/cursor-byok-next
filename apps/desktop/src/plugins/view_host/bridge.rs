@@ -202,7 +202,6 @@ struct ActiveViewSession {
     outbound: Arc<OutboundQueue>,
     validated: Arc<Mutex<ValidatedViewState>>,
     vm: Option<UiVmHandle>,
-    vm_force_stop: Arc<AtomicBool>,
 }
 
 impl ActiveViewSession {
@@ -464,7 +463,6 @@ impl PluginViewRegistry {
             outbound,
             validated,
             vm: Some(vm_handle),
-            vm_force_stop,
         });
 
         Ok(session_id)
@@ -533,55 +531,6 @@ impl PluginViewRegistry {
         .to_string();
         if let Some(vm) = &active.vm {
             vm.send(VmInbound::Frame(frame));
-        }
-    }
-
-    pub(crate) fn request_resync(&self, session_id: &str) {
-        let Some(plugin_id) = self.session_index.lock().get(session_id).cloned() else {
-            return;
-        };
-        let states = self.states.lock();
-        let Some(active) = states.get(&plugin_id).and_then(|s| s.active.as_ref()) else {
-            return;
-        };
-        if active.session_id != session_id || active.cancel.is_cancelled() {
-            return;
-        }
-        let outcome = active.validated.lock().request_frontend_resync();
-        if let FrameOutcome::Resync {
-            expected_rev,
-            message,
-            fatal,
-        } = outcome
-        {
-            if fatal {
-                let err_frame = json!({
-                    "type": "error",
-                    "message": message,
-                    "fatal": true,
-                })
-                .to_string();
-                if matches!(active.outbound.push(err_frame), PushOutcome::Overflowed) {
-                    let vm_tx = active.vm.as_ref().map(UiVmHandle::clone_sender);
-                    abort_session_on_overflow(
-                        &plugin_id,
-                        &active.view_id,
-                        &active.cancel,
-                        &active.vm_force_stop,
-                        vm_tx.as_ref(),
-                    );
-                }
-                return;
-            }
-            let resync_frame = json!({
-                "type": "ui.resync",
-                "viewId": active.view_id,
-                "expectedRev": expected_rev,
-            })
-            .to_string();
-            if let Some(vm) = &active.vm {
-                vm.send(VmInbound::Frame(resync_frame));
-            }
         }
     }
 
@@ -843,30 +792,15 @@ fn make_callbacks(ctx: &BridgeContext) -> VmCallbacks {
             FrameOutcome::Forward(frame) => {
                 ui_ctx.push_host(frame);
             }
-            FrameOutcome::Resync {
-                expected_rev,
-                message,
-                fatal,
-            } => {
+            FrameOutcome::Reject { message, fatal } => {
                 tracing::warn!(
                     target: "plugin_bridge",
                     plugin_id = %ui_ctx.manifest.id,
                     view_id = %ui_ctx.view_id,
-                    expected_rev,
                     reason = %message,
-                    "plugin view frame rejected; requesting resync"
+                    fatal,
+                    "plugin view frame rejected"
                 );
-                let resync_frame = json!({
-                    "type": "ui.resync",
-                    "viewId": ui_ctx.view_id,
-                    "expectedRev": expected_rev,
-                })
-                .to_string();
-                if !ui_ctx.cancel.is_cancelled()
-                    && let Some(vm_tx) = ui_ctx.vm_tx.get()
-                {
-                    let _ = vm_tx.send(VmInbound::Frame(resync_frame));
-                }
                 if fatal {
                     ui_ctx.push_host(
                         json!({

@@ -33,59 +33,25 @@ async function* streamLines(requestId: string, streamId: string): AsyncGenerator
       const chunk = await unwrapHostCall<{
         lines: string[];
         done: boolean;
-      }>(host.streamRead(requestId, streamId));
+      }>(host.streamRead(requestId, JSON.stringify({ streamId })));
       for (const line of chunk.lines) yield line;
       if (chunk.done) return;
     }
   } finally {
-    void unwrapHostCall<void>(host.streamClose(requestId, streamId), false).catch(() => undefined);
+    void unwrapHostCall<void>(host.streamClose(requestId, JSON.stringify({ streamId })), false).catch(() => undefined);
   }
-}
-
-const B64_ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i] ?? 0;
-    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
-    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
-    const triple = (a << 16) | (b << 8) | c;
-    out += B64_ALPHA[(triple >> 18) & 63];
-    out += B64_ALPHA[(triple >> 12) & 63];
-    out += i + 1 < bytes.length ? B64_ALPHA[(triple >> 6) & 63] : "=";
-    out += i + 2 < bytes.length ? B64_ALPHA[triple & 63] : "=";
-  }
-  return out;
-}
-
-function base64ToBytes(encoded: string): Uint8Array {
-  const clean = encoded.replace(/=+$/, "");
-  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
-  let offset = 0;
-  for (let i = 0; i < clean.length; i += 4) {
-    const c1 = B64_ALPHA.indexOf(clean[i] ?? "A");
-    const c2 = B64_ALPHA.indexOf(clean[i + 1] ?? "A");
-    const c3 = i + 2 < clean.length ? B64_ALPHA.indexOf(clean[i + 2]!) : 0;
-    const c4 = i + 3 < clean.length ? B64_ALPHA.indexOf(clean[i + 3]!) : 0;
-    const triple = (c1 << 18) | (c2 << 12) | (c3 << 6) | c4;
-    out[offset++] = (triple >> 16) & 0xff;
-    if (i + 2 < clean.length) out[offset++] = (triple >> 8) & 0xff;
-    if (i + 3 < clean.length) out[offset++] = triple & 0xff;
-  }
-  return out.subarray(0, offset);
 }
 
 function contextFor(requestId: string, signal: AbortSignal): PluginContext {
   return {
     network: {
-      fetch: (url, init = {}) => unwrapHostCall(host.fetch(requestId, url, JSON.stringify(init))),
+      fetch: (url, init = {}) => unwrapHostCall(host.fetch(requestId, JSON.stringify({ ...init, url }))),
       stream: async (url, init = {}): Promise<NetworkEventStream> => {
         const opened = await unwrapHostCall<{
           streamId: string;
           status: number;
           headers: Record<string, string>;
-        }>(host.streamOpen(requestId, url, JSON.stringify(init)));
+        }>(host.streamOpen(requestId, JSON.stringify({ ...init, url })));
         return {
           status: opened.status,
           headers: opened.headers,
@@ -98,20 +64,7 @@ function contextFor(requestId: string, signal: AbortSignal): PluginContext {
     },
     view: {
       emit: (event, payload = null) =>
-        unwrapHostCall(host.viewEmit(requestId, event, JSON.stringify(payload)), false),
-    },
-    fs: {
-      readText: (path) => unwrapHostCall<string>(host.fsReadText(requestId, path)),
-      writeText: (path, content) =>
-        unwrapHostCall<void>(host.fsWriteText(requestId, path, content), false),
-      readBytes: async (path) =>
-        base64ToBytes(await unwrapHostCall<string>(host.fsReadBytes(requestId, path))),
-      writeBytes: (path, content) =>
-        unwrapHostCall<void>(host.fsWriteBytes(requestId, path, bytesToBase64(content)), false),
-      list: (path = "") => unwrapHostCall(host.fsList(requestId, path)),
-      remove: (path) => unwrapHostCall<void>(host.fsRemove(requestId, path), false),
-      mkdir: (path) => unwrapHostCall<void>(host.fsMkdir(requestId, path), false),
-      exists: (path) => unwrapHostCall<boolean>(host.fsExists(requestId, path)),
+        unwrapHostCall(host.viewEmit(requestId, JSON.stringify({ event, payload })), false),
     },
     signal,
   };
@@ -184,32 +137,6 @@ async function dispatch(message: { id: string; method: string; params?: JsonValu
         const support = resourceSupport(params.resourceType);
         await support.remove?.(params.resource as never, context);
         result = null;
-        break;
-      }
-      case "oauth.begin": {
-        const support = resourceSupport(params.resourceType);
-        const method = addMethod(support, params.methodId);
-        result = method.type === "oauth2.authorization-code" ? await method.begin(params.authorization as never, context) : await method.begin(context);
-        break;
-      }
-      case "oauth.poll": {
-        const support = resourceSupport(params.resourceType);
-        const method = addMethod(support, params.methodId);
-        if (method.type !== "oauth2.0") throw new Error(`add method ${method.id} does not support polling`);
-        result = await method.poll(params.session ?? null, context);
-        break;
-      }
-      case "oauth.complete": {
-        const support = resourceSupport(params.resourceType);
-        const method = addMethod(support, params.methodId);
-        if (method.type !== "oauth2.authorization-code") {
-          throw new Error(`add method ${method.id} does not support authorization-code completion`);
-        }
-        result = await method.complete(
-          params.session ?? null,
-          params.authorization as never,
-          context,
-        );
         break;
       }
       case "form.submit": {

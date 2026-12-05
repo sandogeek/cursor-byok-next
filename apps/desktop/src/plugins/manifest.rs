@@ -778,6 +778,10 @@ pub(super) fn is_safe_relative_path(path: &str) -> bool {
         .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+pub(crate) fn fold_path_key(rel: &str) -> String {
+    rel.nfc().collect::<String>().to_ascii_lowercase()
+}
+
 /// Validates icon bytes against the declared extension (`.svg` or `.png`) and
 /// encodes them as a data URL for desktop rendering.
 pub(super) fn icon_data_url(relative_path: &str, bytes: &[u8]) -> Result<String> {

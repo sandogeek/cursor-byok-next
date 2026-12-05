@@ -22,10 +22,10 @@ interface LocalizedText {
 
 interface AddField {
   id: string;
-  label: LocalizedText;
-  fieldType: "url" | "secret" | "text";
+  label: LocalizedText | string;
+  type: "url" | "secret" | "text";
   required: boolean;
-  placeholder: LocalizedText;
+  placeholder?: LocalizedText | string | null;
 }
 
 interface AddMethod {
@@ -73,20 +73,13 @@ interface BusinessSnapshot {
   resources: ResourceType[];
 }
 
-type Draft = { origin: string; apiKey: string };
-
 const RESOURCE_TYPE = "gateway";
 const CONNECT_METHOD = "connect";
-const EMPTY_DRAFT: Draft = { origin: "", apiKey: "" };
 
 type Copy = {
   title: string;
   subtitle: string;
   addTitle: string;
-  originLabel: string;
-  originHint: string;
-  keyLabel: string;
-  keyHint: string;
   save: string;
   saving: string;
   gateways: string;
@@ -104,9 +97,7 @@ type Copy = {
   modelsLoaded: string;
   runtimeFailed: string;
   storageFailed: string;
-  emptyOrigin: string;
-  emptyKey: string;
-  badOrigin: string;
+  emptyRequired: string;
   added: string;
   removed: string;
   loading: string;
@@ -117,10 +108,6 @@ const COPY: { zh: Copy; en: Copy } = {
     title: "Magpie 网关",
     subtitle: "连接本地 Magpie 网关，Cursor 的模型选择器会列出网关实时目录。",
     addTitle: "添加上游网关",
-    originLabel: "网关地址",
-    originHint: "只接受 http 或 https 的 origin；路径会被忽略。",
-    keyLabel: "API 密钥",
-    keyHint: "仅保存到本机，不会显示在列表或日志中。",
     save: "保存网关",
     saving: "保存中…",
     gateways: "已连接网关",
@@ -138,9 +125,7 @@ const COPY: { zh: Copy; en: Copy } = {
     modelsLoaded: "已加入 Cursor 模型选择器",
     runtimeFailed: "Magpie 运行环境不可用。",
     storageFailed: "无法读取已保存的网关，请检查插件数据文件后重试。",
-    emptyOrigin: "请填写网关地址。",
-    emptyKey: "请填写 API 密钥。",
-    badOrigin: "地址必须是 http 或 https 的 origin。",
+    emptyRequired: "请填写必填项。",
     added: "网关已保存。",
     removed: "网关已移除。",
     loading: "正在读取插件状态…",
@@ -149,10 +134,6 @@ const COPY: { zh: Copy; en: Copy } = {
     title: "Magpie gateways",
     subtitle: "Connect a local Magpie gateway; Cursor's model picker lists its live catalog.",
     addTitle: "Add a gateway",
-    originLabel: "Gateway URL",
-    originHint: "An http or https origin; any path is ignored.",
-    keyLabel: "API key",
-    keyHint: "Stored only on this machine; never shown in lists or logs.",
     save: "Save gateway",
     saving: "Saving…",
     gateways: "Connected gateways",
@@ -170,9 +151,7 @@ const COPY: { zh: Copy; en: Copy } = {
     modelsLoaded: "Added to Cursor's model picker",
     runtimeFailed: "The Magpie runtime is unavailable.",
     storageFailed: "Saved gateways could not be read. Check the plugin data file and retry.",
-    emptyOrigin: "Enter the gateway URL.",
-    emptyKey: "Enter the API key.",
-    badOrigin: "The URL must be an http or https origin.",
+    emptyRequired: "Fill in every required field.",
     added: "Gateway saved.",
     removed: "Gateway removed.",
     loading: "Reading plugin state…",
@@ -210,24 +189,12 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function gatewayOrigin(raw: string): string {
-  const value = raw.trim();
-  if (!value) throw new Error("empty");
-  const match = /^(https?):\/\/([^/?#\s@]+)(?::(\d{1,5}))?/i.exec(value);
-  if (!match) throw new Error("invalid");
-  const scheme = (match[1] ?? "").toLowerCase();
-  const host = match[2] ?? "";
-  if (!host) throw new Error("invalid");
-  if (host.includes("@")) throw new Error("invalid");
-  return `${scheme}://${host.toLowerCase()}`;
-}
-
 function MagpieGateways() {
   const { locale } = useHostParams();
   const copy = pick(locale);
   const [snapshot, setSnapshot] = useState<BusinessSnapshot | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
@@ -296,18 +263,15 @@ function MagpieGateways() {
   }
 
   async function submit(values: Record<string, JsonValue>) {
-    if (busy) return;
-    let origin: string;
-    try {
-      origin = gatewayOrigin(String(values["base-url"] ?? draft.origin));
-    } catch {
-      setFormError(copy.badOrigin);
-      return;
-    }
-    const apiKey = String(values["api-key"] ?? draft.apiKey).trim();
-    if (!apiKey) {
-      setFormError(copy.emptyKey);
-      return;
+    if (busy || !connect) return;
+    const payload: Record<string, string> = {};
+    for (const field of connect.fields) {
+      const value = String(values[field.id] ?? draft[field.id] ?? "").trim();
+      if (field.required && !value) {
+        setFormError(copy.emptyRequired);
+        return;
+      }
+      payload[field.id] = value;
     }
     setFormError("");
     setNotice("");
@@ -316,10 +280,10 @@ function MagpieGateways() {
       const reply = await plugin.business<BusinessSnapshot>("submit", {
         resourceType: RESOURCE_TYPE,
         methodId: CONNECT_METHOD,
-        values: { "base-url": origin, "api-key": apiKey },
+        values: payload,
       });
       accept(reply);
-      setDraft(EMPTY_DRAFT);
+      setDraft({});
       setNotice(copy.added);
     } catch (error) {
       setFormError(errorMessage(error));
@@ -414,36 +378,27 @@ function MagpieGateways() {
               void submit(values);
             }}
           >
-            <Field
-              label={copy.originLabel}
-              hint={copy.originHint}
-              error={formError || undefined}
-            >
-              <Input
-                name="base-url"
-                value={draft.origin}
-                placeholder="http://127.0.0.1:3425"
-                keyboardType="url"
-                disabled={busy}
-                onChange={(value) => {
-                  setDraft((current) => ({ ...current, origin: value }));
-                  setFormError("");
-                }}
-              />
-            </Field>
-            <Field label={copy.keyLabel} hint={copy.keyHint}>
-              <Input
-                name="api-key"
-                value={draft.apiKey}
-                placeholder="magpie-cursor-byok-next"
-                secret
-                disabled={busy}
-                onChange={(value) => {
-                  setDraft((current) => ({ ...current, apiKey: value }));
-                  setFormError("");
-                }}
-              />
-            </Field>
+            {connect.fields.map((field) => (
+              <Field key={field.id} label={localized(field.label, locale)}>
+                <Input
+                  name={field.id}
+                  value={draft[field.id] ?? ""}
+                  placeholder={localized(field.placeholder, locale) || undefined}
+                  secret={field.type === "secret"}
+                  keyboardType={field.type === "url" ? "url" : undefined}
+                  disabled={busy}
+                  onChange={(value) => {
+                    setDraft((current) => ({ ...current, [field.id]: value }));
+                    setFormError("");
+                  }}
+                />
+              </Field>
+            ))}
+            {formError ? (
+              <Text variant="caption" tone="warning" role="alert">
+                {formError}
+              </Text>
+            ) : null}
             <Stack direction="row" gap="sm">
               <Button
                 variant="primary"

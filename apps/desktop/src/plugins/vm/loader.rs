@@ -53,7 +53,7 @@ impl Modules {
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
             })
-            .map(|rel| crate::plugins::plugin_fs::fold_path_key(&rel))
+            .map(|rel| crate::plugins::manifest::fold_path_key(&rel))
             .collect();
         Ok(Self {
             inner: Arc::new(ModuleSource::PackageDir {
@@ -158,7 +158,7 @@ fn resolve_package_file(root: &Path, allowed: &HashSet<String>, rel: &str) -> Op
     if Path::new(rel).extension().and_then(|ext| ext.to_str()) != Some("js") {
         return None;
     }
-    if !allowed.contains(&crate::plugins::plugin_fs::fold_path_key(rel)) {
+    if !allowed.contains(&crate::plugins::manifest::fold_path_key(rel)) {
         return None;
     }
     let mut cursor = root.to_path_buf();

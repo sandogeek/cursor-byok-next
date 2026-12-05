@@ -2,12 +2,12 @@
 
 mod catalog;
 mod descriptor;
+mod engine;
 mod host;
 mod host_calls;
 mod invocation;
 mod manifest;
 mod origin;
-mod plugin_fs;
 mod state;
 pub(crate) mod view_host;
 mod vm;

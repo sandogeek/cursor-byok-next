@@ -54,8 +54,6 @@ const client: PluginViewSessionClient = {
   },
   dispatchViewEvent: (sessionId, rev, nodeId, handlerId, dataJson) =>
     host.call<void>("plugins.dispatchViewEvent", { sessionId, rev, nodeId, handlerId, dataJson }),
-  requestViewResync: (sessionId) =>
-    host.call<void>("plugins.requestViewResync", { sessionId }),
   setViewEnv: (sessionId, appearance, locale) =>
     host.call<void>("plugins.setViewEnv", { sessionId, appearance, locale }),
   closeView: (sessionId) =>
@@ -75,17 +73,12 @@ host.on("test.setColorScheme", (scheme: unknown) => {
 void restoreLocale().then(() => {
   mount(() => {
     currentWindow().focus();
-    const resyncTimeoutMs =
-      typeof host.params.resyncTimeoutMs === "number"
-        ? host.params.resyncTimeoutMs
-        : undefined;
     return (
       <View class="flex-1 p-4">
         <PluginView
           pluginId="dev.example.env"
           viewId="overview"
           title="Env Test"
-          resyncTimeoutMs={resyncTimeoutMs}
           client={client}
           onBack={() => {}}
         />

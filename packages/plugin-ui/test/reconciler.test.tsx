@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -28,7 +28,6 @@ import {
   type ViewTransport,
 } from "../src/index.ts";
 import { __setCoalescingForTest } from "../src/reconciler.ts";
-import { applyPatch } from "../../../apps/desktop/src/ui/pluginViewProtocol.ts";
 
 function createMockTransport(params: HostParams = { pluginId: "dev.example.test", viewId: "main" }) {
   const sent: UiOutboundMessage[] = [];
@@ -81,7 +80,29 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 0));
 }
 
-test("reconciler emits ui.render then incremental ui.patch ops and handles events, resync, and close", async () => {
+function latestRender(sent: UiOutboundMessage[]): Extract<UiOutboundMessage, { type: "ui.render" }> {
+  const last = sent.at(-1);
+  assert.ok(last);
+  assert.equal(last.type, "ui.render");
+  return last;
+}
+
+function findByKey(node: ViewNode, key: string): ViewNode | undefined {
+  if (node.key === key) return node;
+  for (const child of node.children ?? []) {
+    if (typeof child === "string") continue;
+    const found = findByKey(child, key);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function textOf(node: ViewNode | undefined): string | undefined {
+  const child = node?.children?.[0];
+  return typeof child === "string" ? child : undefined;
+}
+
+test("reconciler emits a full ui.render for each update and handles events and close", async () => {
   __setCoalescingForTest(false);
   const mock = createMockTransport();
   const root = createRoot("main", mock.transport);
@@ -161,15 +182,13 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
   await flushMicrotasks();
 
   assert.equal(mock.sent.length, 2);
-  const second = mock.sent[1]!;
-  assert.equal(second.type, "ui.patch");
-  assert.equal(second.baseRev, 1);
+  const second = latestRender(mock.sent);
   assert.equal(second.rev, 2);
-  assert.ok(second.ops.some((op) => op.op === "text" && op.path === "root/form/heading/0" && op.value === "Count:1:en"));
+  assert.equal(textOf(findByKey(second.tree, "heading")), "Count:1:en");
 
   // Typing into Input calls onChange with string value directly and updates Input.props.value
-  const fieldNode = form.children?.find((c) => typeof c !== "string" && c.key === "field");
-  assert.ok(fieldNode && typeof fieldNode !== "string");
+  const fieldNode = findByKey(second.tree, "field");
+  assert.ok(fieldNode);
   const inputNode = fieldNode.children?.[0];
   assert.ok(inputNode && typeof inputNode !== "string");
   const inputChangeId = inputNode.events?.onChange;
@@ -185,17 +204,13 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
   });
   await flushMicrotasks();
 
-  const third = mock.sent[2]!;
-  assert.equal(third.type, "ui.patch");
-  assert.ok(
-    third.ops.some(
-      (op) => op.op === "update" && op.path === "root/form/field/input" && op.props?.value === "hello",
-    ),
-  );
+  const third = latestRender(mock.sent);
+  const updatedInput = findByKey(third.tree, "input");
+  assert.equal(updatedInput?.props?.value, "hello");
 
   // Move & insert inside List
-  const reorderBtn = form.children?.find((c) => typeof c !== "string" && c.key === "reorder");
-  assert.ok(reorderBtn && typeof reorderBtn !== "string");
+  const reorderBtn = findByKey(third.tree, "reorder");
+  assert.ok(reorderBtn);
   mock.emit({
     type: "ui.event",
     viewId: "main",
@@ -206,14 +221,16 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
   });
   await flushMicrotasks();
 
-  const fourth = mock.sent[3]!;
-  assert.equal(fourth.type, "ui.patch");
-  assert.ok(fourth.ops.some((op) => op.op === "move"));
-  assert.ok(fourth.ops.some((op) => op.op === "insert"));
+  const fourth = latestRender(mock.sent);
+  const listAfterReorder = findByKey(fourth.tree, "list");
+  assert.deepEqual(
+    (listAfterReorder?.children as ViewNode[]).map((c) => c.key),
+    ["b", "a", "c"],
+  );
 
   // Remove items
-  const trimBtn = form.children?.find((c) => typeof c !== "string" && c.key === "trim");
-  assert.ok(trimBtn && typeof trimBtn !== "string");
+  const trimBtn = findByKey(fourth.tree, "trim");
+  assert.ok(trimBtn);
   mock.emit({
     type: "ui.event",
     viewId: "main",
@@ -224,38 +241,21 @@ test("reconciler emits ui.render then incremental ui.patch ops and handles event
   });
   await flushMicrotasks();
 
-  const fifth = mock.sent[4]!;
-  assert.equal(fifth.type, "ui.patch");
-  assert.ok(fifth.ops.some((op) => op.op === "remove"));
+  const fifth = latestRender(mock.sent);
+  const listAfterTrim = findByKey(fifth.tree, "list");
+  assert.deepEqual(
+    (listAfterTrim?.children as ViewNode[]).map((c) => c.key),
+    ["b"],
+  );
 
-  // plugin.env and plugin.event update tree via ui.patch
+  // plugin.env and plugin.event update tree via a later ui.render
   mock.emit({ type: "plugin.env", locale: "zh-CN" });
   mock.emit({ type: "plugin.event", event: "items.updated", seq: 2, payload: { note: "synced" } });
   await flushMicrotasks();
 
-  const afterEnv = mock.sent.slice(5);
-  assert.ok(afterEnv.length >= 1);
-  assert.ok(
-    afterEnv.some(
-      (msg) =>
-        msg.type === "ui.patch" &&
-        msg.ops.some((op) => op.op === "text" && op.value === "Count:1:zh-CN"),
-    ),
-  );
-  assert.ok(
-    afterEnv.some(
-      (msg) =>
-        msg.type === "ui.patch" &&
-        msg.ops.some((op) => op.op === "insert" && typeof op.node !== "string" && op.node.key === "notice"),
-    ),
-  );
-
-  // ui.resync forces full ui.render
-  const currentRev = mock.sent[mock.sent.length - 1]!.rev;
-  mock.emit({ type: "ui.resync", viewId: "main", expectedRev: currentRev });
-  const resyncMsg = mock.sent[mock.sent.length - 1]!;
-  assert.equal(resyncMsg.type, "ui.render");
-  assert.equal(resyncMsg.rev, currentRev + 1);
+  const afterEnv = latestRender(mock.sent);
+  assert.equal(textOf(findByKey(afterEnv.tree, "heading")), "Count:1:zh-CN");
+  assert.equal(textOf(findByKey(afterEnv.tree, "notice")), "synced");
 
   // ui.closed unmounts cleanly
   assert.equal(cleanedUp, false);
@@ -272,12 +272,8 @@ test("lossless key escaping, moves across slots/parents, unkeyed reorder, and du
 
   function applyNextFrames(fromIndex: number): void {
     for (const msg of mock.sent.slice(fromIndex)) {
-      if (msg.type === "ui.render") {
-        hostTree = structuredClone(msg.tree);
-      } else if (msg.type === "ui.patch") {
-        assert.ok(hostTree);
-        hostTree = applyPatch(hostTree, msg.ops);
-      }
+      assert.equal(msg.type, "ui.render");
+      hostTree = structuredClone(msg.tree);
     }
   }
 
@@ -503,43 +499,6 @@ test("handleUiEvent enforces rev, nodeId, and bound handlerId; aborted renders d
   await flushMicrotasks();
 });
 
-test("shared protocol-cases fixtures match TSX applyPatch and benchmark 2000 nodes + 500 ops", () => {
-  const pkgRoot = process.env.PLUGIN_UI_PKG_ROOT ?? resolve(process.cwd(), "packages/plugin-ui");
-  const raw = readFileSync(join(pkgRoot, "test/fixtures/protocol-cases.json"), "utf8");
-  const fixtures = JSON.parse(raw) as {
-    patchConsistencyCases: Array<{ name: string; initial: ViewNode; ops: any[]; expected: ViewNode }>;
-    invalidPatches: Array<{ name: string; initial: ViewNode; ops: any[] }>;
-  };
-
-  for (const c of fixtures.patchConsistencyCases) {
-    const out = applyPatch(c.initial, c.ops);
-    assert.deepEqual(out, c.expected, `patchConsistencyCase failed: ${c.name}`);
-  }
-  for (const c of fixtures.invalidPatches) {
-    assert.throws(() => applyPatch(c.initial, c.ops), `invalidPatch should throw: ${c.name}`);
-  }
-
-  // Max-scale benchmark: 2000 nodes + 500 ops
-  const largeTree: ViewNode = {
-    type: "Stack",
-    children: Array.from({ length: 1999 }, (_, i) => ({
-      type: "Text",
-      key: `k${i}`,
-      props: { variant: "body" },
-    })),
-  };
-  const ops = Array.from({ length: 500 }, (_, i) => ({
-    op: "update" as const,
-    path: `root/k${i}`,
-    props: { tone: "success" },
-  }));
-  const t0 = performance.now();
-  const next = applyPatch(largeTree, ops);
-  const dt = performance.now() - t0;
-  assert.equal((next.children![499] as ViewNode).props?.tone, "success");
-  assert.ok(dt < 500, `applyPatch 2000 nodes + 500 ops took too long: ${dt}ms`);
-});
-
 test("tags outside component whitelist fail TypeScript compilation", () => {
   const scratch = mkdtempSync(join(tmpdir(), "plugin-ui-tsc-"));
   const pkgRoot = process.env.PLUGIN_UI_PKG_ROOT ?? resolve(process.cwd(), "packages/plugin-ui");
@@ -705,7 +664,7 @@ test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush,
     setVal(1);
     await flushSoon();
     assert.equal(coalMock.sent.length, 2);
-    assert.equal(coalMock.sent[1]!.type, "ui.patch");
+    assert.equal(coalMock.sent[1]!.type, "ui.render");
 
     // Rapid updates within the 16ms window stay buffered until timer fires
     setVal(2);
@@ -716,7 +675,7 @@ test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush,
 
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(coalMock.sent.length, 3);
-    assert.equal(coalMock.sent[2]!.type, "ui.patch");
+    assert.equal(coalMock.sent[2]!.type, "ui.render");
     assert.equal(coalMock.sent[2]!.rev, 3);
 
     // Manual flush() cancels pending coalescing timer and emits immediately.
@@ -733,42 +692,28 @@ test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush,
     assert.equal(coalMock.sent.length, 4); // buffered within 16ms window
     coalRoot.flush();
     assert.equal(coalMock.sent.length, 5);
-    assert.equal(coalMock.sent[4]!.type, "ui.patch");
+    assert.equal(coalMock.sent[4]!.type, "ui.render");
     assert.equal(coalMock.sent[4]!.rev, 5);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(coalMock.sent.length, 5);
 
-    // ui.resync cancels pending coalescing timer and immediately emits ui.render
+    // unmount() cancels pending coalescing timer and ignores later event/flush/render
+    await new Promise((r) => setTimeout(r, 25));
     setVal(6);
     await flushSoon();
-    assert.equal(coalMock.sent.length, 6); // elapsed >= 16ms, flushes immediately and resets window
+    assert.equal(coalMock.sent.length, 6);
     setVal(7);
     await flushSoon();
-    assert.equal(coalMock.sent.length, 6); // buffered within 16ms window
-    coalMock.emit({ type: "ui.resync", viewId: "main", expectedRev: 10 });
-    assert.equal(coalMock.sent.length, 7);
-    const resyncFrame = coalMock.sent[6]!;
-    assert.equal(resyncFrame.type, "ui.render");
-    assert.equal(resyncFrame.rev, 11);
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(coalMock.sent.length, 7);
+    assert.equal(coalMock.sent.length, 6);
 
-    // unmount() cancels pending coalescing timer and ignores later resync/event/flush/render
-    setVal(8);
-    await flushSoon();
-    assert.equal(coalMock.sent.length, 8); // elapsed >= 16ms, flushes immediately and resets window
-    setVal(9);
-    await flushSoon();
-    assert.equal(coalMock.sent.length, 8); // buffered within 16ms window
-
-    // A host `rev` that trails the VM is authorized by the handler binding alone
-    const box = resyncFrame.tree.children![0] as ViewNode;
+    const lastFrame = latestRender(coalMock.sent);
+    const box = lastFrame.tree.children![0] as ViewNode;
     const btn = box.children![1] as ViewNode;
     coalMock.emit({
       type: "ui.event",
       viewId: "main",
-      rev: 10,
-      nodeId: "root/box/before-resync",
+      rev: lastFrame.rev - 1,
+      nodeId: "root/box/stale",
       handlerId: btn.events!.onPress!,
       data: {},
     });
@@ -778,17 +723,16 @@ test("lifecycle state machine: duplicate-key resync recovery, coalescing, flush,
     coalMock.emit({
       type: "ui.event",
       viewId: "main",
-      rev: 11,
+      rev: lastFrame.rev,
       nodeId: "root/box/btn",
       handlerId: btn.events!.onPress!,
       data: {},
     });
     assert.equal(pressCount, 1);
-    coalMock.emit({ type: "ui.resync", viewId: "main", expectedRev: 20 });
     coalRoot.flush();
     coalRoot.render(<CoalesceView />);
     await new Promise((r) => setTimeout(r, 30));
-    assert.equal(coalMock.sent.length, 8);
+    assert.equal(coalMock.sent.length, 6);
     assert.equal(pressCount, 1);
   } finally {
     __setCoalescingForTest(false);
@@ -805,12 +749,8 @@ test("Suspense visibility never leaks a hidden prop into the wire tree or later 
 
   function applyFrames(fromIndex: number): void {
     for (const msg of mock.sent.slice(fromIndex)) {
-      if (msg.type === "ui.render") {
-        hostTree = structuredClone(msg.tree);
-      } else if (msg.type === "ui.patch") {
-        assert.ok(hostTree);
-        hostTree = applyPatch(hostTree, msg.ops);
-      }
+      assert.equal(msg.type, "ui.render");
+      hostTree = structuredClone(msg.tree);
     }
   }
 
@@ -869,17 +809,8 @@ test("Suspense visibility never leaks a hidden prop into the wire tree or later 
   assert.equal(hasHiddenProp(hostTree!), false, "resolved content must not carry hidden");
 
   for (const msg of mock.sent) {
-    if (msg.type === "ui.render") {
-      assert.equal(hasHiddenProp(msg.tree), false, "ui.render must not serialize hidden");
-    } else if (msg.type === "ui.patch") {
-      for (const op of msg.ops) {
-        assert.equal(
-          op.op === "update" && op.props !== undefined && "hidden" in op.props,
-          false,
-          "ui.patch must not send hidden",
-        );
-      }
-    }
+    assert.equal(msg.type, "ui.render");
+    assert.equal(hasHiddenProp(msg.tree), false, "ui.render must not serialize hidden");
   }
 
   root.unmount();

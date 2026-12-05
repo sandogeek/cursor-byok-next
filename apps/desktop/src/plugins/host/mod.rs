@@ -32,7 +32,6 @@ use super::{
     invocation::WorkerStreamItem,
     manifest::{HOST_DATA_DIR, WhenContext},
     origin,
-    plugin_fs::PluginFs,
     state::{
         PluginStateStore, ResourceDraft, ResourcePatch, ResourceRecord, StoredModel,
         data::PluginDataStore,
@@ -181,12 +180,12 @@ impl PluginHost {
             .ui_entry()
             .ok_or_else(|| Error::NotFound(format!("plugin view entry for {plugin_id}")))?
             .to_owned();
-        let fs = Self::plugin_fs(entry.as_ref());
-        let code = tokio::task::spawn_blocking(move || fs.read_text(&ui_entry))
-            .await
-            .map_err(|error| {
-                Error::Runtime(format!("plugin view bundle load panicked: {error}"))
-            })??;
+        let package_dir = entry.package_dir.clone();
+        let code = tokio::task::spawn_blocking(move || {
+            super::catalog::read_package_text(&package_dir, &ui_entry)
+        })
+        .await
+        .map_err(|error| Error::Runtime(format!("plugin view bundle load panicked: {error}")))??;
         let manifest = Arc::new(entry.manifest.clone());
         self.inner
             .view_registry
@@ -211,10 +210,6 @@ impl PluginHost {
         self.inner
             .view_registry
             .dispatch_view_event(session_id, rev, node_id, handler_id, data);
-    }
-
-    pub(crate) fn request_view_resync(&self, session_id: &str) {
-        self.inner.view_registry.request_resync(session_id);
     }
 
     pub(crate) fn set_view_env(&self, session_id: &str, appearance: &str, locale: &str) {
@@ -1234,14 +1229,6 @@ impl PluginHost {
             .ok_or_else(|| Error::NotFound(format!("plugin {plugin_id}")))
     }
 
-    fn plugin_fs(entry: &PluginEntry) -> PluginFs {
-        PluginFs::new(
-            entry.package_dir.clone(),
-            entry.readonly_paths.clone(),
-            entry.readonly_prefixes.clone(),
-        )
-    }
-
     async fn active_task_count(&self, plugin_id: &str) -> usize {
         let worker = self.inner.workers.lock().await.get(plugin_id).cloned();
         match worker {
@@ -1265,7 +1252,6 @@ impl PluginHost {
                 entry.manifest.network_hosts(),
                 entry.entry.clone(),
                 entry.loader.clone(),
-                Some(Self::plugin_fs(entry)),
                 Some(emitter),
             ))
         }))

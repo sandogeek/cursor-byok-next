@@ -51,7 +51,6 @@ export { createRoot, type PluginUiRoot } from "./reconciler.ts";
 export {
   decodePathSegment,
   encodePathSegment,
-  MAX_PATCH_OPS,
   MAX_STRING_PROP_BYTES,
   MAX_TEXT_NODE_BYTES,
   MAX_TREE_BYTES,
@@ -64,15 +63,12 @@ export {
   type JsonPrimitive,
   type JsonValue,
   type NodeType,
-  type PatchOp,
   type PluginEnvMessage,
   type PluginEventMessage,
   type UiClosedMessage,
   type UiEventMessage,
   type UiInboundMessage,
   type UiOutboundMessage,
-  type UiPatchMessage,
   type UiRenderMessage,
-  type UiResyncMessage,
   type ViewNode,
 } from "./protocol.ts";

@@ -1527,8 +1527,7 @@ const NOTES_VIEW_MANIFEST: &[u8] = br#"{
     "actions": [{ "id": "open", "placement": "action", "displayName": "Open", "target": { "type": "view", "view": "workspace" } }]
   },
   "methods": [
-    { "id": "fs.roundtrip", "params": { "note": { "type": "string", "required": true } } },
-    { "id": "fs.check", "params": {} }
+    { "id": "echo.note", "params": { "note": { "type": "string", "required": true } } }
   ],
   "permissions": { "network": ["docs.example.com"], "resourceOrigin": false }
 }"#;
@@ -1542,12 +1541,8 @@ bridge.onHostMessage(raw => {
 });
 (async () => {
   await bridge.callHost("plugin.sub", JSON.stringify({ events: ["memo.updated"] }));
-  const check = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "fs.check", params: {} })));
-  let res = null;
-  if (!check.result.exists) {
-    res = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "fs.roundtrip", params: { note: "retained-hello" } })));
-    await new Promise(resolve => setTimeout(resolve, 40));
-  }
+  const res = JSON.parse(await bridge.callHost("plugin.call", JSON.stringify({ method: "echo.note", params: { note: "hello-view" } })));
+  await new Promise(resolve => setTimeout(resolve, 40));
   bridge.sendUi(JSON.stringify({
     type: "ui.render",
     version: 1,
@@ -1555,7 +1550,7 @@ bridge.onHostMessage(raw => {
     rev: 1,
     tree: {
       type: "Text",
-      children: [JSON.stringify({ check: check.result, res, events })],
+      children: [JSON.stringify({ res, events })],
     },
   }));
 })();
@@ -1567,31 +1562,10 @@ export default defineProviderPlugin({
   providers: [],
   resources: [],
   methods: {
-    "fs.roundtrip": async (params, ctx) => {
-      await ctx.fs.writeText("state/memo.txt", String(params.note ?? ""));
-      let readonlyDenied = false;
-      try {
-        await ctx.fs.writeText("ui/assets/banner.svg", "tamper");
-      } catch (e) {
-        readonlyDenied = String(e?.message ?? e).includes("read-only");
-      }
-      let traversalDenied = false;
-      try {
-        await ctx.fs.readText("../escape.txt");
-      } catch (_) {
-        traversalDenied = true;
-      }
+    "echo.note": async (params, ctx) => {
       await ctx.view.emit("memo.updated", { note: params.note });
-      return {
-        saved: await ctx.fs.readText("state/memo.txt"),
-        readonlyDenied,
-        traversalDenied,
-      };
+      return { echoed: String(params.note ?? "") };
     },
-    "fs.check": async (_params, ctx) => ({
-      exists: await ctx.fs.exists("state/memo.txt"),
-      saved: (await ctx.fs.exists("state/memo.txt")) ? await ctx.fs.readText("state/memo.txt") : null,
-    }),
   },
 });
 "#;
@@ -1616,7 +1590,7 @@ fn write_notes_view_archive(archive: &std::path::Path) {
 }
 
 #[tokio::test]
-async fn third_party_ui_view_assets_fs_isolation_and_retained_reinstall() {
+async fn third_party_ui_view_calls_plugin_method_and_emits() {
     let temp = tempfile::tempdir().unwrap();
     let host = PluginHost::for_test(temp.path()).unwrap();
     let archive = temp.path().join("workspace-view.byokplugin");
@@ -1643,33 +1617,7 @@ async fn third_party_ui_view_assets_fs_isolation_and_retained_reinstall() {
     .await;
     let first_report: serde_json::Value =
         serde_json::from_str(first_frame["tree"]["children"][0].as_str().unwrap()).unwrap();
-    assert_eq!(first_report["res"]["result"]["saved"], "retained-hello");
-    assert_eq!(first_report["res"]["result"]["readonlyDenied"], true);
-    assert_eq!(first_report["res"]["result"]["traversalDenied"], true);
+    assert_eq!(first_report["res"]["result"]["echoed"], "hello-view");
     assert_eq!(first_report["events"][0]["event"], "memo.updated");
     host.close_view(&session1);
-
-    host.uninstall_plugin("dev.example.notes", UninstallData::Keep)
-        .await
-        .unwrap();
-    let second_preview = host.preview_package(&archive).await.unwrap();
-    assert!(!second_preview.is_update);
-    assert!(second_preview.has_retained_data);
-
-    host.install_package(&archive, super::super::RestoreRetained::Restore, None)
-        .await
-        .unwrap();
-    let session2 = host
-        .open_view("dev.example.notes", "workspace", "light", "en-US")
-        .await
-        .unwrap();
-    let second_frame = poll_view_until(&host.view_registry(), &session2, |v| {
-        v["type"] == "ui.render"
-    })
-    .await;
-    let second_report: serde_json::Value =
-        serde_json::from_str(second_frame["tree"]["children"][0].as_str().unwrap()).unwrap();
-    assert_eq!(second_report["check"]["exists"], true);
-    assert_eq!(second_report["check"]["saved"], "retained-hello");
-    host.close_view(&session2);
 }

@@ -37,7 +37,6 @@ export interface PluginCatalog {
     handlerId: string,
     dataJson?: string | null,
   ): Promise<void> | void;
-  requestViewResync?(sessionId: string): Promise<void> | void;
   setViewEnv?(sessionId: string, appearance: string, locale: string): Promise<void> | void;
   closeView?(sessionId: string): Promise<void> | void;
 }
@@ -374,9 +373,6 @@ export function Plugins(props: {
           pollView: (sid) => props.catalog.pollView!(sid),
           dispatchViewEvent: (sid, rev, nodeId, handlerId, dataJson) =>
             props.catalog.dispatchViewEvent!(sid, rev, nodeId, handlerId, dataJson),
-          requestViewResync: props.catalog.requestViewResync
-            ? (sid) => props.catalog.requestViewResync!(sid)
-            : undefined,
           setViewEnv: (sid, appearance, loc) =>
             props.catalog.setViewEnv!(sid, appearance, loc),
           closeView: (sid) => props.catalog.closeView!(sid),

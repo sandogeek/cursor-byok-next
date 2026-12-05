@@ -656,7 +656,7 @@ fn extract_archive_files(archive_bytes: &[u8]) -> Result<ExtractedArchive> {
             .map_err(|error| Error::Config(format!("invalid .byokplugin entry name: {error}")))?
             .into_owned();
         let normalized = normalize_archive_entry_path(&entry_name, kind)?;
-        if !seen_lower.insert(crate::plugins::plugin_fs::fold_path_key(&normalized)) {
+        if !seen_lower.insert(crate::plugins::manifest::fold_path_key(&normalized)) {
             return Err(Error::Config(format!(
                 "case-colliding path in .byokplugin: {normalized}"
             )));

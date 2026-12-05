@@ -1,3 +1,16 @@
+# 未落地：先选定方案 A 或 B
+
+本文件是候选设计，**不要实现**。
+
+删掉 CatalogCache 的 15s TTL 不是独立可做的一步：
+
+- **方案 A**（现状）：JS `models.list` + TTL。HTTP 网关目录靠过期自动重拉。删 TTL 会让 picker 停在第一次缓存。
+- **方案 B**：Rust 直连推理 + catalog（见 [PLUGIN_DIRECT_STREAM.md](PLUGIN_DIRECT_STREAM.md)）。那时才需要推送/强制/周期刷新，而不是「TTL 改成永久命中」本身。
+
+方案 A 与 B 选定前不要落地 `models.changed` 推送，也不要删 TTL。
+
+---
+
 # 插件模型数据去插件化：推送驱动缓存
 
 ## 目标

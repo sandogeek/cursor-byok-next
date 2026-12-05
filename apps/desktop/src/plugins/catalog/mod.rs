@@ -24,6 +24,7 @@ use crate::plugins::{
 /// The running app's version: the same string `nsh.json` publishes, because the
 /// crate version tracks the release.
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const MAX_PACKAGE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct PluginCatalog {
@@ -37,8 +38,6 @@ pub(crate) struct PluginEntry {
     pub entry: String,
     pub loader: Modules,
     pub package_dir: PathBuf,
-    pub readonly_paths: HashSet<String>,
-    pub readonly_prefixes: Vec<String>,
     pub manifest: PluginManifest,
     /// The declaration as the plugin produced it; resources are read from here.
     pub definition: PluginModuleDefinition,
@@ -58,8 +57,6 @@ pub(crate) struct LoadedManifest {
     pub manifest: PluginManifest,
     pub package_dir: PathBuf,
     pub package_files: HashSet<String>,
-    pub readonly_paths: HashSet<String>,
-    pub readonly_prefixes: Vec<String>,
     /// `data:` URL of the manifest's icon.
     pub icon: String,
     pub origin: PluginOrigin,
@@ -185,8 +182,6 @@ impl PluginCatalog {
                 entry: manifest_entry.manifest.entry.clone(),
                 loader: modules,
                 package_dir: manifest_entry.package_dir,
-                readonly_paths: manifest_entry.readonly_paths,
-                readonly_prefixes: manifest_entry.readonly_prefixes,
                 manifest: manifest_entry.manifest,
                 definition,
                 providers,
@@ -328,18 +323,11 @@ fn load_disk_manifest(
     if let Some(ui_entry) = manifest.ui_entry() {
         readonly_paths.insert(ui_entry.to_owned());
     }
-    let readonly_prefixes = manifest
-        .ui_assets_dir()
-        .map(|dir| format!("{dir}/"))
-        .into_iter()
-        .collect();
 
     Ok(LoadedManifest {
         manifest,
         package_dir: package_dir.to_path_buf(),
-        package_files: readonly_paths.clone(),
-        readonly_paths,
-        readonly_prefixes,
+        package_files: readonly_paths,
         icon,
         origin,
         unverified,
@@ -367,7 +355,18 @@ fn read_package_asset(package_dir: &Path, rel: &str) -> Result<Vec<u8>> {
             "missing regular package file: {rel}"
         )));
     }
+    if meta.len() > MAX_PACKAGE_FILE_BYTES {
+        return Err(Error::Config(format!(
+            "plugin file '{rel}' exceeds maximum readable size"
+        )));
+    }
     Ok(fs::read(&cursor)?)
+}
+
+pub(crate) fn read_package_text(package_dir: &Path, rel: &str) -> Result<String> {
+    let bytes = read_package_asset(package_dir, rel)?;
+    String::from_utf8(bytes)
+        .map_err(|_| Error::Config(format!("plugin file '{rel}' is not valid UTF-8")))
 }
 
 fn verify_package_dir(package_dir: &Path, rel: &str) -> Result<()> {
@@ -626,7 +625,6 @@ mod tests {
                     id: "connect".into(),
                     display_name: serde_json::json!("Connect"),
                     description: serde_json::Value::Null,
-                    callback: None,
                     fields: vec![FormFieldDefinition {
                         id: "base-url".into(),
                         label: serde_json::json!("URL"),

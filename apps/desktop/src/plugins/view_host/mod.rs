@@ -1,5 +1,5 @@
 //! Declarative UI host runtime: runs plugin UI bundles inside isolated `QuickJS`
-//! VMs, validates `ui.render` / `ui.patch` frames, enforces `plugin.*` bridge
+//! VMs, validates `ui.render` frames, enforces `plugin.*` bridge
 //! permissions, and delivers events/env updates to active view sessions.
 
 pub(crate) mod bridge;
@@ -60,8 +60,7 @@ mod tests {
 
     /// Frames a previous [`poll_until`] pulled from the VM but did not consume,
     /// keyed by session so parallel tests never share a backlog. A single
-    /// `poll_session` can return several frames at once (for example a
-    /// `ui.patch` that triggers a resync and the `ui.render` it answers), and a
+    /// `poll_session` can return several frames at once, and a
     /// linear poll would drop the later ones → the next call blocks forever.
     fn poll_backlog() -> &'static Mutex<HashMap<String, VecDeque<JsonValue>>> {
         static BACKLOG: OnceLock<Mutex<HashMap<String, VecDeque<JsonValue>>>> = OnceLock::new();
@@ -232,18 +231,17 @@ bridge.onHostMessage(async raw => {
     }
     rev += 1;
     bridge.sendUi(JSON.stringify({
-      type: "ui.patch",
+      type: "ui.render",
       version: 1,
       viewId: "main",
-      baseRev: 1,
       rev,
-      ops: [{ op: "update", path: "root", props: { label: err } }]
+      tree: { type: "Button", props: { label: err }, events: { onPress: "probe17" } }
     }));
   }
 });
 "#;
 
-    const SUB_OPEN_URL_RESYNC_SCRIPT: &str = r#"
+    const SUB_OPEN_URL_SCRIPT: &str = r#"
 const bridge = globalThis.__byokViewHost;
 const seen = [];
 let rev = 1;
@@ -251,17 +249,6 @@ bridge.onHostMessage(async raw => {
   const msg = JSON.parse(raw);
   if (msg.type === "plugin.event") {
     seen.push(msg);
-    return;
-  }
-  if (msg.type === "ui.resync") {
-    rev = msg.expectedRev + 1;
-    bridge.sendUi(JSON.stringify({
-      type: "ui.render",
-      version: 1,
-      viewId: "main",
-      rev,
-      tree: { type: "Text", props: { role: "header" }, children: [JSON.stringify({ resynced: true, seen })] }
-    }));
     return;
   }
   if (msg.type === "ui.event" && msg.handlerId === "trigger") {
@@ -273,22 +260,13 @@ bridge.onHostMessage(async raw => {
     let hostErr = "";
     try { await bridge.callHost("plugin.openUrl", JSON.stringify({ url: "https://other.example.com" })); } catch (e) { hostErr = String(e?.message ?? e); }
     await bridge.callHost("plugin.openUrl", JSON.stringify({ url: "https://allowed.example.com/auth" }));
-    bridge.sendUi(JSON.stringify({
-      type: "ui.patch",
-      version: 1,
-      viewId: "main",
-      baseRev: rev,
-      rev: rev + 1,
-      ops: [{ op: "update", path: "root", props: { label: JSON.stringify({ seen, small, hugeErr, schemeErr, hostErr }) } }]
-    }));
     rev += 1;
     bridge.sendUi(JSON.stringify({
-      type: "ui.patch",
+      type: "ui.render",
       version: 1,
       viewId: "main",
-      baseRev: 999,
-      rev: 1000,
-      ops: []
+      rev,
+      tree: { type: "Text", children: [JSON.stringify({ seen, small, hugeErr, schemeErr, hostErr })] }
     }));
   }
 });
@@ -354,9 +332,12 @@ bridge.onHostMessage(async raw => {
             .expect("16 calls should start");
 
         registry.dispatch_view_event(guard.session_id(), 1, "root", "probe17", &json!({}));
-        let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
+        let update = poll_until(&registry, guard.session_id(), |v| {
+            v["type"] == "ui.render" && v["rev"] == 2
+        })
+        .await;
         assert!(
-            patch["ops"][0]["props"]["label"]
+            update["tree"]["props"]["label"]
                 .as_str()
                 .unwrap()
                 .contains("busy")
@@ -429,7 +410,7 @@ bridge.onHostMessage(async raw => {
             &["allowed.example.com"],
         );
         let guard = registry
-            .open_session_guard(manifest, "main", SUB_OPEN_URL_RESYNC_SCRIPT.into())
+            .open_session_guard(manifest, "main", SUB_OPEN_URL_SCRIPT.into())
             .unwrap();
 
         let _initial =
@@ -453,9 +434,12 @@ bridge.onHostMessage(async raw => {
         registry.dispatch_view_event(guard.session_id(), 2, "root", "trigger", &json!({}));
         registry.dispatch_view_event(guard.session_id(), 1, "root", "trigger", &json!({}));
 
-        let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
+        let report_frame = poll_until(&registry, guard.session_id(), |v| {
+            v["type"] == "ui.render" && v["rev"] == 2
+        })
+        .await;
         let report: JsonValue =
-            serde_json::from_str(patch["ops"][0]["props"]["label"].as_str().unwrap()).unwrap();
+            serde_json::from_str(report_frame["tree"]["children"][0].as_str().unwrap()).unwrap();
         assert_eq!(report["seen"].as_array().unwrap().len(), 1);
         assert_eq!(report["seen"][0]["event"], "accounts.changed");
         assert_eq!(report["seen"][0]["seq"], 1);
@@ -472,15 +456,7 @@ bridge.onHostMessage(async raw => {
             opened_urls.lock().as_slice(),
             &["https://allowed.example.com/auth"]
         );
-
-        let resynced = poll_until(&registry, guard.session_id(), |v| {
-            v["type"] == "ui.render" && v["rev"] == 3
-        })
-        .await;
-        let resynced_payload: JsonValue =
-            serde_json::from_str(resynced["tree"]["children"][0].as_str().unwrap()).unwrap();
-        assert_eq!(resynced_payload["resynced"], true);
-        assert_eq!(registry.current_rev(guard.session_id()), 3);
+        assert_eq!(registry.current_rev(guard.session_id()), 2);
     }
 
     #[tokio::test]
@@ -575,7 +551,7 @@ bridge.onHostMessage(async raw => {
     }
 
     #[tokio::test]
-    async fn dispatch_view_event_rejects_future_unmatched_and_forged_events_and_resync_recovers() {
+    async fn dispatch_view_event_rejects_future_unmatched_and_forged_events() {
         let registry = Arc::new(PluginViewRegistry::with_runner(Arc::new(
             |_plugin, _method, _params, _cancel| Box::pin(async { Ok(json!({ "ok": true })) }),
         )));
@@ -589,26 +565,20 @@ bridge.onHostMessage(async raw => {
                 let rev = 1;
                 bridge.onHostMessage(raw => {
                   const msg = JSON.parse(raw);
-                  if (msg.type === "ui.resync") {
-                    rev = msg.expectedRev + 1;
+                  if (msg.type === "ui.event") {
+                    rev += 1;
                     bridge.sendUi(JSON.stringify({
                       type: "ui.render",
                       version: 1,
                       viewId: "main",
                       rev,
-                      tree: { type: "Button", props: { label: "resynced" }, events: { onPress: "h_ok" } }
-                    }));
-                    return;
-                  }
-                  if (msg.type === "ui.event") {
-                    rev += 1;
-                    bridge.sendUi(JSON.stringify({
-                      type: "ui.patch",
-                      version: 1,
-                      viewId: "main",
-                      baseRev: rev - 1,
-                      rev,
-                      ops: [{ op: "update", path: "root/btn", props: { label: `${msg.nodeId}:${msg.handlerId}` } }]
+                      tree: {
+                        type: "Stack",
+                        children: [
+                          { type: "Button", key: "btn", props: { label: `${msg.nodeId}:${msg.handlerId}` }, events: { onPress: "h_go" } },
+                          { type: "Button", key: "other", props: { label: "Other" }, events: { onPress: "h_other" } }
+                        ]
+                      }
                     }));
                   }
                 });
@@ -633,30 +603,19 @@ bridge.onHostMessage(async raw => {
         let _initial =
             poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
 
-        // Forward rev, unknown node, and a handler forged from a sibling are all dropped before
-        // reaching the VM.
         registry.dispatch_view_event(guard.session_id(), 2, "root/btn", "h_go", &json!({}));
         registry.dispatch_view_event(guard.session_id(), 1, "root/missing", "h_go", &json!({}));
         registry.dispatch_view_event(guard.session_id(), 1, "root/btn", "h_other", &json!({}));
-        // A trailing rev is accepted when the handler is still bound: the host may not have
-        // polled the latest patch yet. This event reaches the VM first and sets the label.
         registry.dispatch_view_event(guard.session_id(), 0, "root/stale", "h_go", &json!({}));
 
-        let patch = poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.patch").await;
-        assert_eq!(patch["ops"][0]["props"]["label"], "root/stale:h_go");
-
-        // Frontend-initiated resync triggers fresh ui.render
-        registry.request_resync(guard.session_id());
-        let resynced = poll_until(&registry, guard.session_id(), |v| {
-            v["type"] == "ui.render" && v["rev"] == 3
+        let updated = poll_until(&registry, guard.session_id(), |v| {
+            v["type"] == "ui.render" && v["rev"] == 2
         })
         .await;
-        assert_eq!(resynced["tree"]["props"]["label"], "resynced");
-
-        // Second consecutive frontend resync without an intervening successful patch emits fatal error
-        registry.request_resync(guard.session_id());
-        let fatal = poll_until(&registry, guard.session_id(), |v| v["type"] == "error").await;
-        assert_eq!(fatal["fatal"], true);
+        assert_eq!(
+            updated["tree"]["children"][0]["props"]["label"],
+            "root/stale:h_go"
+        );
     }
 
     #[test]
@@ -840,7 +799,7 @@ bridge.onHostMessage(async raw => {
         );
     }
 
-    const BURST_PATCH_SCRIPT: &str = r#"
+    const BURST_RENDER_SCRIPT: &str = r#"
     const bridge = globalThis.__byokViewHost;
     let rev = 1;
     const nodes = [];
@@ -851,18 +810,17 @@ bridge.onHostMessage(async raw => {
       const msg = JSON.parse(raw);
       if (msg.type === "plugin.event" && msg.event === "burst") {
         const chunk = `${msg.payload.i}:`.padEnd(14000, "x");
-        const ops = [];
+        const next = [];
         for (let i = 0; i < 15; i += 1) {
-          ops.push({ op: "text", path: `root/t${i}/0`, value: chunk });
+          next.push({ type: "Text", key: `t${i}`, children: [chunk] });
         }
         rev += 1;
         bridge.sendUi(JSON.stringify({
-          type: "ui.patch",
+          type: "ui.render",
           version: 1,
           viewId: "main",
-          baseRev: rev - 1,
           rev,
-          ops,
+          tree: { type: "Stack", children: next },
         }));
       }
     });
@@ -982,13 +940,13 @@ bridge.onHostMessage(async raw => {
         )));
         let manifest = test_manifest(&json!([]), &[]);
         let guard = registry
-            .open_session_guard(Arc::clone(&manifest), "main", BURST_PATCH_SCRIPT.into())
+            .open_session_guard(Arc::clone(&manifest), "main", BURST_RENDER_SCRIPT.into())
             .unwrap();
 
         let _initial =
             poll_until(&registry, guard.session_id(), |v| v["type"] == "ui.render").await;
 
-        // Pause consumption and continuously emit legal ~210 KiB ui.patch frames past the 4 MiB budget.
+        // Pause consumption and continuously emit legal ~210 KiB ui.render frames past the 4 MiB budget.
         let mut max_queued = 0_usize;
         let ended = tokio::time::timeout(Duration::from_secs(10), async {
             for i in 0..64 {

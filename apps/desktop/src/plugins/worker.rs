@@ -17,7 +17,6 @@ use super::{
     host_calls::{HostContext, ViewEmitter},
     invocation::{InvocationState, Pending, WorkerStreamItem},
     manifest::ResourceOriginPolicy,
-    plugin_fs::PluginFs,
     vm::{
         self,
         loader::Modules,
@@ -100,13 +99,9 @@ impl PluginWorker {
         network_hosts: Vec<String>,
         entry: String,
         loader: Modules,
-        fs: Option<PluginFs>,
         view_emitter: Option<ViewEmitter>,
     ) -> Self {
         let mut host = HostContext::new(&plugin_id, resource_origin, network_hosts);
-        if let Some(fs) = fs {
-            host = host.with_fs(fs);
-        }
         if let Some(emitter) = view_emitter {
             host = host.with_view_emitter(emitter);
         }
@@ -397,10 +392,6 @@ impl PluginWorker {
                         }
                         WorkerMessage::Event { id, event } => {
                             deliver_event(&pending, &host, &id, &event);
-                        }
-                        WorkerMessage::HostCall { .. } => {
-                            tracing::warn!(target: "plugin", "rejected legacy host_call frame");
-                            break;
                         }
                     }
                 }
@@ -840,7 +831,6 @@ mod tests {
                 manifest.network_hosts(),
                 "echo/main.js".into(),
                 loader,
-                None,
                 None,
             ),
         )

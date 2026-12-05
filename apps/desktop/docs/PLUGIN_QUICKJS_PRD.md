@@ -133,7 +133,7 @@ rquickjs = { package = "quickjs-jit", version = "=0.14.2", default-features = fa
 
 `read_frames` 依旧跑在 tokio 任务上，所以 tokio 侧的 `tokio::spawn` 不需要传 `Handle`；VM 线程完全不碰 tokio。
 
-`protocol.rs` 的帧枚举把 `&'a str` 换成 `String`（帧要进队列），字段名、tag、`requestId`、可选 `status` 全部不变。**`HostCall` 变体保留在枚举里**，用来读旧格式的测试样本与日志；生产路径不再产生它（见 §5.6）。
+`protocol.rs` 的帧枚举把 `&'a str` 换成 `String`（帧要进队列），字段名、tag、`requestId`、可选 `status` 全部不变。旧 `HostCall` 变体已删除：未知 `host_call` 帧 serde 解析失败并终止该会话。
 
 被删掉的是 `spawn_host_call` 及其 invocation 槽：能力调用不再从帧进入，`MAX_HOST_CALLS_PER_INVOCATION = 8` 移到 native 侧计数（§5.6）。
 

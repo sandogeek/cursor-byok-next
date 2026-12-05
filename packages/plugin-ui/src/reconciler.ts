@@ -12,17 +12,14 @@ import {
 import {
   decodePathSegment,
   encodePathSegment,
-  MAX_PATCH_OPS,
   NODE_TYPE_SET,
   type HandlerId,
   type JsonValue,
   type NodeType,
-  type PatchOp,
   type UiEventMessage,
   type ViewNode,
 } from "./protocol.ts";
 
-const MAX_PATCH_OPS_PER_BATCH = MAX_PATCH_OPS;
 const FRAME_COALESCE_MS = 16;
 const ALL_DIGITS_RE = /^\d+$/;
 
@@ -31,7 +28,7 @@ interface ShadowNode {
   type: NodeType;
   userKey?: string;
   props: Record<string, JsonValue>;
-  /** Host event name -> handler ID, serialized into `ui.render` / `ui.patch`. */
+  /** Host event name -> handler ID, serialized into `ui.render`. */
   events: Record<string, HandlerId>;
   /** Host event name -> handler ID for the currently mounted closure set. */
   eventIds: Record<string, HandlerId>;
@@ -60,10 +57,6 @@ type LifecycleState =
     }
   | ({
       kind: "synced";
-      pendingOps: PatchOp[];
-    } & TimedFlushState)
-  | ({
-      kind: "resyncing";
     } & TimedFlushState)
   | {
       kind: "closed";
@@ -76,6 +69,7 @@ interface RootContainer {
   handlers: Map<string, (data: unknown) => void>;
   nextHandlerSeq: number;
   state: LifecycleState;
+  lastSentTree: ViewNode | null;
 }
 
 type RawProps = Record<string, unknown>;
@@ -315,26 +309,22 @@ function serializeNode(node: ShadowNode): ViewNode {
   return out;
 }
 
-function serializeChild(child: ShadowNode | ShadowText): ViewNode | string {
-  return child.kind === "text" ? child.text : serializeNode(child);
-}
-
 function clearFlushTimer(state: LifecycleState): void {
-  if ((state.kind === "synced" || state.kind === "resyncing") && state.flushTimer !== null) {
+  if (state.kind === "synced" && state.flushTimer !== null) {
     clearTimeout(state.flushTimer);
     state.flushTimer = null;
   }
 }
 
 function hasRenderedTree(state: LifecycleState): boolean {
-  return state.kind === "synced" || state.kind === "resyncing";
+  return state.kind === "synced";
 }
 
-function sendFullRender(container: RootContainer, rev: number): void {
+function sendFullRender(container: RootContainer, rev: number, tree: ViewNode): void {
+  container.lastSentTree = tree;
   container.state = {
     kind: "synced",
     rev,
-    pendingOps: [],
     lastSentAtMs: Date.now(),
     flushTimer: null,
   };
@@ -343,26 +333,8 @@ function sendFullRender(container: RootContainer, rev: number): void {
     version: 1,
     viewId: container.viewId,
     rev,
-    tree: serializeNode(container.root),
+    tree,
   });
-}
-
-function requestResync(container: RootContainer, expectedRev: number): void {
-  const state = container.state;
-  if (state.kind === "closed") return;
-  if (state.kind === "initial") {
-    state.revFloor = Math.max(state.revFloor, expectedRev);
-    emitFlush(container);
-    return;
-  }
-  clearFlushTimer(state);
-  container.state = {
-    kind: "resyncing",
-    rev: Math.max(state.rev, expectedRev),
-    lastSentAtMs: state.lastSentAtMs,
-    flushTimer: null,
-  };
-  emitFlush(container);
 }
 
 function emitFlush(container: RootContainer): void {
@@ -372,46 +344,23 @@ function emitFlush(container: RootContainer): void {
 
   const dupError = findDuplicateSiblingKey(container.root, container.root);
   if (dupError !== null) {
-    if (state.kind === "synced") {
-      container.state = {
-        kind: "resyncing",
-        rev: state.rev,
-        lastSentAtMs: state.lastSentAtMs,
-        flushTimer: null,
-      };
-    }
     if (typeof console !== "undefined" && typeof console.error === "function") {
       console.error(`[plugin-ui] ${dupError}`);
     }
     return;
   }
 
+  const tree = serializeNode(container.root);
+  if (state.kind === "synced" && jsonEqual(tree, container.lastSentTree)) {
+    return;
+  }
+
   if (state.kind === "initial") {
-    sendFullRender(container, state.revFloor + 1);
+    sendFullRender(container, state.revFloor + 1, tree);
     return;
   }
 
-  if (state.kind === "resyncing" || state.pendingOps.length > MAX_PATCH_OPS_PER_BATCH) {
-    sendFullRender(container, state.rev + 1);
-    return;
-  }
-
-  if (state.pendingOps.length === 0) return;
-
-  const baseRev = state.rev;
-  const nextRev = baseRev + 1;
-  const ops = state.pendingOps;
-  state.rev = nextRev;
-  state.pendingOps = [];
-  state.lastSentAtMs = Date.now();
-  container.transport.sendUi({
-    type: "ui.patch",
-    version: 1,
-    viewId: container.viewId,
-    rev: nextRev,
-    baseRev,
-    ops,
-  });
+  sendFullRender(container, state.rev + 1, tree);
 }
 
 function scheduleFlush(container: RootContainer, immediate: boolean): void {
@@ -419,9 +368,6 @@ function scheduleFlush(container: RootContainer, immediate: boolean): void {
   if (state.kind === "closed") return;
   if (state.kind === "initial") {
     emitFlush(container);
-    return;
-  }
-  if (state.kind === "synced" && state.pendingOps.length === 0) {
     return;
   }
   if (immediate) {
@@ -435,7 +381,7 @@ function scheduleFlush(container: RootContainer, immediate: boolean): void {
   }
   if (state.flushTimer === null) {
     state.flushTimer = setTimeout(() => {
-      if (container.state.kind !== "synced" && container.state.kind !== "resyncing") {
+      if (container.state.kind !== "synced") {
         return;
       }
       container.state.flushTimer = null;
@@ -494,28 +440,8 @@ function insertChildNode(
       if (!fromConnected) {
         activateSubtreeHandlers(child, container);
       }
-      if (container.state.kind === "synced") {
-        if (oldPath !== null) {
-          container.state.pendingOps.push({
-            op: "move",
-            path: oldPath,
-            toParentPath: pathOf(parent, container.root),
-            toIndex: clampedIndex,
-          });
-        } else {
-          container.state.pendingOps.push({
-            op: "insert",
-            parentPath: pathOf(parent, container.root),
-            index: clampedIndex,
-            node: serializeChild(child),
-          });
-        }
-      }
     } else if (fromConnected) {
       unregisterHandlers(child, container);
-      if (container.state.kind === "synced" && oldPath !== null) {
-        container.state.pendingOps.push({ op: "remove", path: oldPath });
-      }
     }
     return;
   }
@@ -526,31 +452,16 @@ function insertChildNode(
   child.parent = parent;
   if (isConnectedToRoot(parent, container.root)) {
     activateSubtreeHandlers(child, container);
-    if (container.state.kind === "synced") {
-      container.state.pendingOps.push({
-        op: "insert",
-        parentPath: pathOf(parent, container.root),
-        index: clampedIndex,
-        node: serializeChild(child),
-      });
-    }
   }
 }
 
 function removeChildNode(
   container: RootContainer,
-  parent: ShadowNode,
+  _parent: ShadowNode,
   child: ShadowNode | ShadowText,
 ): void {
-  const path =
-    container.state.kind === "synced" && isConnectedToRoot(child, container.root)
-      ? pathOf(child, container.root)
-      : null;
   removeFromParent(child);
   unregisterHandlers(child, container);
-  if (path !== null && container.state.kind === "synced") {
-    container.state.pendingOps.push({ op: "remove", path });
-  }
 }
 
 type UpdatePayload = {
@@ -723,23 +634,9 @@ const reconciler = ReactReconciler<
 
   commitUpdate(instance, updatePayload) {
     const container = findRootContainer(instance);
-    const propsChanged = !jsonEqual(instance.props, updatePayload.props);
-    const prevEvents = container?.state.kind === "synced" ? { ...instance.events } : null;
     instance.props = updatePayload.props;
     if (container && isConnectedToRoot(instance, container.root)) {
       syncNodeHandlers(instance, container, updatePayload.eventFns);
-      if (container.state.kind === "synced" && prevEvents !== null) {
-        const eventsChanged = !jsonEqual(prevEvents, instance.events);
-        if (propsChanged || eventsChanged) {
-          const op: PatchOp = {
-            op: "update",
-            path: pathOf(instance, container.root),
-          };
-          if (propsChanged) op.props = { ...instance.props };
-          if (eventsChanged) op.events = { ...instance.events };
-          container.state.pendingOps.push(op);
-        }
-      }
     } else {
       instance.eventFns = updatePayload.eventFns;
     }
@@ -747,18 +644,6 @@ const reconciler = ReactReconciler<
 
   commitTextUpdate(textInstance, _oldText, newText) {
     textInstance.text = newText;
-    const container = findRootContainer(textInstance);
-    if (
-      container &&
-      container.state.kind === "synced" &&
-      isConnectedToRoot(textInstance, container.root)
-    ) {
-      container.state.pendingOps.push({
-        op: "text",
-        path: pathOf(textInstance, container.root),
-        value: newText,
-      });
-    }
   },
 
   clearContainer(container) {
@@ -769,9 +654,8 @@ const reconciler = ReactReconciler<
 
   /**
    * `Offscreen` / `LegacyHidden` visibility has no wire representation: the protocol
-   * has no `hidden` prop, and these hooks run without emitting a `ui.patch`, so
-   * mutating `props` here would desync the shadow tree from the host tree (and any
-   * later `update` op carrying that prop is rejected by the Rust validator).
+   * has no `hidden` prop. These hooks run without emitting a frame, so mutating
+   * `props` here would desync the shadow tree from the host tree.
    * Suspense content is instead mounted/unmounted through the normal reconcile path.
    */
   hideInstance() {},
@@ -814,14 +698,14 @@ function findNodeByHandlerId(
  * Authorizes one `ui.event` frame.
  *
  * `rev` is the host's local revision, which can trail the VM's own revision by one or
- * more patches (the host has not yet polled them). When `rev` matches, the `nodeId`
+ * more renders (the host has not yet polled them). When `rev` matches, the `nodeId`
  * path must resolve and carry `handlerId`; when it trails, the path may already be
  * stale, so the event is authorized by the handler binding alone — handler IDs are
  * unique per tree (`duplicate_handlers`), so the binding identifies exactly one node.
  */
 function handleUiEvent(container: RootContainer, msg: UiEventMessage): void {
   const state = container.state;
-  if (state.kind !== "synced" && state.kind !== "resyncing") return;
+  if (state.kind !== "synced") return;
   if (msg.viewId !== container.viewId) return;
   // The host only ever knows revisions it has already applied; a rev from the future
   // would claim a tree the host cannot have rendered.
@@ -883,6 +767,7 @@ export function createRoot(viewId?: string, transport?: ViewTransport): PluginUi
     handlers: new Map(),
     nextHandlerSeq: 0,
     state: { kind: "initial", revFloor: 0 },
+    lastSentTree: null,
   };
   rootMap.set(rootNode, container);
 
@@ -902,11 +787,6 @@ export function createRoot(viewId?: string, transport?: ViewTransport): PluginUi
   const unsubscribe = activeTransport.onHostMessage((message) => {
     if (message.type === "ui.event") {
       handleUiEvent(container, message);
-      return;
-    }
-    if (message.type === "ui.resync") {
-      if (message.viewId !== container.viewId) return;
-      requestResync(container, message.expectedRev);
       return;
     }
     if (message.type === "ui.closed") {

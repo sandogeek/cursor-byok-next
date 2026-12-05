@@ -32,23 +32,6 @@ export type NetworkEventStream = {
   lines: AsyncIterable<string>;
 };
 
-export type PluginFsEntry = {
-  name: string;
-  kind: "file" | "directory";
-  size: number;
-};
-
-export type PluginFsContext = {
-  readText(path: string): Promise<string>;
-  writeText(path: string, content: string): Promise<void>;
-  readBytes(path: string): Promise<Uint8Array>;
-  writeBytes(path: string, content: Uint8Array): Promise<void>;
-  list(path?: string): Promise<PluginFsEntry[]>;
-  remove(path: string): Promise<void>;
-  mkdir(path: string): Promise<void>;
-  exists(path: string): Promise<boolean>;
-};
-
 export type PluginViewContext = {
   emit(event: string, payload?: JsonValue): Promise<void>;
 };
@@ -68,7 +51,6 @@ export type PluginContext = {
     stream(input: ProtocolStreamInput): Promise<void>;
   };
   view: PluginViewContext;
-  fs: PluginFsContext;
   signal: AbortSignal;
 };
 
@@ -141,22 +123,14 @@ export function __descriptor(definition: ProviderPluginDefinition) {
         type: method.type,
         id: method.id,
         displayName: method.displayName,
-        description: method.type === "form" ? null : method.description ?? null,
-        callback: method.type === "oauth2.authorization-code"
-          ? {
-            port: method.callback?.port ?? null,
-            path: method.callback?.path ?? "/oauth-callback",
-          }
-          : null,
-        fields: method.type === "form"
-          ? method.fields.map((field) => ({
-            id: field.id,
-            label: field.label,
-            type: field.type,
-            required: field.required ?? false,
-            placeholder: field.placeholder ?? null,
-          }))
-          : [],
+        description: null,
+        fields: method.fields.map((field) => ({
+          id: field.id,
+          label: field.label,
+          type: field.type,
+          required: field.required ?? false,
+          placeholder: field.placeholder ?? null,
+        })),
       })),
       canRefresh: resource.refresh !== undefined,
       canRemove: resource.remove !== undefined,

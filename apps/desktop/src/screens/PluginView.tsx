@@ -2,7 +2,7 @@ import { cleanup, colorScheme, createMotion, effect, locale, Scroll, signal, Tex
 import { t } from "nsh/i18n";
 import { Button } from "../ui/Button";
 import { motion } from "../ui/motion";
-import { applyPatch, type JsonValue, type PatchOp, type ViewNode } from "../ui/pluginViewProtocol";
+import { type JsonValue, type ViewNode } from "../ui/pluginViewProtocol";
 import { PluginViewTree } from "../ui/PluginViewTree";
 import { StatusBadge, Surface } from "../ui/Surface";
 
@@ -22,7 +22,6 @@ export interface PluginViewSessionClient {
     handlerId: string,
     dataJson?: string | null,
   ): Promise<void> | void;
-  requestViewResync?(sessionId: string): Promise<void> | void;
   setViewEnv(sessionId: string, appearance: string, locale: string): Promise<void> | void;
   closeView(sessionId: string): Promise<void> | void;
 }
@@ -30,10 +29,7 @@ export interface PluginViewSessionClient {
 type InboundFrame =
   | { type: "ready" }
   | { type: "error"; message?: string }
-  | { type: "ui.render"; rev: number; tree: ViewNode }
-  | { type: "ui.patch"; baseRev: number; rev: number; ops: PatchOp[] };
-
-const DEFAULT_RESYNC_TIMEOUT_MS = 5000;
+  | { type: "ui.render"; rev: number; tree: ViewNode };
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -44,7 +40,6 @@ export function PluginView(props: {
   viewId: string;
   title: string;
   appearance?: "system" | "light" | "dark";
-  resyncTimeoutMs?: number;
   client?: PluginViewSessionClient;
   onBack: () => void;
 }) {
@@ -76,23 +71,9 @@ export function PluginView(props: {
     const pluginId = props.pluginId;
     const viewId = props.viewId;
     const client = props.client;
-    const resyncMs =
-      props.resyncTimeoutMs !== undefined && props.resyncTimeoutMs > 0
-        ? props.resyncTimeoutMs
-        : DEFAULT_RESYNC_TIMEOUT_MS;
 
     let cancelled = false;
     let activeSession: string | null = null;
-    let resyncTimer: ReturnType<typeof setTimeout> | null = null;
-    let awaitingResync = false;
-    let resyncEpoch = 0;
-
-    const clearResyncTimer = () => {
-      if (resyncTimer !== null) {
-        clearTimeout(resyncTimer);
-        resyncTimer = null;
-      }
-    };
 
     const closeActiveSession = () => {
       sessionId.set(null);
@@ -106,9 +87,6 @@ export function PluginView(props: {
     const enterError = (message: string) => {
       if (cancelled) return;
       cancelled = true;
-      awaitingResync = false;
-      resyncEpoch += 1;
-      clearResyncTimer();
       lastSentEnv = null;
       tree.set(null);
       rev.set(0);
@@ -153,8 +131,6 @@ export function PluginView(props: {
         };
         sessionId.set(opened);
 
-        let patchFailureStreak = 0;
-
         while (!cancelled) {
           const frames = await client.pollView(opened);
           if (cancelled || frames.length === 0) break;
@@ -172,56 +148,9 @@ export function PluginView(props: {
               enterError(parsed.message ?? t("plugins.view.errorTitle"));
               return;
             } else if (parsed.type === "ui.render") {
-              awaitingResync = false;
-              resyncEpoch += 1;
-              clearResyncTimer();
               rev.set(parsed.rev);
               tree.set(parsed.tree);
               status.set("ready");
-            } else if (parsed.type === "ui.patch") {
-              if (awaitingResync) {
-                continue;
-              }
-              const current = tree();
-              let patchErr: string | null = null;
-              if (!current || parsed.baseRev !== rev()) {
-                patchErr = "UI patch revision mismatch";
-              } else {
-                try {
-                  const nextTree = applyPatch(current, parsed.ops);
-                  patchFailureStreak = 0;
-                  rev.set(parsed.rev);
-                  tree.set(nextTree);
-                  status.set("ready");
-                } catch (cause) {
-                  patchErr = errorText(cause);
-                }
-              }
-              if (patchErr !== null) {
-                patchFailureStreak += 1;
-                if (patchFailureStreak > 1 || !client.requestViewResync) {
-                  enterError(patchErr);
-                  return;
-                }
-                awaitingResync = true;
-                resyncEpoch += 1;
-                const epoch = resyncEpoch;
-                clearResyncTimer();
-                resyncTimer = setTimeout(() => {
-                  resyncTimer = null;
-                  if (epoch !== resyncEpoch || !awaitingResync) return;
-                  enterError("UI resync timed out");
-                }, resyncMs);
-                try {
-                  void Promise.resolve(client.requestViewResync(opened)).catch((cause) => {
-                    if (epoch !== resyncEpoch || !awaitingResync) return;
-                    enterError(errorText(cause));
-                  });
-                } catch (cause) {
-                  enterError(errorText(cause));
-                  return;
-                }
-              }
             }
           }
         }
@@ -232,9 +161,6 @@ export function PluginView(props: {
 
     return () => {
       cancelled = true;
-      awaitingResync = false;
-      resyncEpoch += 1;
-      clearResyncTimer();
       lastSentEnv = null;
       closeActiveSession();
     };

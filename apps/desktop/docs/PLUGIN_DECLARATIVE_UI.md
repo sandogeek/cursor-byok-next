@@ -19,11 +19,11 @@
 插件不再拥有任何原生视图。插件代码只在现有 worker/VM 中运行，通过 `HostChannel` 发送一棵 **JSON 视图树**；宿主 TSX 用自己的组件渲染，用户事件回传给插件。
 
 ```text
-插件 worker (QuickJS)                       宿主
-┌───────────────────────┐   ui.render (首帧)  ┌─────────────────────────┐
+插件 UI VM (QuickJS)                        宿主
+┌───────────────────────┐   ui.render (全量)  ┌─────────────────────────┐
 │ 插件 TSX (React)      │ ─────────────────▶ │ PluginViewTree (TSX)    │
-│  └ react-reconciler   │   ui.patch (增量)   │  └ applyPatch → 宿主组件│
-│     → ui.patch/render │ ─────────────────▶ │  用户操作 → dispatch    │
+│  └ react-reconciler   │                    │  └ 整树替换 → 宿主组件  │
+│     → ui.render       │                    │  用户操作 → dispatch    │
 │ onPress={() => ...}   │ ◀───────────────── │                         │
 └───────────────────────┘      ui.event       └─────────────────────────┘
 ```
@@ -61,33 +61,19 @@ wire 字段名统一为 `handlerId`（`ui.event` 消息、Rust 入口参数、`d
 
 | 方向 | 方法 | 载荷 | 说明 |
 | --- | --- | --- | --- |
-| 插件 → 宿主 | `ui.render` | `{ viewId, rev, tree }` | 首帧或 reconciler 判定需要整树重建时发送；`rev` 单调递增 |
-| 插件 → 宿主 | `ui.patch` | `{ viewId, rev, baseRev, ops }` | 常规更新，增量 patch；`baseRev` 是上一次成功应用的 `rev`，`ops` 见 §3.3 |
+| 插件 → 宿主 | `ui.render` | `{ viewId, rev, tree }` | 每次提交都发整树；`rev` 单调递增。`ui.patch` / `ui.resync` 已删除 |
 | 宿主 → 插件 | `ui.event` | `{ viewId, rev, nodeId, handlerId, data }` | `handlerId` 是节点 `events` 里的值；`data` 按事件类型裁剪（见 §4）。`rev` 是宿主已应用的 `rev`，见 §5.2 |
 | 宿主 → 插件 | `plugin.env` | `{ appearance, locale }` | 沿用评审 §5 的环境通知，不重载 |
 | 宿主 → 插件 | `ui.closed` | `{ viewId }` | View 被关闭，插件释放状态 |
 
-第一版即采用 reconciler：插件 SDK 内置 `react-reconciler` host config，产出增量 `ui.patch`；仅在首帧、`baseRev` 不被宿主接受（如重连、`rev` 跳号）时回退为 `ui.render` 整树重建。协议字段 `ui.version = 1` 起即包含两种消息，不再分「简单版/完整版」两套协议。
+组件白名单、props、events 与限额的唯一来源是 `packages/plugin-ui/src/protocol-schema.json`。SDK `protocol.ts` 直接 import，Rust `view_host/protocol` `include_str!`，宿主 `pluginViewProtocol.ts` 再从 SDK 读同一份。未知出站帧（含旧 `ui.patch`）在 Rust 入站边界拒绝。
 
-### 3.3 Patch 操作
+SDK reconciler 在 commit 后按约 16 ms 窗口合并，每次 flush 发一帧全量 `ui.render`。
 
-```ts
-type PatchOp =
-  | { op: "insert"; parentPath: string; index: number; node: ViewNode }
-  | { op: "remove"; path: string }
-  | { op: "update"; path: string; props?: Record<string, Json>; events?: Record<string, HandlerId> }
-  | { op: "move"; path: string; toParentPath: string; toIndex: number }
-  | { op: "text"; path: string; value: string };
-```
-
-- `path` 是节点的无损编码 `key` 路径（如 `root/form/submit`、`root/a%2Fb`），未给 `key` 或文本子节点使用当时兄弟下标；与 `ui.render` 的寻址方式一致，`ui.event` 的 `nodeId` 复用同一路径空间。可变列表子节点缺 `key` 且发生重排时 SDK 输出开发期警告。
-- 宿主按 `baseRev` 校验：与本地当前 `rev` 不一致时整批 `ops` 拒绝，回复 `ui.resync`（`{ viewId, expectedRev }`），插件收到后发一次 `ui.render` 整树重建。前端宿主应用 `ui.patch` 失败时同样整批丢弃、保留当前树与 `rev` 并调用 `request_view_resync` 请求单次重建；连续重复失败（不经过成功 patch）即停止为错误状态，避免无限循环。
-- 一次 `ui.patch` 的 `ops` 数 ≤ 500；更大的变更宿主拒绝并要求整树重建。
-
-### 3.4 限制
+### 3.3 限制
 
 - 单棵树或入站帧序列化后 ≤ 256 KB（262,144 UTF-8 字节），节点数 ≤ 2000，深度 ≤ 32；超限拒绝并 emit `error`。
-- `ui.render` / `ui.patch` 频率合并：按约 16 ms 时间窗口合并（`setTimeout` 节流，非屏幕刷新帧同步）。
+- `ui.render` 频率合并：按约 16 ms 时间窗口合并（`setTimeout` 节流，非屏幕刷新帧同步）。
 - 字符串上限统一按 **UTF-8 字节**计算：节点 `props` / `key` 单字符串 ≤ 4 KB（4096 UTF-8 字节，Rust 入站拒绝超限，宿主 `sanitizeProps` 按码点边界截断作最终防御）；`children` 文本节点 ≤ 16 KB（16384 UTF-8 字节，Rust 入站拒绝超限）。
 
 ## 4. 组件白名单（第一版）
@@ -99,7 +85,7 @@ type PatchOp =
 | `Stack` | `direction`、`gap`、`align`、`justify`、`wrap`、`padding`、`surface` | — |
 | `Text` | `variant`（`body`/`caption`/`title`/`mono`）、`tone`（`default`/`muted`/`success`/`warning`/`destructive`）、`selectable`、`role`（`header`/`alert`） | — |
 
-> **协议约束（`Text` 子节点）**：`Text` 仅接受直接文本子节点（wire 层的 `string[]`，JSX 层的 `TextChildren`）；不支持嵌套组件子树或混合文本（如 `<Text>a <Text>b</Text></Text>`、`<Text><Badge ... /></Text>`）。该约束同时由 SDK 类型与 reconciler、Rust `protocol` 校验（`ui.render` 与 `ui.patch` 的 `insert`/`move`）以及宿主 `applyPatch` 强制拒绝。
+> **协议约束（`Text` 子节点）**：`Text` 仅接受直接文本子节点（wire 层的 `string[]`，JSX 层的 `TextChildren`）；不支持嵌套组件子树或混合文本（如 `<Text>a <Text>b</Text></Text>`、`<Text><Badge ... /></Text>`）。该约束同时由 SDK 类型与 reconciler、Rust `protocol` 校验强制拒绝。
 | `Button` | `label`、`variant`（`primary`/`secondary`/`ghost`）、`size`、`disabled`、`loading`（5s 超时宿主自动复位并提示）、`submit`（为 `true` 时点击除触发自身 `onPress` 外显式提交外层 `Form`）、`testID` | `onPress` |
 | `Input` | `value`、`placeholder`、`secret`、`disabled`、`keyboardType`（`default`/`url`）、`name`、`testID` | `onChange(value)`、`onSubmit(value)`（在 `Form` 内回车同时触发外层 `Form.onSubmit`） |
 | `Select` | `value`、`options[{value,label}]`、`label`、`disabled`、`name`、`testID` | `onChange(value)` |
@@ -119,7 +105,7 @@ type PatchOp =
 规则：
 
 - 每种类型有一份 props schema，`sanitize` 丢弃未知键、校验类型；颜色只接受主题 token，不接受任意 CSS。
-- 不提供 `Image` 任意 URL；需要图标时用宿主图标名或包内 `assets/` 相对路径，经 `PluginFs` 校验。
+- 不提供 `Image` 任意 URL；需要图标时用宿主图标名或包内 `assets/` 相对路径，由安装包只读路径校验。
 - `Dialog` / `Menu` 由宿主组件实现，自动计入评审 P1-6 的全局浮层计数。
 - 新增类型走设计稿评审，不允许插件注册组件。
 
@@ -155,24 +141,19 @@ function Node({ node, path, dispatch }: NodeProps) {
     </C>
   );
 }
-
-function applyPatch(tree: ViewNode, ops: PatchOp[]): ViewNode {
-  // 原子克隆整棵树并按 §3.3 顺序应用 ops，任一 op 失败整批抛出且原树不变。
-  return ops.reduce(applyOne, cloneNode(tree));
-}
 ```
 
-- `PluginViewTree` 维护 `{ rev, tree }`：收到 `ui.render` 时整树替换并记录 `rev`；收到 `ui.patch` 时若 `baseRev === rev` 则先通过 `applyPatch` 计算新树，成功后才更新 `tree` 与 `rev`；若 `baseRev` 不匹配或 `applyPatch` 抛错则保留当前树并调 `requestViewResync` 请求一次 `ui.render`（连续重复失败进入错误态）。
+- `PluginViewTree` 维护当前 `tree`：收到 `ui.render` 时整树替换。没有 `ui.patch`、没有 `applyPatch`、没有 `requestViewResync`。
 - `dispatch` 发 `ui.event` 时带上当前 `rev`、`nodeId` 与 handler ID；Rust 入口与 SDK 侧按 §5.2 的规则校验（handler 绑定即授权，过期 `rev` 可接受，未来 `rev` 丢弃），不满足则静默丢弃。
-- 受控输入：`Input` 本地先更新显示值，避免往返延迟导致光标跳动；收到 `update`/`text` patch 时若值与本地一致则不覆盖。
+- 受控输入：`Input` 本地先更新显示值，避免往返延迟导致光标跳动；后续 `ui.render` 若值与本地一致则不覆盖。
 - 表单提交：`Form` 通过显式表单上下文接收内部 `Input` 的 `onSubmit`（回车）及带 `submit: true` 的 `Button` 点击，不依赖事件 ID 字符串比较，普通 `Button.onPress` 不会重复提交外层 `Form`。
 - 插件超时（如 5 秒未响应事件）时，按钮 `loading` 自动解除并提示。
 
 ### 5.2 Rust 侧
 
-- `protocol.rs` 与 `bridge.rs` 在入站边界对 `ui.render` / `ui.patch` 进行原子校验：帧大小、节点数、深度、`ops` 数、`rev`/`baseRev` 单调性、13 类组件白名单、节点字段与各组件 props schema、`Text` 禁止组件子节点、事件白名单、handler ID 格式与全树唯一性、同级 `key` 唯一性及 UTF-8 字节上限，校验通过后原样转发前端。
-- `bridge.rs` 每会话出站队列设 `4 MiB`（`MAX_OUTBOUND_QUEUE_BYTES`）字节预算；前端消费慢导致溢出时，清空未消费积压并发送终态 `error` 帧（`fatal: true`）、关闭会话并停止 UI VM，不丢弃最旧 patch 后继续转发（避免后续 `baseRev` 基线断裂），前端据此进入可重载错误态。
-- `bridge.rs` 校验 `ui.event` 的 `rev`、`nodeId` 与绑定 handler ID，并提供有界的 `request_resync` 通道；`plugin.*` 沿用现有权限与限流控制。
+- `protocol.rs` 与 `bridge.rs` 在入站边界对 `ui.render` 进行原子校验：帧大小、节点数、深度、`rev` 单调性、13 类组件白名单、节点字段与各组件 props schema、`Text` 禁止组件子节点、事件白名单、handler ID 格式与全树唯一性、同级 `key` 唯一性及 UTF-8 字节上限，校验通过后原样转发前端。未知帧类型（含 `ui.patch`）拒绝。
+- `bridge.rs` 每会话出站队列设 `4 MiB`（`MAX_OUTBOUND_QUEUE_BYTES`）字节预算；前端消费慢导致溢出时，清空未消费积压并发送终态 `error` 帧（`fatal: true`）、关闭会话并停止 UI VM，前端据此进入可重载错误态。
+- `bridge.rs` 校验 `ui.event` 的 `rev`、`nodeId` 与绑定 handler ID；`plugin.*` 沿用现有权限与限流控制。
 
   事件授权规则（Rust `validate_event` 与 SDK `handleUiEvent` 两侧一致）：
 
@@ -181,12 +162,12 @@ function applyPatch(tree: ViewNode, ops: PatchOp[]): ViewNode {
   | `rev` 大于当前 `rev` | 丢弃 | 宿主只知道自己已应用过的 `rev`，未来 `rev` 声称的树不可能已渲染 |
   | `rev` 等于当前 `rev`，`nodeId` 路径解析失败 | 丢弃 | 同步状态下渲染路径与 `rev` 一致，路径必须成立 |
   | `rev` 等于当前 `rev`，`nodeId` 节点 `events` 不含 `handlerId` | 丢弃 | 防止事件被伪造到错误节点 |
-  | `rev` 小于当前 `rev`（宿主尚未拉到最新 patch） | `handlerId` 仍绑定在树中即接受 | 路径可能已过期，但 handler ID 全树唯一（`duplicate_handlers` 校验），绑定本身已定位唯一节点 |
+  | `rev` 小于当前 `rev`（宿主尚未拉到最新 render） | `handlerId` 仍绑定在树中即接受 | 路径可能已过期，但 handler ID 全树唯一（`duplicate_handlers` 校验），绑定本身已定位唯一节点 |
   | `handlerId` 为空或已从树中移除 | 丢弃 | 未绑定的 ID 无法定位节点，也无法在插件 VM 里找回闭包 |
 
   放宽过期 `rev` 的原因：宿主 `PluginView.tsx` 用本地 `rev()` 发事件，而 VM 侧在同一批次里已经推进了 `rev`；严格相等会让这段时间窗内用户点击的按钮事件静默丢失。Rust 与 SDK 都保留对「未来 `rev`」的拒绝，因此放宽不会引入越权事件。
 
-- `hidden` 没有 wire 表示：`react-reconciler` 的 `hideInstance` / `unhideInstance` / `hideTextInstance` / `unhideTextInstance`（Suspense / Offscreen 可见性）在 SDK 里是空实现。这些 hook 不产生 `ui.patch`，若在其中改写 shadow `props`，后续任何 `update` 都会把该 prop 带进 `ops`，被 Rust 的 props schema 校验整体回滚；整树 `ui.render` 也会与宿主树不一致。Suspense 的可见性因此改为正常的挂载/卸载路径。
+- `hidden` 没有 wire 表示：`react-reconciler` 的 `hideInstance` / `unhideInstance` / `hideTextInstance` / `unhideTextInstance`（Suspense / Offscreen 可见性）在 SDK 里是空实现。这些 hook 不产生帧，若在其中改写 shadow `props`，后续 `ui.render` 也会与宿主树不一致。Suspense 的可见性因此改为正常的挂载/卸载路径。
 - 删除 `view_host/{macos,linux,windows}.rs`、`IsolationGuard`、`plugin-nsh-view` 组件注册；`view_host/mod.rs` 只保留 View 注册与通道管理。
 
 ### 5.3 业务页面归属：插件自己声明与实现
@@ -201,8 +182,8 @@ crates/builtin-magpie/
 
 apps/desktop/src/
 ├── screens/Plugins.tsx        卡片、安装、卸载、命令 action、通用 PluginView（无业务表单）
-├── screens/PluginView.tsx     View 会话：open/poll/patch/dispatch/setEnv/close
-├── ui/pluginViewProtocol.ts   白名单校验与 applyPatch
+├── screens/PluginView.tsx     View 会话：open/poll/dispatch/setEnv/close
+├── ui/pluginViewProtocol.ts   白名单 sanitize（schema 来自 plugin-ui）
 └── plugins/view_host/bridge.rs  plugin.business 的入站校验与限流
 ```
 
@@ -247,7 +228,7 @@ SDK 侧（`packages/plugin-ui/test/bridge.test.ts`）覆盖：`plugin.business` 
 
 ### 6.1 JSX runtime 与 reconciler
 
-插件作者写 TSX，用 `useState` / `useEffect` 管理状态，SDK 内置基于 `react-reconciler` 的 host config，直接输出增量 `ui.patch`：
+插件作者写 TSX，用 `useState` / `useEffect` 管理状态，SDK 内置基于 `react-reconciler` 的 host config，每次 flush 发全量 `ui.render`：
 
 ```ts
 // @cursor-byok/plugin-ui/jsx-runtime —— 复用 React 自身的 jsx-runtime
@@ -260,9 +241,9 @@ export { jsx, jsxs, Fragment } from "react/jsx-runtime";
 ```
 
 - 宿主类型（`Stack`/`Button`/`Form`/...）是 SDK 导出的函数组件，内部标记为 reconciler 的原生元素类型；白名单外的标签在 TS 层直接不存在，编译不过。
-- 事件走普通 React props（`onPress={() => ...}`），reconciler 在 **commit 阶段**把闭包注册进 `handlerId → fn` 表（`createInstance` 与 `prepareUpdate` 仅做纯提取，不改写 handler 表，确保并发 render 被中止时不留副作用），生成的 `ui.patch` 里 `events` 字段放的是 `handlerId`，不序列化函数本身。
+- 事件走普通 React props（`onPress={() => ...}`），reconciler 在 **commit 阶段**把闭包注册进 `handlerId → fn` 表（`createInstance` 与 `prepareUpdate` 仅做纯提取，不改写 handler 表，确保并发 render 被中止时不留副作用），生成的 `ui.render` 里 `events` 字段放的是 `handlerId`，不序列化函数本身。
 - `useEffect`、`useState`、`useRef` 均可用；不支持的 DOM/BOM API（如 `document`、`window`）在 worker 环境里本来就不存在。
-- host config 的 `commitUpdate`/`appendChild`/`removeChild` 等直接拼成 §3.3 的 `PatchOp`，按约 16 ms 时间窗口合并后经 `render` 通道发 `ui.patch`；首次 `createRoot().render()` 发 `ui.render` 整树。
+- host config 在 shadow tree 上做 mutation，按约 16 ms 时间窗口合并后经 `render` 通道发全量 `ui.render`。
 
 ### 6.2 使用方式
 
@@ -294,7 +275,7 @@ function SettingsView() {
 createRoot(viewId).render(<SettingsView />);
 ```
 
-reconciler 按微任务批量 commit，同一轮状态更新只产生一次 `ui.patch`。
+reconciler 按微任务批量 commit，同一轮状态更新只产生一次 `ui.render`。
 
 ### 6.3 代价与边界
 
@@ -307,8 +288,8 @@ reconciler 按微任务批量 commit，同一轮状态更新只产生一次 `ui.
 | 步骤 | 内容 | 门槛 |
 | --- | --- | --- |
 | 1 | 统计 Magpie `ui/App.tsx` 用到的组件与 NSH 原生调用，定出白名单 | 白名单与缺口清单入本文 §4 |
-| 2 | `ViewNode`/`PatchOp` 类型、SDK（`react-reconciler` host config、jsx-runtime） | SDK 单测：组件树 → `ui.render`/`ui.patch`、白名单外标签编译报错 |
-| 3 | 宿主 `PluginViewTree`、`applyPatch`、`sanitize`、`bridge.rs` 的 `ui.render`/`ui.patch`/`ui.event`/`ui.resync` | 超限树/非法 `baseRev` 被拒并触发 resync；未知类型/属性被丢弃 |
+| 2 | `ViewNode` 类型、SDK（`react-reconciler` host config、jsx-runtime） | SDK 单测：组件树 → `ui.render`、白名单外标签编译报错 |
+| 3 | 宿主 `PluginViewTree`、`sanitize`、`bridge.rs` 的 `ui.render`/`ui.event` | 超限树被拒；未知类型/属性被丢弃 |
 | 4 | Magpie 迁移：组件换成 SDK 白名单组件、事件改普通 React props、原生调用改走 `plugin.*` 桥 | Magpie 功能回归通过 |
 | 5 | 业务页面改为插件 View：Magpie 声明 `gateways` 并自己实现表单、删除确认与目录刷新 | Magpie 端到端增删刷新通过；宿主 TSX 无业务表单 |
 | 6 | 删除 `view_host` 平台文件、`IsolationGuard`、`vendor/nsh` 补丁，回到上游 NSH | `cargo test -p desktop` 三端通过；`vendor/nsh` 移除 |

@@ -14,7 +14,7 @@ import type {
   ProviderModelView,
   ProvidersSnapshot,
 } from "cursor-byok-next/native";
-import { applyPatch, sanitizeEvents, sanitizeProps, type ViewNode } from "./src/ui/pluginViewProtocol";
+import { sanitizeEvents, sanitizeProps, type ViewNode } from "./src/ui/pluginViewProtocol";
 import { childSlotKey } from "./src/ui/PluginViewTree";
 
 const missing: HarnessState = {
@@ -317,9 +317,6 @@ function options(
           if (dataJson && dataJson !== "{}") {
             calls.push(`viewDispatchData:${nodeId}:${handlerId}:${dataJson}`);
           }
-        },
-        "plugins.requestViewResync": ({ sessionId }: { sessionId: string }) => {
-          calls.push(`viewResync:${sessionId}`);
         },
         "plugins.setViewEnv": (_payload: { sessionId: string; appearance: string; locale: string }) => undefined,
         "plugins.closeView": ({ sessionId }: { sessionId: string }) => {
@@ -1357,15 +1354,23 @@ test("插件页可打开声明式视图、交互并安全返回卡片", async ()
     ],
     [
       JSON.stringify({
-        type: "ui.patch",
+        type: "ui.render",
         version: 1,
         viewId: "gateways",
-        baseRev: 1,
         rev: 2,
-        ops: [
-          { op: "text", path: "root/heading/0", value: "Declarative:1" },
-          { op: "update", path: "root/inc", props: { label: "增量更新", disabled: false } },
-        ],
+        tree: {
+          type: "Stack",
+          props: { gap: "sm" },
+          children: [
+            { type: "Text", key: "heading", children: ["Declarative:1"] },
+            {
+              type: "Button",
+              key: "inc",
+              props: { label: "增量更新", disabled: false },
+              events: { onPress: "h_inc" },
+            },
+          ],
+        },
       }),
     ],
   ];
@@ -1558,7 +1563,7 @@ test("卸载运行中插件时显示任务警告并尊重保留或删除数据�
   expect(calls).toContain("uninstall:dev.example.busy:true");
 });
 
-test("pluginViewProtocol 过滤未知属性并正确应用增量补丁", () => {
+test("pluginViewProtocol 过滤未知属性并截断超长字符串", () => {
   const cleanButton = sanitizeProps("Button", {
     label: "Save",
     variant: "primary",
@@ -1574,51 +1579,31 @@ test("pluginViewProtocol 过滤未知属性并正确应用增量补丁", () => {
   expect(sanitizeProps("UnknownWidget", { foo: "bar" })).toEqual({});
   expect(sanitizeEvents({ onPress: "h_1", onHover: "h_2" })).toEqual({ onPress: "h_1" });
 
-  const initial: ViewNode = {
+  const tree: ViewNode = {
     type: "Stack",
     children: [
-      { type: "Text", key: "heading", children: ["Count:0"] },
+      { type: "Text", key: "heading", children: ["Count:1"], props: { tone: "success" } },
       {
         type: "Button",
         key: "save",
-        props: { label: "Save", disabled: true },
-        events: { onPress: "h_save" },
+        props: { label: "Save", disabled: false },
+        events: { onPress: "h_save_2" },
       },
       {
         type: "List",
         key: "list",
         children: [
-          { type: "ListItem", key: "a", props: { title: "a" } },
           { type: "ListItem", key: "b", props: { title: "b" } },
+          { type: "ListItem", key: "c", props: { title: "c" } },
         ],
       },
     ],
   };
-  const patched = applyPatch(initial, [
-    { op: "text", path: "root/heading/0", value: "Count:1" },
-    { op: "move", path: "root/list/b", toParentPath: "root/list", toIndex: 0 },
-    {
-      op: "insert",
-      parentPath: "root/list",
-      index: 2,
-      node: { type: "ListItem", key: "c", props: { title: "c" } },
-    },
-    { op: "update", path: "root/heading", props: { tone: "success" } },
-    { op: "update", path: "root/save", props: { label: "Save", disabled: false } },
-    { op: "remove", path: "root/list/a" },
-  ]);
-  expect((patched.children![0] as ViewNode).children![0]).toBe("Count:1");
-  expect((patched.children![0] as ViewNode).props?.tone).toBe("success");
-  const saveButton = patched.children![1] as ViewNode;
-  expect(saveButton.props).toEqual({ label: "Save", disabled: false });
-  expect(saveButton.events).toEqual({ onPress: "h_save" });
-  const eventsOnly = applyPatch(patched, [
-    { op: "update", path: "root/save", events: { onPress: "h_save_2" } },
-  ]);
-  expect((eventsOnly.children![1] as ViewNode).props).toEqual({ label: "Save", disabled: false });
-  expect((eventsOnly.children![1] as ViewNode).events).toEqual({ onPress: "h_save_2" });
-  const listChildren = (patched.children![2] as ViewNode).children as ViewNode[];
-  expect(listChildren.map((c) => c.key)).toEqual(["b", "c"]);
+  expect((tree.children![0] as ViewNode).children![0]).toBe("Count:1");
+  expect((tree.children![0] as ViewNode).props?.tone).toBe("success");
+  expect((tree.children![1] as ViewNode).props).toEqual({ label: "Save", disabled: false });
+  expect((tree.children![1] as ViewNode).events).toEqual({ onPress: "h_save_2" });
+  expect(((tree.children![2] as ViewNode).children as ViewNode[]).map((c) => c.key)).toEqual(["b", "c"]);
 
   // UTF-8 byte truncation: CJK (3 bytes/char) and emoji (4 bytes/char)
   const cjk = sanitizeProps("Button", { label: "中".repeat(2000) });
@@ -1629,89 +1614,6 @@ test("pluginViewProtocol 过滤未知属性并正确应用增量补丁", () => {
   // Event whitelist respects node type when type is provided
   expect(sanitizeEvents({ onPress: "h_1", onChange: "h_2" }, "Button")).toEqual({ onPress: "h_1" });
   expect(sanitizeEvents({ onPress: "h_1" }, "Stack")).toEqual({});
-});
-
-test("PluginView patch failure triggers single resync recovery and stops on repeated failure", async () => {
-  const calls: string[] = [];
-  const setup = options(ready, calls, magpieReady);
-  let phase = 0;
-  const baseRender = JSON.stringify({
-    type: "ui.render",
-    version: 1,
-    viewId: "overview",
-    rev: 1,
-    tree: {
-      type: "Stack",
-      children: [{ type: "Text", key: "heading", children: ["Initial"] }],
-    },
-  });
-  const badPatch = JSON.stringify({
-    type: "ui.patch",
-    version: 1,
-    viewId: "overview",
-    baseRev: 1,
-    rev: 2,
-    ops: [{ op: "text", path: "root/missing/0", value: "Never" }],
-  });
-  const recoveredRender = JSON.stringify({
-    type: "ui.render",
-    version: 1,
-    viewId: "overview",
-    rev: 3,
-    tree: {
-      type: "Stack",
-      children: [{ type: "Text", key: "heading", children: ["Recovered"] }],
-    },
-  });
-  const goodPatch = JSON.stringify({
-    type: "ui.patch",
-    version: 1,
-    viewId: "overview",
-    baseRev: 3,
-    rev: 4,
-    ops: [{ op: "text", path: "root/heading/0", value: "UpdatedAfterResync" }],
-  });
-
-  setup.host.handlers["plugins.pollView"] = async () => {
-    phase += 1;
-    if (phase === 1) return [baseRender, badPatch];
-    if (phase === 2) return [recoveredRender, goodPatch];
-    return [];
-  };
-
-  const app = await open("./test-fixtures/App.tsx", setup);
-  await app.press("插件配置");
-  await app.press("管理网关…");
-  await app.waitUntil(() => app.texts().includes("UpdatedAfterResync"));
-  expect(calls.filter((c) => c.startsWith("viewResync:"))).toHaveLength(1);
-
-  // Repeated patch failure after resync transitions to error without looping
-  const failCalls: string[] = [];
-  const failSetup = options(ready, failCalls, magpieReady);
-  let failPhase = 0;
-  failSetup.host.handlers["plugins.pollView"] = async () => {
-    failPhase += 1;
-    if (failPhase === 1) return [baseRender, badPatch];
-    if (failPhase === 2) {
-      return [
-        recoveredRender,
-        JSON.stringify({
-          type: "ui.patch",
-          version: 1,
-          viewId: "overview",
-          baseRev: 3,
-          rev: 4,
-          ops: [{ op: "text", path: "root/still_missing/0", value: "FailAgain" }],
-        }),
-      ];
-    }
-    return [];
-  };
-  const failApp = await open("./test-fixtures/App.tsx", failSetup);
-  await failApp.press("插件配置");
-  await failApp.press("管理网关…");
-  await failApp.waitUntil(() => failApp.texts().includes("插件视图已停止"));
-  expect(failCalls.filter((c) => c.startsWith("viewResync:"))).toHaveLength(1);
 });
 
 test("Form 提交由 Input Enter 和显式 submit 按钮触发，普通 Button 不重复提交", async () => {
@@ -1884,26 +1786,35 @@ test("动态表单卸载 Input/Select/Switch 时注销已移除字段，并保�
     sendKeyHeader: false,
   });
 
-  // Patch removes Input/Select/Switch for API key auth and switches to no-key mode
-  await app.host.send("tree.patch", [
-    { op: "text", path: "root/status/0", value: "Mode:none" },
-    {
-      op: "update",
-      path: "root/authMode",
-      props: {
-        name: "authMode",
-        value: "none",
-        testID: "form-auth-mode",
-        options: [
-          { value: "apiKey", label: "API Key" },
-          { value: "none", label: "No Key" },
-        ],
+  // Full render removes Input/Select/Switch for API key auth and switches to no-key mode
+  await app.host.send("tree.render", {
+    type: "Form",
+    key: "authForm",
+    events: { onSubmit: "h_submit" },
+    children: [
+      { type: "Text", key: "status", children: ["Mode:none"] },
+      {
+        type: "Select",
+        key: "authMode",
+        props: {
+          name: "authMode",
+          value: "none",
+          testID: "form-auth-mode",
+          options: [
+            { value: "apiKey", label: "API Key" },
+            { value: "none", label: "No Key" },
+          ],
+        },
+        events: { onChange: "h_auth_change" },
       },
-    },
-    { op: "remove", path: "root/apiKey" },
-    { op: "remove", path: "root/keyScope" },
-    { op: "remove", path: "root/sendKeyHeader" },
-  ]);
+      {
+        type: "Button",
+        key: "submit",
+        props: { label: "SubmitAuth", submit: true },
+        events: { onPress: "h_submit_btn" },
+      },
+    ],
+  });
   await app.waitUntil(() => app.texts().includes("Mode:none"));
   await app.press("SubmitAuth");
 
@@ -1975,20 +1886,34 @@ test("动态表单字段改名或清空 name 时注销旧键，且同名替换�
   });
 
   // Rename all three fields in place
-  await app.host.send("tree.patch", [
-    { op: "text", path: "root/phase/0", value: "Phase:renamed" },
-    { op: "update", path: "root/in", props: { name: "newInput", value: "v1", testID: "rename-input" } },
-    {
-      op: "update",
-      path: "root/sel",
-      props: { name: "newSelect", value: "s2", options: selectOptions, testID: "rename-select" },
-    },
-    {
-      op: "update",
-      path: "root/sw",
-      props: { name: "newSwitch", value: false, label: "Toggle", testID: "rename-switch" },
-    },
-  ]);
+  await app.host.send("tree.render", {
+    type: "Form",
+    key: "renameForm",
+    events: { onSubmit: "h_submit" },
+    children: [
+      { type: "Text", key: "phase", children: ["Phase:renamed"] },
+      {
+        type: "Input",
+        key: "in",
+        props: { name: "newInput", value: "v1", testID: "rename-input" },
+      },
+      {
+        type: "Select",
+        key: "sel",
+        props: { name: "newSelect", value: "s2", options: selectOptions, testID: "rename-select" },
+      },
+      {
+        type: "Switch",
+        key: "sw",
+        props: { name: "newSwitch", value: false, label: "Toggle", testID: "rename-switch" },
+      },
+      {
+        type: "Button",
+        key: "submit",
+        props: { label: "SubmitRename", submit: true },
+      },
+    ],
+  });
   await app.waitUntil(() => app.texts().includes("Phase:renamed"));
   await app.press("SubmitRename");
 
@@ -2003,21 +1928,34 @@ test("动态表单字段改名或清空 name 时注销旧键，且同名替换�
   expect("oldSwitch" in afterRename).toBe(false);
 
   // Clear Input name and replace keyed Select with a new node sharing name="newSelect"
-  await app.host.send("tree.patch", [
-    { op: "text", path: "root/phase/0", value: "Phase:cleared" },
-    { op: "update", path: "root/in", props: { value: "v2", testID: "rename-input" } },
-    { op: "remove", path: "root/sel" },
-    {
-      op: "insert",
-      parentPath: "root",
-      index: 2,
-      node: {
+  await app.host.send("tree.render", {
+    type: "Form",
+    key: "renameForm",
+    events: { onSubmit: "h_submit" },
+    children: [
+      { type: "Text", key: "phase", children: ["Phase:cleared"] },
+      {
+        type: "Input",
+        key: "in",
+        props: { value: "v2", testID: "rename-input" },
+      },
+      {
         type: "Select",
         key: "sel2",
         props: { name: "newSelect", value: "s1", options: selectOptions, testID: "rename-select-2" },
       },
-    },
-  ]);
+      {
+        type: "Switch",
+        key: "sw",
+        props: { name: "newSwitch", value: false, label: "Toggle", testID: "rename-switch" },
+      },
+      {
+        type: "Button",
+        key: "submit",
+        props: { label: "SubmitRename", submit: true },
+      },
+    ],
+  });
   await app.waitUntil(() => app.texts().includes("Phase:cleared"));
   await app.press("SubmitRename");
 
@@ -2097,10 +2035,29 @@ test("childSlotKey 区分无 key 下标与显式 #0 key，不碰撞且保持 wir
   expect(events.some((e) => e.nodeId === "root/#0" && e.handlerId === "h_change_keyed")).toBe(true);
 
   // Remove the unkeyed index-0 Input so key "#0" shifts to index 0; it must keep its own state ("b2")
-  await app.host.send("tree.patch", [
-    { op: "remove", path: "root/0" },
-    { op: "text", path: "root/phase/0", value: "Phase:afterRemove" },
-  ]);
+  await app.host.send("tree.render", {
+    type: "Form",
+    key: "collisionForm",
+    events: { onSubmit: "h_submit" },
+    children: [
+      {
+        type: "Input",
+        key: "#0",
+        props: { name: "hashZero", value: "b", testID: "input-keyed" },
+        events: { onChange: "h_change_keyed" },
+      },
+      {
+        type: "Text",
+        key: "phase",
+        children: ["Phase:afterRemove"],
+      },
+      {
+        type: "Button",
+        key: "submit",
+        props: { label: "SubmitCollision", submit: true },
+      },
+    ],
+  });
   await app.waitUntil(() => app.texts().includes("Phase:afterRemove"));
 
   await app.type("id:input-keyed", "3");
@@ -2216,12 +2173,28 @@ test("PluginView 切换语言和外观时不重载会话，保留输入草稿并
   currentRev += 1;
   await app.host.send("test.pushFrames", [
     JSON.stringify({
-      type: "ui.patch",
+      type: "ui.render",
       version: 1,
       viewId: "overview",
-      baseRev: currentRev - 1,
       rev: currentRev,
-      ops: [{ op: "text", path: "root/env/0", value: `Env:${envCalls[0]!.appearance}:${envCalls[0]!.locale}` }],
+      tree: {
+        type: "Form",
+        key: "envForm",
+        events: { onSubmit: "h_submit" },
+        children: [
+          { type: "Text", key: "env", children: [`Env:${envCalls[0]!.appearance}:${envCalls[0]!.locale}`] },
+          {
+            type: "Input",
+            key: "draft",
+            props: { name: "draft", value: "unsaved-draft", testID: "env-draft-input" },
+          },
+          {
+            type: "Button",
+            key: "submit",
+            props: { label: "SubmitDraft", submit: true },
+          },
+        ],
+      },
     }),
   ]);
   await app.waitUntil(() => app.texts().includes("Env:light:en-US"));
@@ -2231,12 +2204,28 @@ test("PluginView 切换语言和外观时不重载会话，保留输入草稿并
   currentRev += 1;
   await app.host.send("test.pushFrames", [
     JSON.stringify({
-      type: "ui.patch",
+      type: "ui.render",
       version: 1,
       viewId: "overview",
-      baseRev: currentRev - 1,
       rev: currentRev,
-      ops: [{ op: "text", path: "root/env/0", value: `Env:${envCalls[1]!.appearance}:${envCalls[1]!.locale}` }],
+      tree: {
+        type: "Form",
+        key: "envForm",
+        events: { onSubmit: "h_submit" },
+        children: [
+          { type: "Text", key: "env", children: [`Env:${envCalls[1]!.appearance}:${envCalls[1]!.locale}`] },
+          {
+            type: "Input",
+            key: "draft",
+            props: { name: "draft", value: "unsaved-draft", testID: "env-draft-input" },
+          },
+          {
+            type: "Button",
+            key: "submit",
+            props: { label: "SubmitDraft", submit: true },
+          },
+        ],
+      },
     }),
   ]);
   await app.waitUntil(() => app.texts().includes("Env:dark:en-US"));
@@ -2312,143 +2301,6 @@ test("PluginView 打开过程中切换语言只打开一次并在就绪后同步
     { sessionId: "session-pending-1", appearance: "light", locale: "en-US" },
   ]);
   await app.host.send("test.pushFrames", []);
-});
-
-test("PluginView resync 请求立即拒绝时进入错误态、移除旧树并关闭会话", async () => {
-  const closeCalls: string[] = [];
-  const resyncCalls: string[] = [];
-  const dispatchCalls: string[] = [];
-  let openCount = 0;
-
-  const base = options(ready);
-  const setup: OpenOptions = {
-    ...base,
-    host: {
-      ...base.host,
-      params: { pushPoll: true },
-      handlers: {
-        ...base.host.handlers,
-        "plugins.openView": () => {
-          openCount += 1;
-          return `session-resync-reject-${openCount}`;
-        },
-        "plugins.requestViewResync": ({ sessionId }: { sessionId: string }) => {
-          resyncCalls.push(sessionId);
-          return Promise.reject(new Error("resync refused by host"));
-        },
-        "plugins.closeView": ({ sessionId }: { sessionId: string }) => {
-          closeCalls.push(sessionId);
-        },
-        "plugins.dispatchViewEvent": ({ handlerId }: { handlerId: string }) => {
-          dispatchCalls.push(handlerId);
-        },
-      },
-    },
-  };
-
-  const app = await open("./test-fixtures/PluginViewEnv.tsx", setup);
-  await app.host.send("test.pushFrames", [
-    JSON.stringify({
-      type: "ui.render",
-      version: 1,
-      viewId: "overview",
-      rev: 1,
-      tree: {
-        type: "Stack",
-        children: [
-          { type: "Text", key: "label", children: ["OldTreeReady"] },
-          { type: "Button", key: "btn", props: { label: "OldAction" }, events: { onPress: "h_old" } },
-        ],
-      },
-    }),
-  ]);
-  await app.waitUntil(() => app.texts().includes("OldAction"));
-
-  await app.host.send("test.pushFrames", [
-    JSON.stringify({
-      type: "ui.patch",
-      version: 1,
-      viewId: "overview",
-      baseRev: 1,
-      rev: 2,
-      ops: [{ op: "text", path: "root/missing/0", value: "Never" }],
-    }),
-  ]);
-
-  await app.waitUntil(() => app.texts().includes("插件视图已停止"));
-  expect(app.texts()).toContain("resync refused by host");
-  expect(app.texts()).toContain("已停止");
-  expect(app.texts()).not.toContain("OldAction");
-  expect(app.texts()).not.toContain("OldTreeReady");
-  expect(resyncCalls).toEqual(["session-resync-reject-1"]);
-  expect(closeCalls).toEqual(["session-resync-reject-1"]);
-  expect(dispatchCalls).toEqual([]);
-});
-
-test("PluginView resync 请求成功但没有任何回帧时在截止时间后收敛到错误态并关闭会话", async () => {
-  const closeCalls: string[] = [];
-  const resyncCalls: string[] = [];
-  const dispatchCalls: string[] = [];
-
-  const base = options(ready);
-  const setup: OpenOptions = {
-    ...base,
-    host: {
-      ...base.host,
-      params: { pushPoll: true, resyncTimeoutMs: 60 },
-      handlers: {
-        ...base.host.handlers,
-        "plugins.openView": () => "session-resync-timeout-1",
-        "plugins.requestViewResync": ({ sessionId }: { sessionId: string }) => {
-          resyncCalls.push(sessionId);
-        },
-        "plugins.closeView": ({ sessionId }: { sessionId: string }) => {
-          closeCalls.push(sessionId);
-        },
-        "plugins.dispatchViewEvent": ({ handlerId }: { handlerId: string }) => {
-          dispatchCalls.push(handlerId);
-        },
-      },
-    },
-  };
-
-  const app = await open("./test-fixtures/PluginViewEnv.tsx", setup);
-  await app.host.send("test.pushFrames", [
-    JSON.stringify({
-      type: "ui.render",
-      version: 1,
-      viewId: "overview",
-      rev: 1,
-      tree: {
-        type: "Stack",
-        children: [
-          { type: "Text", key: "label", children: ["QuietOldTree"] },
-          { type: "Button", key: "btn", props: { label: "QuietOldAction" }, events: { onPress: "h_quiet" } },
-        ],
-      },
-    }),
-  ]);
-  await app.waitUntil(() => app.texts().includes("QuietOldAction"));
-
-  await app.host.send("test.pushFrames", [
-    JSON.stringify({
-      type: "ui.patch",
-      version: 1,
-      viewId: "overview",
-      baseRev: 1,
-      rev: 2,
-      ops: [{ op: "text", path: "root/missing/0", value: "Never" }],
-    }),
-  ]);
-
-  await app.waitUntil(() => app.texts().includes("插件视图已停止"));
-  expect(app.texts()).toContain("UI resync timed out");
-  expect(app.texts()).toContain("已停止");
-  expect(app.texts()).not.toContain("QuietOldAction");
-  expect(app.texts()).not.toContain("QuietOldTree");
-  expect(resyncCalls).toEqual(["session-resync-timeout-1"]);
-  expect(closeCalls).toEqual(["session-resync-timeout-1"]);
-  expect(dispatchCalls).toEqual([]);
 });
 
 test("添加自定义供应商时空表单可直接关闭，已输入内容关闭前需确认", async () => {

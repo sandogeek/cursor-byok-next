@@ -1,3 +1,5 @@
+import schema from "./protocol-schema.json";
+
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 
@@ -21,12 +23,11 @@ export type NodeType = (typeof NODE_TYPES)[number];
 
 export const NODE_TYPE_SET: ReadonlySet<string> = new Set(NODE_TYPES);
 
-export const MAX_STRING_PROP_BYTES = 4096;
-export const MAX_TEXT_NODE_BYTES = 16384;
-export const MAX_TREE_BYTES = 256 * 1024;
-export const MAX_TREE_NODES = 2000;
-export const MAX_TREE_DEPTH = 32;
-export const MAX_PATCH_OPS = 500;
+export const MAX_STRING_PROP_BYTES = schema.limits.maxStringPropBytes;
+export const MAX_TEXT_NODE_BYTES = schema.limits.maxTextNodeBytes;
+export const MAX_TREE_BYTES = schema.limits.maxTreeBytes;
+export const MAX_TREE_NODES = schema.limits.maxTreeNodes;
+export const MAX_TREE_DEPTH = schema.limits.maxTreeDepth;
 
 const ALL_DIGITS_RE = /^\d+$/;
 
@@ -95,13 +96,6 @@ export type ViewNode = {
 /** Opaque per-root handler token (`h_N`) minted by the plugin UI SDK. */
 export type HandlerId = string;
 
-export type PatchOp =
-  | { op: "insert"; parentPath: string; index: number; node: ViewNode | string }
-  | { op: "remove"; path: string }
-  | { op: "update"; path: string; props?: Record<string, JsonValue>; events?: Record<string, HandlerId> }
-  | { op: "move"; path: string; toParentPath: string; toIndex: number }
-  | { op: "text"; path: string; value: string };
-
 export type HostParams = {
   pluginId: string;
   viewId: string;
@@ -119,16 +113,7 @@ export type UiRenderMessage = {
   tree: ViewNode;
 };
 
-export type UiPatchMessage = {
-  type: "ui.patch";
-  version: 1;
-  viewId: string;
-  rev: number;
-  baseRev: number;
-  ops: PatchOp[];
-};
-
-export type UiOutboundMessage = UiRenderMessage | UiPatchMessage;
+export type UiOutboundMessage = UiRenderMessage;
 
 export type UiEventMessage = {
   type: "ui.event";
@@ -138,12 +123,6 @@ export type UiEventMessage = {
   /** Handler ID echoed from `ViewNode.events`, not the host event name. */
   handlerId: string;
   data?: JsonValue;
-};
-
-export type UiResyncMessage = {
-  type: "ui.resync";
-  viewId: string;
-  expectedRev: number;
 };
 
 export type UiClosedMessage = {
@@ -167,7 +146,8 @@ export type PluginEventMessage = {
 
 export type UiInboundMessage =
   | UiEventMessage
-  | UiResyncMessage
   | UiClosedMessage
   | PluginEnvMessage
   | PluginEventMessage;
+
+export { schema as VIEW_PROTOCOL_SCHEMA };

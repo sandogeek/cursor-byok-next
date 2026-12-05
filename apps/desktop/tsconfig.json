@@ -1,5 +1,13 @@
 {
   "extends": "./.nsh/tsconfig.json",
-  "include": ["**/*.ts", "**/*.tsx"],
+  "compilerOptions": {
+    "resolveJsonModule": true
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "../../packages/plugin-ui/src/protocol.ts",
+    "../../packages/plugin-ui/src/protocol-schema.json"
+  ],
   "exclude": ["src/plugins/sdk/**"]
 }
