@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: ""
+      run_package:
+        description: Build and upload desktop packages
+        required: false
+        type: boolean
+        default: true
   pull_request:
   push:
     branches:
@@ -24,6 +29,7 @@ env:
   # CI builds each crate once: no incremental state and no debug info.
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
+  RUST_TOOLCHAIN: "1.100.0"
   # One pin for CI: Cargo.toml's `nsh-*` versions, `.nsh/rust`'s crates
   # and the app's `.nsh/types` all come from this CLI, and check-release.mjs
   # refuses a mismatch with the Cargo dependencies.
@@ -75,23 +81,47 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
+      - name: Disable Windows Defender real-time monitoring
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try { Set-MpPreference -DisableRealtimeMonitoring $true } catch { Write-Host "Skipping Defender tweak: $_" }
+
       # The vendored protoc binary and aws-lc-rs build C; Linux also needs
-      # a linker and `pkg-config` for the openssl-free stack.
+      # a linker and `mold` for fast linking.
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake mold
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           # One Rust version for every job: a new stable can add a clippy lint
           # (assert_is_empty arrived in 1.100), so CI must not move on its own.
           # Bump together with the fixes it needs.
-          toolchain: "1.100.0"
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy, rust-analyzer, rust-src
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target"
+          shared-key: ci-rust-${{ runner.os }}-${{ runner.arch }}
+          cache-all-crates: true
+
+      # `nsh` builds `.nsh/rust` into `apps/desktop/target`, outside root `./target`.
+      - name: Restore nsh check cache
+        id: nsh-check-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/.nsh/rust
+            apps/desktop/target
+          key: nsh-check-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ env.NSH_VERSION }}-${{ hashFiles('Cargo.lock', 'apps/desktop/Cargo.toml') }}
+          restore-keys: |
+            nsh-check-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ env.NSH_VERSION }}-
 
       # `nsh test` runs `cargo test` of the app's crate *and* its TSX tests;
       # it builds the crate in `.nsh/rust`, so install the CLI first.
@@ -105,18 +135,17 @@ jobs:
       - name: Run clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
-      - name: Check cursor-capture feature (desktop)
-        run: cargo check -p nsh-app-cursor-byok-next --features cursor-capture
-
       - name: Install deslop-please
         run: cargo install --locked deslop-please --version 0.1.4
 
       - name: Run deslop-please
         run: deslop-please --all-features
 
+      # `nsh test` runs `nsh-app-cursor-byok-next`'s Rust unit tests alongside
+      # TSX tests, so skip it here to avoid running the suite twice.
       - name: Run workspace tests
         if: matrix.tests
-        run: cargo test --locked --workspace --all-targets
+        run: cargo test --locked --workspace --all-targets --exclude nsh-app-cursor-byok-next
 
       # The app's own checks on their own platform: `cargo check` of the crate
       # with its platform code, then `tsc` against the declarations `nsh`
@@ -134,61 +163,76 @@ jobs:
         working-directory: apps/desktop
         run: nsh test
 
-  # One packaging build per platform, the same three the release makes: a
-  # target packages only on itself, and the workflow must keep packaging
-  # after a change in `nsh.json` or the app's entry.
+      - name: Prune nsh check cache
+        if: steps.nsh-check-cache.outputs.cache-hit != 'true'
+        run: node .github/scripts/clean-nsh-target.mjs apps/desktop/target
+
+      - name: Save nsh check cache
+        if: steps.nsh-check-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/desktop/.nsh/rust
+            apps/desktop/target
+          key: nsh-check-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ env.NSH_VERSION }}-${{ hashFiles('Cargo.lock', 'apps/desktop/Cargo.toml') }}
+
+  # One packaging job per release platform in parallel: a target packages only
+  # on itself, and PRs/main verify all five release architectures up front.
   package:
-    name: Package (${{ matrix.target }})
+    name: Package (${{ matrix.platform }})
+    if: github.event_name != 'workflow_call' || inputs.run_package
     needs: repository
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: macos
+          - platform: macos-aarch64
+            target: macos
+            arch: arm64
             os: macos-15
-          - target: linux
+            rust_target: ""
+          - platform: macos-x86_64
+            target: macos
+            arch: x86_64
+            os: macos-15
+            rust_target: x86_64-apple-darwin
+          - platform: linux-x86_64
+            target: linux
+            arch: ""
             os: ubuntu-24.04
-          - target: windows
+            rust_target: ""
+          - platform: linux-aarch64
+            target: linux
+            arch: ""
+            os: ubuntu-24.04-arm
+            rust_target: ""
+          - platform: windows-x86_64
+            target: windows
+            arch: ""
             os: windows-latest
+            rust_target: ""
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
 
-      # NSH's Linux desktop runtime links GTK 4, WebKitGTK and GStreamer.
-      # The release runner is built here, so it needs the development
-      # packages, not only the runtime ones.
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake libgtk-4-dev libwebkitgtk-6.0-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/package-desktop
         with:
-          workspaces: ". -> target"
-          # A separate cache per target: the release runners reuse them.
-          key: package-${{ matrix.target }}
-
-      - uses: ./.github/actions/install-nsh
-        with:
-          version: ${{ env.NSH_VERSION }}
-
-      - name: Package the app
-        working-directory: apps/desktop
-        # `$RUNNER_TEMP` is a bash variable; pwsh (the Windows default) would
-        # expand it to nothing and hand iscc a `/out\...` path it reads as a flag.
-        shell: bash
-        run: nsh package --target ${{ matrix.target }} -o "$RUNNER_TEMP/out"
+          platform: ${{ matrix.platform }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          rust-target: ${{ matrix.rust_target }}
+          rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
+          nsh-version: ${{ env.NSH_VERSION }}
+          out-dir: ${{ runner.temp }}/out
 
       - name: Keep the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: package-${{ matrix.target }}
-          path: ${{ runner.temp }}/out
+          name: package-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/Cursor-BYOK-Next-*-${{ matrix.platform }}.*
+          retention-days: 7
           if-no-files-found: error

@@ -9,10 +9,11 @@
 
 ```text
 cursor-byok/.github/                          cursor-byok-nsh/.github/
-├── workflows/ci.yml            127  4 个 job   workflows/ci.yml       168  3 个 job（repository / rust / package）
-├── workflows/release.yml       355  Tauri     workflows/release.yml  328  三平台 nsh package + 签名清单
+├── workflows/ci.yml            127  4 个 job   workflows/ci.yml       238  3 个 job（repository / rust / 5 平台 package）
+├── workflows/release.yml       355  Tauri     workflows/release.yml  411  5 平台并行 nsh package + 复用 CI 产物 + 签名清单
 ├── scripts/check-release.mjs    55             scripts/check-release.mjs            77  版本/密钥/nsh 版本三方对齐
 ├── scripts/*.test.mjs           41             scripts/check-updater-manifest.test.mjs 168  manifest 校验规则
+│                                               scripts/clean-nsh-target.test.mjs      97  apps/desktop/target 缓存裁剪测试
 ├── scripts/generate-portable-update.mjs   71   ─   Windows 便携包，nsh 没有对应概念
 ├── scripts/normalize-tauri-update.mjs    107   ─   Tauri latest.json 的 API URL 改写，nsh 自己写
 ├── dependabot.yml               75             dependabot.yml   77  github-actions + cargo 两组（无 npm）
@@ -22,7 +23,9 @@ cursor-byok/.github/                          cursor-byok-nsh/.github/
 └── release-notes/1.0.1、1.1.0      ─            release-notes/0.0.1.md 23  本仓库首个版本
 
 新增（上游没有的对应物）：
-  .github/actions/install-nsh/action.yml       68  按 runner 平台下载 nsh release + 校验 SHA-256
+  .github/actions/install-nsh/action.yml       80  按 runner 平台下载 nsh release + 校验 SHA-256
+  .github/actions/package-desktop/action.yml  123  共用桌面打包 composite action（缓存 + 裁剪 + 校验）
+  .github/scripts/clean-nsh-target.mjs        104  保存 cache 前裁剪 apps/desktop/target 中的自研 crate 与产物
   .github/scripts/check-updater-manifest.mjs  132  清单 ↔ 归档 的一致性（上游由 Tauri 保证）
   .github/scripts/local-release-probe.sh       54  本机跑 finalize 的清单半步
 
@@ -60,39 +63,39 @@ push / PR
     │   └── node --test .github/scripts/*.test.mjs
     ├── rust（ubuntu-24.04 / macos-15 / windows-latest，45 min）
     │   ├── Rust 1.100.0 + rustfmt（三个 job 同一版本）
-    │   ├── Linux 装 cmake（aws-lc-rs / protoc 构建）
+    │   ├── Linux 装 cmake + mold（RUSTFLAGS=-C link-arg=-fuse-ld=mold）；Windows 关闭 Defender 实时监控
+    │   ├── Swatinem/rust-cache（cache-all-crates: true，覆盖根工作区）+ actions/cache（nsh-check-v1-*，缓存 apps/desktop/.nsh/rust 与 apps/desktop/target）
     │   ├── install-nsh（固定版本 0.7.2）
-    │   ├── node .github/scripts/builtin-magpie.mjs build（先于会触发 build.rs 的步骤）
     │   ├── cargo fmt --all -- --check
-    │   ├── cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-    │   ├── cargo test --locked --workspace --all-targets        （仅 Linux）
-    │   └── cd apps/desktop && nsh check / nsh build / nsh test  （test 仅 Linux）
-    └── package（macos-15 / ubuntu-24.04 / windows-latest，60 min）
-        ├── install-nsh
-        ├── node .github/scripts/builtin-magpie.mjs build
-        └── nsh package --target <os>  →  upload-artifact
+    │   ├── cargo clippy --locked --workspace --all-targets --all-features -- -D warnings（已覆盖 cursor-capture feature）
+    │   ├── cargo test --locked --workspace --all-targets --exclude nsh-app-cursor-byok-next（仅 Linux；桌面 crate 交给 nsh test）
+    │   ├── cd apps/desktop && nsh check / nsh build / nsh test  （test 仅 Linux）
+    │   └── 未精确命中时执行 clean-nsh-target.mjs 裁剪 apps/desktop/target 并回写 nsh-check-v1-*
+    └── package（5 个目标平台并行，45 min，workflow_call 可通过 run_package=false 跳过）
+        ├── macos-aarch64（macos-15, --arch arm64）/ macos-x86_64（macos-15, --arch x86_64 + rust target x86_64-apple-darwin）
+        ├── linux-x86_64（ubuntu-24.04）/ linux-aarch64（ubuntu-24.04-arm）/ windows-x86_64（windows-latest）
+        ├── 调用 ./.github/actions/package-desktop（共享 nsh-pkg-v1-* 缓存 + clean-nsh-target.mjs 裁剪）
+        └── 仅上传单个 updater 归档 package-<platform>（retention-days: 7）
 ```
 
 ```text
-tag v<version> / workflow_dispatch(tag)
+tag v<version> / workflow_dispatch(tag, force_rebuild)
 └── release.yml
     ├── prepare（ubuntu）
     │   ├── 只允许 repository owner 触发
     │   ├── NSH_UPDATE_KEY 存在且是 44 字符 base64（nsh keygen .secret 的形状）
     │   ├── check-release.mjs --tag v<version>
     │   ├── tag 指向的 commit 在 origin/main 上
-    │   └── 该 tag 尚未 published（draft 允许复用）
-    ├── checks → ci.yml（workflow_call，ref = tag 的 commit）
-├── publish（3 个 OS，各 90 min）
-│   ├── linux/macos: 装 GTK4 + WebKitGTK + GStreamer 开发包；macos 额外装 x86_64-apple-darwin
-│   ├── install-nsh
-│   ├── node .github/scripts/builtin-magpie.mjs build && verify（校验发布归档与 hashes.json 一致）
-│   ├── BUILTIN_MAGPIE_VERIFY_RELEASE=1 nsh package --target <os>   （nsh.json 有 updater ⇒ 同时写 <name>-<version>-<platform>.<ext>）
-│   └── upload-artifact release-<os>
-    └── finalize（ubuntu，15 min）
-        ├── 下载全部 artifact → dist/
+    │   ├── 该 tag 尚未 published（draft 允许复用）
+    │   └── 查询同 commit 在 main 上已成功的 CI run（ci_passed）及未过期的 5 份 package-* artifact（reuse_run_id；force_rebuild=true 时强制跳过）
+    ├── checks → ci.yml（workflow_call，ref = tag 的 commit，run_package = false；若 ci_passed=true 则跳过）
+    ├── publish（与 checks 并行，5 平台矩阵，45 min；若 reuse_run_id 非空则跳过）
+    │   ├── 调用 ./.github/actions/package-desktop（与 CI 共用 nsh-pkg-v1-* 缓存）
+    │   └── 仅上传单个 updater 归档 release-<platform>
+    └── finalize（ubuntu，15 min，always() 且要求 prepare 成功、checks/publish 均成功或 skipped）
+        ├── 若 reuse_run_id 非空则跨 run 下载 package-*，否则下载本 run 的 release-* → dist/
         ├── gh release create --draft（已存在 draft 则复用）
-        ├── 按 RELEASE_PLATFORMS 逐个上传归档（每个平台必须恰好 1 个文件）
+        ├── 按 RELEASE_PLATFORMS 校验 5 份归档齐全后一次性 gh release upload --clobber
         ├── nsh update-manifest dist/*.tar.gz dist/*.zip --notes ... --key ... -o dist
         ├── node check-updater-manifest.mjs（id、version、每平台 url/size/sha256，且不多不少）
         ├── 先传 latest.json.sig，再传 latest.json
@@ -114,7 +117,10 @@ tag v<version> / workflow_dispatch(tag)
 | `generate-portable-update.mjs` | 为 Windows 便携包签名并写 `portable-latest.json` | 删除 | NSH 的 updater 用一份 `latest.json` 覆盖所有平台，`nsh update-manifest` 自己算 sha256/size；没有“便携包另一条清单”这个第二来源。 |
 | `normalize-tauri-update.mjs` | 把 Tauri 写的 API asset URL 改写成公开下载 URL | 删除 | nsh 写清单时直接使用归档文件名（相对 `latest.json`），不存在需要改写的 API URL。 |
 | 新增 `check-updater-manifest.mjs` | 由 Tauri 保证清单与产物一致 | 逐平台比对 url / size / sha256，且拒绝多出来的平台 | `nsh update-manifest` 只读它拿到的文件；workflow 若漏上传或多上传，必须在发布前失败，而不是让客户端下载到错误产物。 |
-| `release.yml` 的平台矩阵 | 4 项（linux-x86_64 / windows-x86_64 / macos-aarch64 / macos-x86_64）× 各自 runner | 3 项（macos / linux / windows） | `nsh package --target macos` 一次产出两种 Mac 架构的归档，`linux` 同理；可打包平台只有自身 OS。 |
+| `release.yml` 的平台矩阵 | 4 项（linux-x86_64 / windows-x86_64 / macos-aarch64 / macos-x86_64）× 各自 runner | 5 项并行（`macos-aarch64` / `macos-x86_64` / `linux-x86_64` / `linux-aarch64` / `windows-x86_64`） | `nsh 0.7.2` 的 `nsh package --target macos` 默认只打宿主机架构（需 `--arch x86_64` 才打 Intel），`--target linux` 也只打宿主机架构（`linux-aarch64` 需 `ubuntu-24.04-arm`）。拆成 5 个并行 job 既补齐五平台归档，也避免单台 `macos-15` 串行编两份架构。 |
+| `package-desktop` + `clean-nsh-target.mjs` | 无 | 新增 composite action + 缓存裁剪脚本（含单测） | `nsh` 在独立生成的 `apps/desktop/.nsh/rust` 工作区构建，产物落在 `apps/desktop/target` 而非根 `./target`。`Swatinem/rust-cache` 只认根工作区依赖图，无法直接清理 `apps/desktop/target`；改用 `actions/cache/restore` + `save` 显式缓存 `apps/desktop/.nsh/rust` 与 `apps/desktop/target`（`nsh-pkg-v1-<platform>-...` / `nsh-check-v1-...`），保存前用 `clean-nsh-target.mjs` 删掉自研 crate、二进制、PDB 与 `incremental/`，只保留外部依赖。 |
+| `release.yml` 拓扑与复用 | 串行调用，不复用 CI 产物 | `checks` 与 `publish` 并行；同 commit 在 `main` 已通过 CI 时直接复用 5 份 `package-*` artifact（`force_rebuild` 可强制重编） | 原先 `release.yml` 调 `ci.yml` 时又跑了 3 份打包并丢弃，且 `publish` 还要等 `checks` 结束再重编一次。现在 `checks` 使用 `run_package: false` 且与 `publish` 并行；若 `main` CI 已产出完整且未过期的 5 平台归档，发布直接复用并在 `finalize` 校验后签名发布，仍保留 8 条发布不变量。 |
+| `ci.yml` / `package-desktop` 平台加速 | Linux 用默认 `ld` 并安装未使用的 WebKitGTK/GStreamer；Windows 默认开启 Defender | Linux 仅装 `libgtk-4-dev` + `mold`；Windows 尝试关闭 Defender 实时扫描；仅上传单平台版本归档 | 本应用未使用 `WebView` 或 `Sound`，省去约 45 秒 `apt` 安装且用 `mold` 提速链接；`package`/`publish` 只上传 `Cursor-BYOK-Next-*-<platform>.*`，避免多架构在 `merge-multiple` 时互相覆盖通用名包与目录。 |
 | `RELEASE_PLATFORMS` | 分散在矩阵 `platform` 字段 | 一处 env | 归档、清单校验、下载表共用一份列表，避免三处漂移。 |
 | macOS DMG 单独重命名上传 | 有 | 无 | `nsh package --target macos` 产出 `.app` 与 updater 归档；没有 DMG，也没有第二套命名。 |
 | 更新签名 | `TAURI_SIGNING_PRIVATE_KEY`（minisign） | `NSH_UPDATE_KEY`（Ed25519，`nsh keygen`） | nsh updater 的密钥模型；公钥写进 `nsh.json` 的 `updater.publicKey`。 |

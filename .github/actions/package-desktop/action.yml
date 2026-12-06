@@ -1,0 +1,123 @@
+name: Package desktop app
+description: Package Cursor-BYOK-Next for a single target platform with NSH build caching
+
+inputs:
+  platform:
+    description: Updater platform key (e.g. macos-aarch64, macos-x86_64, linux-x86_64, linux-aarch64, windows-x86_64)
+    required: true
+  target:
+    description: nsh package --target value (macos, linux, windows)
+    required: true
+  arch:
+    description: Optional --arch flag for macOS (arm64 or x86_64)
+    required: false
+    default: ""
+  rust-target:
+    description: Optional extra Rust target triple to install via rustup
+    required: false
+    default: ""
+  rust-toolchain:
+    description: Pinned Rust toolchain version
+    required: true
+  nsh-version:
+    description: Pinned nsh CLI version
+    required: true
+  out-dir:
+    description: Output directory for packaged artifacts
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Disable Windows Defender real-time monitoring
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        try { Set-MpPreference -DisableRealtimeMonitoring $true } catch { Write-Host "Skipping Defender tweak: $_" }
+
+    - name: Install Linux system dependencies
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libgtk-4-dev mold
+        echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
+    - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      with:
+        toolchain: ${{ inputs.rust-toolchain }}
+        targets: ${{ inputs.rust-target }}
+
+    - name: Restore nsh build cache
+      id: nsh-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ env.CARGO_HOME }}/registry/index
+          ${{ env.CARGO_HOME }}/registry/cache
+          ${{ env.CARGO_HOME }}/registry/src
+          ${{ env.CARGO_HOME }}/git/db
+          apps/desktop/.nsh/rust
+          apps/desktop/target
+        key: nsh-pkg-v1-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ hashFiles('Cargo.lock', 'apps/desktop/Cargo.toml') }}
+        restore-keys: |
+          nsh-pkg-v1-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-
+
+    - uses: ./.github/actions/install-nsh
+      with:
+        version: ${{ inputs.nsh-version }}
+
+    - name: Package the app
+      working-directory: apps/desktop
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        TARGET_ARCH: ${{ inputs.arch }}
+        PLATFORM: ${{ inputs.platform }}
+        OUT_DIR: ${{ inputs.out-dir }}
+      run: |
+        set -euo pipefail
+        args=(package --target "${TARGET}")
+        if [[ -n "${TARGET_ARCH}" ]]; then
+          args+=(--arch "${TARGET_ARCH}")
+        fi
+        args+=(-o "${OUT_DIR}")
+        nsh "${args[@]}"
+
+        shopt -s nullglob
+        out_glob="${OUT_DIR//\\//}"
+        case "${PLATFORM}" in
+          macos-*|linux-*) ext=tar.gz ;;
+          windows-*) ext=zip ;;
+          *)
+            echo "Unsupported platform: ${PLATFORM}" >&2
+            exit 1
+            ;;
+        esac
+        matches=("${out_glob}"/Cursor-BYOK-Next-*-"${PLATFORM}"."${ext}")
+        if [[ "${#matches[@]}" -ne 1 ]]; then
+          echo "Expected exactly one updater archive for ${PLATFORM} in ${OUT_DIR}; found ${#matches[@]}" >&2
+          ls -la "${out_glob}" || true
+          exit 1
+        fi
+        ls -lh "${matches[0]}"
+
+    - name: Prune nsh build cache
+      if: steps.nsh-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: node .github/scripts/clean-nsh-target.mjs apps/desktop/target
+
+    - name: Save nsh build cache
+      if: steps.nsh-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ env.CARGO_HOME }}/registry/index
+          ${{ env.CARGO_HOME }}/registry/cache
+          ${{ env.CARGO_HOME }}/registry/src
+          ${{ env.CARGO_HOME }}/git/db
+          apps/desktop/.nsh/rust
+          apps/desktop/target
+        key: nsh-pkg-v1-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ hashFiles('Cargo.lock', 'apps/desktop/Cargo.toml') }}

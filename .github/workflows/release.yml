@@ -7,6 +7,11 @@ on:
         description: Existing unpublished release tag to build
         required: true
         type: string
+      force_rebuild:
+        description: Rebuild packages and re-run CI even if a passing main CI run exists
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -19,22 +24,28 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  RUST_TOOLCHAIN: "1.100.0"
   NSH_VERSION: "0.7.2"
-  # `macos` and `linux` package both architectures and write one archive per
-  # architecture, so one job per OS covers every platform the manifest lists.
-  # The key is `nsh_updater::platform()`'s at run time (`macos-aarch64`, …):
-  # one list here drives the archives, the manifest check and the notes.
+  # One archive per platform, keyed by `nsh_updater::platform()` at run time:
+  # one list here drives packaging, manifest check, upload, and release notes.
   RELEASE_PLATFORMS: "macos-aarch64,macos-x86_64,linux-x86_64,linux-aarch64,windows-x86_64"
 
 jobs:
   prepare:
     name: Prepare release
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 10
     outputs:
       should_publish: ${{ steps.release.outputs.should_publish }}
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
+      ci_passed: ${{ steps.ci.outputs.ci_passed }}
+      reuse_run_id: ${{ steps.ci.outputs.reuse_run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,90 +118,140 @@ jobs:
           fi
           echo "should_publish=true" >> "${GITHUB_OUTPUT}"
 
+      - name: Find reusable CI build
+        id: ci
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          PLATFORMS: ${{ env.RELEASE_PLATFORMS }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${FORCE_REBUILD}" == "true" ]]; then
+            echo "force_rebuild requested; running full checks and packaging"
+            echo "ci_passed=false" >> "${GITHUB_OUTPUT}"
+            echo "reuse_run_id=" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${COMMIT}&event=push&branch=main&status=completed&per_page=10" \
+            --jq '[.workflow_runs[] | select(.head_sha == env.COMMIT and .conclusion == "success")] | .[0].id // empty')
+
+          if [[ -z "${run_id}" ]]; then
+            echo "No passing main CI run found for ${COMMIT}"
+            echo "ci_passed=false" >> "${GITHUB_OUTPUT}"
+            echo "reuse_run_id=" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          echo "Found passing main CI run ${run_id} for ${COMMIT}"
+          echo "ci_passed=true" >> "${GITHUB_OUTPUT}"
+
+          artifacts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | .name')
+
+          missing=0
+          for platform in ${PLATFORMS//,/ }; do
+            if ! grep -Fxq "package-${platform}" <<< "${artifacts}"; then
+              echo "CI run ${run_id} is missing unexpired artifact package-${platform}"
+              missing=1
+            fi
+          done
+
+          if [[ "${missing}" -eq 0 ]]; then
+            echo "Reusing all 5 packaged artifacts from CI run ${run_id}"
+            echo "reuse_run_id=${run_id}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "Falling back to building release packages"
+            echo "reuse_run_id=" >> "${GITHUB_OUTPUT}"
+          fi
+
   checks:
     name: Release checks
     needs: prepare
+    if: needs.prepare.outputs.should_publish == 'true' && needs.prepare.outputs.ci_passed != 'true'
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.prepare.outputs.commit }}
+      run_package: false
 
-  # `nsh package` pairs each target with its archive, so the build is one
-  # job per OS (a target packages only on itself), not per architecture.
+  # One packaging job per release platform in parallel (runs alongside `checks`
+  # whenever main CI has not already produced reusable packages).
   publish:
-    name: Publish (${{ matrix.target }})
-    needs: [prepare, checks]
+    name: Publish (${{ matrix.platform }})
+    needs: prepare
     permissions:
-      contents: write
-    timeout-minutes: 90
-    if: needs.prepare.outputs.should_publish == 'true'
+      contents: read
+    timeout-minutes: 45
+    if: needs.prepare.outputs.should_publish == 'true' && needs.prepare.outputs.reuse_run_id == ''
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: macos
+          - platform: macos-aarch64
+            target: macos
+            arch: arm64
             os: macos-15
-          - target: linux
+            rust_target: ""
+          - platform: macos-x86_64
+            target: macos
+            arch: x86_64
+            os: macos-15
+            rust_target: x86_64-apple-darwin
+          - platform: linux-x86_64
+            target: linux
+            arch: ""
             os: ubuntu-24.04
-          - target: windows
+            rust_target: ""
+          - platform: linux-aarch64
+            target: linux
+            arch: ""
+            os: ubuntu-24.04-arm
+            rust_target: ""
+          - platform: windows-x86_64
+            target: windows
+            arch: ""
             os: windows-latest
+            rust_target: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.commit }}
 
-      # NSH's Linux desktop runtime links GTK 4, WebKitGTK and GStreamer;
-      # building the release runner needs their development packages.
-      - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake libgtk-4-dev libwebkitgtk-6.0-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: ./.github/actions/package-desktop
         with:
-          # The same pin as ci.yml: a release must run the checks it passed.
-          toolchain: "1.100.0"
-          # `--target macos` writes an archive per architecture by building
-          # the runner twice: this Mac's, and Intel's.
-          targets: ${{ matrix.target == 'macos' && 'x86_64-apple-darwin' || '' }}
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ". -> target"
-          key: release-${{ matrix.target }}
-
-      - uses: ./.github/actions/install-nsh
-        with:
-          version: ${{ env.NSH_VERSION }}
-
-      # `nsh.json` has `"updater"`, so this writes the app *and* the update
-      # archives `nsh update-manifest` reads:
-      # `<name>-<version>-<platform>.<ext>`, one per architecture of the OS.
-      - name: Package the app
-        working-directory: apps/desktop
-        # `$RUNNER_TEMP` is a bash variable; pwsh (the Windows default) would
-        # expand it to nothing and hand iscc a `/out\...` path it reads as a flag.
-        shell: bash
-        run: nsh package --target ${{ matrix.target }} -o "$RUNNER_TEMP/out"
+          platform: ${{ matrix.platform }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          rust-target: ${{ matrix.rust_target }}
+          rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
+          nsh-version: ${{ env.NSH_VERSION }}
+          out-dir: ${{ runner.temp }}/out
 
       # The manifest needs every platform's archive at once; the assets are
-      # uploaded from one job, so each packaging job hands them over.
-      - name: Keep the package and its archive
+      # uploaded from one job, so each packaging job hands over its archive.
+      - name: Keep the package archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ matrix.target }}
-          path: ${{ runner.temp }}/out
+          name: release-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/Cursor-BYOK-Next-*-${{ matrix.platform }}.*
           if-no-files-found: error
 
   finalize:
     name: Publish GitHub Release
-    needs: [prepare, publish]
-    if: needs.prepare.outputs.should_publish == 'true'
+    needs: [prepare, checks, publish]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.should_publish == 'true' &&
+      (needs.checks.result == 'success' || needs.checks.result == 'skipped') &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -205,7 +266,19 @@ jobs:
         with:
           version: ${{ env.NSH_VERSION }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download packaged archives from CI run
+        if: needs.prepare.outputs.reuse_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ needs.prepare.outputs.reuse_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download packaged archives from release build
+        if: needs.prepare.outputs.reuse_run_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: dist
@@ -245,6 +318,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
+          archives=()
           for platform in ${PLATFORMS//,/ }; do
             case "${platform}" in
               macos-*|linux-*) ext=tar.gz ;;
@@ -255,8 +329,9 @@ jobs:
               echo "Expected exactly one archive for ${platform}; found ${#matches[@]}" >&2
               exit 1
             fi
-            gh release upload "v${VERSION}" "${matches[0]}" --clobber
+            archives+=("${matches[0]}")
           done
+          gh release upload "v${VERSION}" "${archives[@]}" --clobber
 
       # Signed with the key whose public half is `nsh.json`'s
       # `updater.publicKey`: a manifest from anywhere else is refused.
