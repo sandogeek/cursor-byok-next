@@ -2,9 +2,9 @@
 
 把 **Grok Build**（原 Cursor）接到你自己的模型 API：本地接管层用 Rust 写，界面是 NSH（Native Shell）桌面应用。
 
-> Beta。配置格式、数据目录与本地 CA 在版本之间不保证稳定，见[升级](#升级)。
+> Beta。配置格式、数据目录与本地 CA 在版本之间不保证稳定。
 >
-> Cursor 已更名为 Grok Build。本项目继续沿用 `Cursor-BYOK-Next` 作为应用名、包名与数据目录名，升级因此保持连续。
+> Cursor 已更名为 Grok Build。本项目继续沿用 `Cursor-BYOK-Next` 作为应用名、包名与数据目录名。
 
 <p align="center">
   <img src="apps/desktop/assets/icon.svg" width="128" alt="Cursor-BYOK-Next">
@@ -14,7 +14,7 @@
 
 ## 做什么
 
-Cursor-BYOK-Next 让 Grok Build 不使用内置模型，而是走你配置的模型 API。代理、CA、`settings.json` 与调用记录都在本机；API Key 只留在插件数据目录。
+Cursor-BYOK-Next 让 Grok Build 不使用内置模型，而是走你配置的模型 API。代理、CA、`settings.json` 与调用记录都在本机；API Key 只留在 `providers.json`。
 
 ```text
 Grok Build agent-host
@@ -26,7 +26,7 @@ harness（Rust）           本地 CA、只 MITM *.cursor.sh、托管 settings.j
 backend（Rust）           推理流、Bidi append、模型目录
       │
       ▼
-Magpie 插件（QuickJS）    按网关选择模型并转发响应
+providers（Rust）         你配置的供应商、多密钥轮询、协议适配器
       │
       ▼
 你的 OpenAI / Anthropic 兼容 API
@@ -36,8 +36,8 @@ Magpie 插件（QuickJS）    按网关选择模型并转发响应
 |---|---|---|
 | 接管 | `apps/desktop/src/harness/` | 代理生命周期、本地 CA、`settings.json`、本地账号缓存 |
 | local loop | `apps/desktop/src/loop_service/`、`backend/` | Grok Build 的推理流、模型目录、server config |
-| 插件宿主 | `apps/desktop/src/plugins/` | 独立 QuickJS VM、Magpie 目录、Chat Completions / Responses / Anthropic 适配器 |
-| 调用记录 | `apps/desktop/src/calls/` | 每次 Magpie `InvokeModel` 的 SQLite 记录 |
+| 供应商 | `apps/desktop/src/providers/` | `providers.json`、多密钥轮询、`/models` 拉取、Chat Completions / Responses / Anthropic 适配器、只读的 Local Magpie 同步 |
+| 调用记录 | `apps/desktop/src/calls/` | 每次供应商调用的 SQLite 记录 |
 | 界面 | `apps/desktop/App.tsx`、`src/screens/`、`src/ui/` | 镜像 Rust 状态的 TSX 屏幕 |
 | 调试工具 | `crates/cursor-capture/`、`crates/cursor-protocol-extractor/` | 抓包调试器与 proto 提取器 |
 
@@ -53,8 +53,6 @@ Rust 是代理、CA、Grok Build 设置与数据库的唯一写者；TSX 只持�
 
 - macOS 14+、Windows 10 1809+，或 GTK 4.14+ 与 glibc 2.39 的 Linux（Ubuntu 24.04 及以后）
 - 从源码构建需要 Rust 1.97+ 与 `nsh` CLI 0.7.2
-
-内置 Magpie 插件跑在编进应用的进程内 QuickJS VM 里，不需要额外的 JS 运行时。
 
 ## 安装
 
@@ -82,7 +80,8 @@ nsh package --target macos
 1. 打开 **接管页**，初始化本地 CA。
 2. 从弹窗复制安装命令，在终端执行并信任证书。应用只复制命令，不执行、不申请密码。
 3. 打开接管开关。这会向 Grok Build 的 `settings.json` 写入一条托管代理；Grok Build 正在运行的话需要重启。
-4. 在 **Plugins** 页填 Magpie 网关地址与 API Key，刷新模型目录。
+4. 在 **Providers** 页添加你的网关：Base URL、API Key、检测协议，再勾选要暴露的模型。
+   内置的只读 **Local Magpie** 项不用填地址，它镜像本机 [Magpie](https://github.com/yetone/magpie) 的存储。
 5. 在 Grok Build 的模型选择器里选这些模型。
 
 关闭接管时先清 `settings.json` 再停代理，Grok Build 不会指向已关闭的端口；清理只删本应用写过的那一条。
@@ -92,19 +91,15 @@ nsh package --target macos
 ```text
 ~/.cursor-byok-next/
 ├── harness.json            接管意图、首选端口、上次实际端口
+├── desktop.json            Dock 图标与静默启动
+├── instance.lock           同一数据目录只允许一个实例
 ├── ca/                     本地 CA 证书与私钥
 ├── calls.db                调用记录与详细日志开关
-└── plugins/                Magpie 网关与目录缓存
+├── catalog.json            模型选择器设置
+└── providers.json          供应商、密钥与已启用的模型
 ```
 
-CA 私钥不出本机。API Key 只存在插件数据目录；调用记录不保存鉴权头。
-
-## 升级
-
-本仓库仍是 beta，破坏性改动手改到底，不留兼容层。改名到 Cursor-BYOK-Next 时数据目录换了，
-所以从旧名字升级等于重新开始：重新初始化并信任 CA，接管开关回到关闭。Cursor → Grok Build
-这次改名不移动数据目录；应用名、包名与 crate 名保留旧拼写。系统里旧的 `Cursor BYOK Local CA`
-可以手动删除。
+CA 私钥不出本机。API Key 只在 `providers.json`（权限 0600）；调用记录不保存鉴权头。
 
 ## 文档
 
@@ -114,8 +109,8 @@ CA 私钥不出本机。API Key 只存在插件数据目录；调用记录不保
 ## 致谢
 
 Cursor-BYOK-Next 移植 [cursor-byok](https://github.com/hainuoli/cursor-byok) 的本地接管，后者基于
-[leookun/cursor-byok](https://github.com/leookun/cursor-byok)。Magpie 插件作者是
-[@leookun](https://github.com/leookun)。
+[leookun/cursor-byok](https://github.com/leookun/cursor-byok)。供应商页参照
+[Magpie](https://github.com/yetone/magpie)，内置的 Local Magpie 供应商读取本机 Magpie 的存储文件。
 
 以 [MIT License](./LICENSE) 发布；上游版权与许可声明保留在 [Third-Party Licenses](./THIRD-PARTY-LICENSES.md)。
 

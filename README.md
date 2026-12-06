@@ -4,10 +4,10 @@ Bring your own model APIs to **Grok Build** (formerly Cursor), with a local
 takeover written in Rust and an NSH (Native Shell) desktop UI.
 
 > Beta. Configuration formats, data directories and the local CA are not stable
-> between releases; see [Upgrading](#upgrading).
+> between releases.
 >
 > Cursor has been renamed Grok Build. This project keeps `Cursor-BYOK-Next` as
-> its app, package and data-directory name, so upgrades stay continuous.
+> its app, package and data-directory name.
 
 <p align="center">
   <img src="apps/desktop/assets/icon.svg" width="128" alt="Cursor-BYOK-Next">
@@ -19,7 +19,7 @@ English · [中文](./README-CN.md)
 
 Cursor-BYOK-Next makes Grok Build talk to a model API you configure instead of
 the bundled one. The proxy, CA, `settings.json` and call log all live on this
-machine; API keys stay in the plugin data directory.
+machine; API keys stay in `providers.json`.
 
 ```text
 Grok Build agent-host
@@ -31,7 +31,7 @@ harness (Rust)            local CA, MITM for *.cursor.sh only, managed settings.
 backend (Rust)            inference stream, Bidi append, model catalog
       │
       ▼
-Magpie plugin (QuickJS)   picks a model from your gateway, streams the response
+providers (Rust)          your providers, multi-key rotation, protocol adapters
       │
       ▼
 Your OpenAI- / Anthropic-compatible API
@@ -41,8 +41,8 @@ Your OpenAI- / Anthropic-compatible API
 |---|---|---|
 | Takeover | `apps/desktop/src/harness/` | Proxy lifecycle, local CA, `settings.json`, local account cache |
 | Local loop | `apps/desktop/src/loop_service/`, `backend/` | Grok Build's inference stream, model catalog, server config |
-| Plugin host | `apps/desktop/src/plugins/` | Isolated QuickJS VMs, Magpie catalog, Chat Completions / Responses / Anthropic adapters |
-| Call log | `apps/desktop/src/calls/` | SQLite records of every Magpie `InvokeModel` |
+| Providers | `apps/desktop/src/providers/` | `providers.json`, multi-key rotation, `/models` discovery, Chat Completions / Responses / Anthropic adapters, read-only Local Magpie sync |
+| Call log | `apps/desktop/src/calls/` | SQLite records of every provider call |
 | UI | `apps/desktop/App.tsx`, `src/screens/`, `src/ui/` | TSX screens mirroring Rust state |
 | Debug tools | `crates/cursor-capture/`, `crates/cursor-protocol-extractor/` | Traffic capture and protobuf schema extraction |
 
@@ -61,9 +61,6 @@ year-long contribution calendar. All of it is computed locally from the call log
 
 - macOS 14+, Windows 10 1809+ or Linux with GTK 4.14+ and glibc 2.39 (Ubuntu 24.04 and later)
 - To build: Rust 1.97+ and the `nsh` CLI 0.7.2
-
-The built-in Magpie plugin runs in an in-process QuickJS VM compiled into the
-application, so no external JavaScript runtime is needed.
 
 ## Install
 
@@ -94,8 +91,10 @@ nsh package --target macos
    The app only copies the command; it never runs it or asks for a password itself.
 3. Turn on takeover. This writes a managed proxy entry into Grok Build's `settings.json`.
    Restart Grok Build if it was running.
-4. Fill in your Magpie gateway address and API key on the **Plugins** screen, then
-   refresh the model catalog.
+4. Add your gateway on the **Providers** screen: base URL, API key, detected
+   protocol, then the models to expose. The built-in read-only **Local Magpie**
+   item mirrors a local [Magpie](https://github.com/yetone/magpie) install
+   instead, when you run one.
 5. Pick one of those models in Grok Build's model picker.
 
 Stopping takeover clears `settings.json` first and then stops the proxy, so Grok
@@ -107,22 +106,16 @@ wrote.
 ```text
 ~/.cursor-byok-next/
 ├── harness.json            takeover intent, preferred port, last bound port
+├── desktop.json            Dock icon and silent start
+├── instance.lock           one running instance per data directory
 ├── ca/                     the local CA certificate and its private key
 ├── calls.db                call records and the detailed-logging switch
-└── plugins/                Magpie gateways and their catalog cache
+├── catalog.json            model picker settings
+└── providers.json          providers, their keys and enabled models
 ```
 
-The CA private key never leaves the machine. API keys stay in the plugin data
-directory; the call log stores no authorization headers.
-
-## Upgrading
-
-This is a beta, so breaking changes are made in place rather than behind
-compatibility layers. Renaming the app to Cursor-BYOK-Next moved the data
-directory, which means an upgrade from an older name starts fresh: initialize and
-trust the CA again and turn takeover back on. The Cursor → Grok Build rename does
-not move the data directory; app, package and crate names keep the old spelling.
-The old `Cursor BYOK Local CA` can be removed by hand.
+The CA private key never leaves the machine. API keys stay in
+`providers.json` (mode 0600); the call log stores no authorization headers.
 
 ## Documentation
 
@@ -134,8 +127,9 @@ The old `Cursor BYOK Local CA` can be removed by hand.
 
 Cursor-BYOK-Next ports the local takeover of
 [cursor-byok](https://github.com/hainuoli/cursor-byok), which is based on
-[leookun/cursor-byok](https://github.com/leookun/cursor-byok). The Magpie plugin is
-by [@leookun](https://github.com/leookun).
+[leookun/cursor-byok](https://github.com/leookun/cursor-byok). The Providers
+screens follow [Magpie](https://github.com/yetone/magpie), and the built-in Local
+Magpie provider reads a local Magpie install's files.
 
 Released under the [MIT License](./LICENSE). Upstream notices are preserved in
 [Third-Party Licenses](./THIRD-PARTY-LICENSES.md).
