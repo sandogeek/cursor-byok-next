@@ -556,7 +556,10 @@ fn run_ready_never_advertises_compression_delta_or_refill() {
     assert!(ready.request_compression.is_none());
     assert!(!ready.accepts_delta_invocations);
     assert!(ready.prompt_cache_refill.is_none());
-    assert!(ready.config_fingerprint.is_empty());
+    assert!(
+        ready.config_fingerprint.is_empty(),
+        "the default RunReady has an empty config fingerprint"
+    );
     assert!(ready.thinking_notes.is_none());
 }
 
@@ -1015,7 +1018,10 @@ fn empty_thinking_blocks_do_not_pollute_reasoning_parts() {
         encoder.push(&event, None, &mut send);
     }
     let info = encoder.finish().expect("text output is canonical");
-    assert!(info.messages[0].reasoning_parts.is_empty());
+    assert!(
+        info.messages[0].reasoning_parts.is_empty(),
+        "text-only output carries no reasoning parts"
+    );
 }
 
 /// A tool call's canonical form has to match the streamed arguments exactly:
@@ -1266,8 +1272,14 @@ fn interleaved_output_preserves_part_order_and_text_segments() {
     }
     let bucketed_info = bucketed.finish().expect("bucketed turn is canonical");
     let bucketed_assistant = &bucketed_info.messages[0];
-    assert!(bucketed_assistant.assistant_part_order.is_empty());
-    assert!(bucketed_assistant.assistant_text_parts.is_empty());
+    assert!(
+        bucketed_assistant.assistant_part_order.is_empty(),
+        "a bucketed turn has no assistant part order"
+    );
+    assert!(
+        bucketed_assistant.assistant_text_parts.is_empty(),
+        "a bucketed turn has no assistant text parts"
+    );
 }
 
 fn reconstruct_assistant_parts(assistant: &pb::InferenceResponseMessage) -> Vec<(&str, &str)> {

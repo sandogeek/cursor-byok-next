@@ -1695,7 +1695,10 @@ mod tests {
                 }],
             )
             .unwrap();
-        assert!(store.configured_models().is_empty());
+        assert!(
+            store.configured_models().is_empty(),
+            "a provider with no enabled models configures none"
+        );
         assert!(
             store
                 .resolve_call(&custom_model_id(&id, "claude-sonnet-4-5"))
@@ -1707,7 +1710,10 @@ mod tests {
         assert_eq!(snap.providers[0].keys.len(), 1);
 
         store.set_provider_enabled(&id, Toggle::Disabled).unwrap();
-        assert!(store.configured_models().is_empty());
+        assert!(
+            store.configured_models().is_empty(),
+            "a disabled provider configures no models"
+        );
     }
 
     fn update(model_id: &str) -> ModelUpdate {

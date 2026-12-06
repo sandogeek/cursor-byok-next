@@ -1391,8 +1391,14 @@ mod tests {
         let snap = store.snapshot();
         assert_eq!(snap.providers[0].id, LOCAL_MAGPIE_PROVIDER_ID);
         assert!(!snap.providers[0].enabled);
-        assert!(snap.providers[0].models.is_empty());
-        assert!(store.configured_models().is_empty());
+        assert!(
+            snap.providers[0].models.is_empty(),
+            "Local Magpie starts with no models"
+        );
+        assert!(
+            store.configured_models().is_empty(),
+            "a disabled provider configures no models"
+        );
         assert!(!store.local_magpie_watching());
         let snap = store
             .set_provider_enabled(LOCAL_MAGPIE_PROVIDER_ID, crate::providers::Toggle::Enabled)
@@ -1431,7 +1437,10 @@ mod tests {
             .unwrap();
         assert!(!store.local_magpie_watching());
         assert_eq!(store.snapshot().providers[0].models.len(), 2);
-        assert!(store.configured_models().is_empty());
+        assert!(
+            store.configured_models().is_empty(),
+            "a disabled provider configures no models"
+        );
 
         let state_v3 = r#"{"version":"1","providers":{"providers":[{"id":"p1","name":"P1","ready":true,"speaks":["chat"],"models":[{"id":"m1","name":"Model 1","on":true},{"id":"m2","name":"Model 2","on":true},{"id":"m3","name":"Model 3","on":true}]}],"gateway":{"url":"http://127.0.0.1:3425","groups":[]}}}"#;
         let tmp = cache_dir.join("providers-state.json.tmp");

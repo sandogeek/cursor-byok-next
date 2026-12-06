@@ -369,7 +369,10 @@ function dQd(e,t){let r;return{typeName:t,get field(){return e.util.newFieldList
 ";
     let scan = scan_source(BUNDLE);
     assert_eq!(scan.diagnostics.skipped_field_objects, 0);
-    assert!(scan.messages.is_empty());
+    assert!(
+        scan.messages.is_empty(),
+        "a field list outside a message is not a schema"
+    );
 }
 
 #[test]
