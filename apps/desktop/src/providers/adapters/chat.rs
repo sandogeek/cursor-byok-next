@@ -60,6 +60,7 @@ impl ProtocolParser for Parser {
         if let Some(usage) = value.get("usage").filter(|usage| !usage.is_null()) {
             self.final_usage = Some(chat_usage(usage));
         }
+        emit_chat_citations(&value, emit);
         let Some(choice) = value
             .get("choices")
             .and_then(Value::as_array)
@@ -290,6 +291,65 @@ pub(super) fn build_body(
     super::merge_extra_params(&mut body, &request.model.extra_params)?;
     super::apply_stop_sequences(&mut body, "stop", &request.model.stop_sequences)?;
     Ok(body)
+}
+
+/// Extracts top-level `citations` (Perplexity / `OpenRouter` style) or
+/// `choices[0].{delta,message}.annotations` (`url_citation` style) into
+/// [`ModelEvent::Citation`].
+fn emit_chat_citations(value: &Value, emit: &mut dyn FnMut(ModelEvent)) {
+    if let Some(citations) = value.get("citations").and_then(Value::as_array) {
+        for entry in citations {
+            if let Some(url) = entry.as_str().filter(|u| !u.is_empty()) {
+                emit(ModelEvent::Citation {
+                    url: url.to_owned(),
+                    title: String::new(),
+                    text: String::new(),
+                });
+            } else if let Some(obj) = entry.as_object()
+                && let Some(url) = map_text_field(Some(obj), "url").filter(|u| !u.is_empty())
+            {
+                emit(ModelEvent::Citation {
+                    url: url.to_owned(),
+                    title: map_text_field(Some(obj), "title").unwrap_or("").to_owned(),
+                    text: map_text_field(Some(obj), "text").unwrap_or("").to_owned(),
+                });
+            }
+        }
+    }
+    let Some(choice) = value
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    for container_key in ["delta", "message"] {
+        let Some(annotations) = choice
+            .get(container_key)
+            .and_then(Value::as_object)
+            .and_then(|container| container.get("annotations"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for annotation in annotations.iter().filter_map(Value::as_object) {
+            let citation = annotation
+                .get("url_citation")
+                .and_then(Value::as_object)
+                .unwrap_or(annotation);
+            let Some(url) = map_text_field(Some(citation), "url").filter(|u| !u.is_empty()) else {
+                continue;
+            };
+            let title = map_text_field(Some(citation), "title").unwrap_or("");
+            let text = map_text_field(Some(citation), "content").unwrap_or("");
+            emit(ModelEvent::Citation {
+                url: url.to_owned(),
+                title: title.to_owned(),
+                text: text.to_owned(),
+            });
+        }
+    }
 }
 
 /// Renders one assistant turn, or `None` when the turn carries nothing to replay.
@@ -709,5 +769,27 @@ mod tests {
                 ModelEvent::Done(FinishReason::Stop),
             ]
         );
+    }
+
+    #[test]
+    fn extracts_top_level_citations_and_annotations() {
+        let events = collect_events(
+            &mut Parser::new(ToolNames::default()),
+            &[
+                r#"{"citations":["https://perplexity.ai"],"choices":[{"delta":{"content":"Answer","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org","title":"Org","content":"Snippet"}}]},"finish_reason":"stop"}]}"#,
+                "[DONE]",
+            ],
+        )
+        .unwrap();
+        assert!(events.contains(&ModelEvent::Citation {
+            url: "https://perplexity.ai".into(),
+            title: String::new(),
+            text: String::new(),
+        }));
+        assert!(events.contains(&ModelEvent::Citation {
+            url: "https://example.org".into(),
+            title: "Org".into(),
+            text: "Snippet".into(),
+        }));
     }
 }

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    model::{ContentPart, ModelInvocation},
+    model::{ContentPart, ModelInvocation, NativeWebSearch},
     provider::{FinishReason, ModelEvent},
 };
 
@@ -184,6 +184,28 @@ impl Parser {
                     name: self.tool_names.restore(name),
                 });
             }
+            "web_search_tool_result" => {
+                if let Some(items) = block
+                    .and_then(|block| block.get("content"))
+                    .and_then(Value::as_array)
+                {
+                    for item in items.iter().filter_map(Value::as_object) {
+                        let Some(url) = map_text_field(Some(item), "url").filter(|u| !u.is_empty())
+                        else {
+                            continue;
+                        };
+                        let title = map_text_field(Some(item), "title").unwrap_or("");
+                        let text = map_text_field(Some(item), "cited_text")
+                            .or_else(|| map_text_field(Some(item), "text"))
+                            .unwrap_or("");
+                        emit(ModelEvent::Citation {
+                            url: url.to_owned(),
+                            title: title.to_owned(),
+                            text: text.to_owned(),
+                        });
+                    }
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -233,6 +255,22 @@ impl Parser {
                     emit(ModelEvent::ToolCallArgumentsDelta {
                         index,
                         delta: partial.to_owned(),
+                    });
+                }
+            }
+            "citations_delta" => {
+                if let Some(citation) = delta
+                    .and_then(|delta| delta.get("citation"))
+                    .and_then(Value::as_object)
+                    && let Some(url) =
+                        map_text_field(Some(citation), "url").filter(|u| !u.is_empty())
+                {
+                    let title = map_text_field(Some(citation), "title").unwrap_or("");
+                    let text = map_text_field(Some(citation), "cited_text").unwrap_or("");
+                    emit(ModelEvent::Citation {
+                        url: url.to_owned(),
+                        title: title.to_owned(),
+                        text: text.to_owned(),
                     });
                 }
             }
@@ -396,29 +434,34 @@ pub(super) fn build_body(
         "stream": true,
     });
     let object = object_mut(&mut body)?;
-    if !request.prompt.tools.is_empty() {
-        object.insert(
-            "tools".into(),
-            request
-                .prompt
-                .tools
-                .iter()
-                .enumerate()
-                .map(|(index, tool)| {
-                    let mut value = json!({
-                        "name": tool_names.alias(&tool.name),
-                        "description": tool.description,
-                        "input_schema": tool.parameters,
-                    });
-                    if index + 1 == request.prompt.tools.len()
-                        && let Some(object) = value.as_object_mut()
-                    {
-                        object.insert("cache_control".into(), json!({ "type": "ephemeral" }));
-                    }
-                    value
-                })
-                .collect::<Value>(),
-        );
+    let mut tools: Vec<Value> = request
+        .prompt
+        .tools
+        .iter()
+        .enumerate()
+        .map(|(index, tool)| {
+            let mut value = json!({
+                "name": tool_names.alias(&tool.name),
+                "description": tool.description,
+                "input_schema": tool.parameters,
+            });
+            if index + 1 == request.prompt.tools.len()
+                && request.prompt.web_search == NativeWebSearch::Disabled
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+            }
+            value
+        })
+        .collect();
+    if request.prompt.web_search == NativeWebSearch::Enabled {
+        tools.push(json!({
+            "type": "web_search_20250305",
+            "name": "web_search",
+        }));
+    }
+    if !tools.is_empty() {
+        object.insert("tools".into(), Value::Array(tools));
     }
     if request.model.reasoning.is_enabled() {
         object.insert(
@@ -1075,5 +1118,40 @@ mod tests {
                 ModelEvent::Done(FinishReason::Stop),
             ]
         );
+    }
+
+    #[test]
+    fn includes_native_web_search_tool_and_extracts_citations() {
+        let mut req = invocation();
+        req.request.prompt.web_search = NativeWebSearch::Enabled;
+        let body = build_body("claude-sonnet-4-6", &req, &names(&req)).unwrap();
+        assert_eq!(
+            body["tools"],
+            json!([{ "type": "web_search_20250305", "name": "web_search" }])
+        );
+
+        let events = collect_events(
+            &mut Parser::new(names(&req)),
+            &[
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[{"type":"web_search_result","url":"https://docs.rs","title":"Docs.rs"}]}}"#,
+                r#"{"type":"content_block_stop","index":0}"#,
+                r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+                r#"{"type":"content_block_delta","index":1,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://rust-lang.org","title":"Rust","cited_text":"Rust is fast."}}}"#,
+                r#"{"type":"content_block_stop","index":1}"#,
+                r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+                r#"{"type":"message_stop"}"#,
+            ],
+        )
+        .unwrap();
+        assert!(events.contains(&ModelEvent::Citation {
+            url: "https://docs.rs".into(),
+            title: "Docs.rs".into(),
+            text: String::new(),
+        }));
+        assert!(events.contains(&ModelEvent::Citation {
+            url: "https://rust-lang.org".into(),
+            title: "Rust".into(),
+            text: "Rust is fast.".into(),
+        }));
     }
 }

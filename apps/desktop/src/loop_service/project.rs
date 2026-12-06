@@ -8,9 +8,9 @@ use serde_json::{Map, Value};
 use crate::{
     Error, Result,
     model::{
-        CatalogModel, ContentPart, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
-        PromptSpec, ProviderReplayState, Reasoning, Role, ToolCallContent, ToolDefinition,
-        ToolResultContent, joined_text, parse_token_count,
+        CatalogModel, ContentPart, ModelRequest, ModelSpec, NativeWebSearch, ProjectedContent,
+        ProjectedMessage, PromptSpec, ProviderReplayState, Reasoning, Role, ToolCallContent,
+        ToolDefinition, ToolResultContent, joined_text, parse_token_count,
     },
     protocol::{prost_json, prost_struct, proto::inference::v1 as pb, try_json_struct_from_str},
 };
@@ -37,6 +37,7 @@ pub(crate) fn project(
         prompt: PromptSpec {
             instructions: instructions.text,
             tools: project_tools(input, models),
+            web_search: NativeWebSearch::Disabled,
         },
         model,
         history: project_history(

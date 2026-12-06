@@ -502,6 +502,73 @@ settings:
     unavailable: unavailable
     missingNotice: The saved Auto-Review model is disabled or has no enabled key. Tool calls fail closed until you choose another model or turn Auto-Review off.
     emptyHint: No callable models are configured yet. Enable a provider, key, and model in Providers first.
+  webTools:
+    title: Web tools
+    configure: Configure…
+    dialogTitle: Configure Web Tools
+    save: Save
+    saved: Web tools settings saved.
+    clearKey: Clear key
+    keyCleared: Saved key will be cleared on save
+    mode:
+      local: Local
+      upstream: Forward upstream
+    tabs:
+      search: Search (WebSearch)
+      fetch: Fetch (WebFetch)
+    search:
+      title: Web search (WebSearch)
+      summaryUpstream: Forwarded upstream to Cursor.
+      summaryLocal: "Local · %{providers}"
+      parallelTag: Parallel
+      maxResults: up to %{count} results
+      byokFollowTurn: Follow current turn model
+      byokModelLabel: BYOK model
+      parallel: Parallel search
+      parallelHint: Query all enabled search providers concurrently and deduplicate results.
+      maxResultsLabel: Max results
+      apiKeyLabel: API Key
+      apiKeyPlaceholder: Enter API key
+      apiKeySavedPlaceholder: "Saved (%{masked}), leave blank to keep"
+      baseUrlLabel: Base URL (optional)
+      baseUrlPlaceholder: https://api.firecrawl.dev
+      providers:
+        byokModel:
+          name: BYOK model native search
+          hint: Run search through a BYOK model with built-in web search (Responses / Anthropic / compatible)
+        duckduckgo:
+          name: DuckDuckGo
+          hint: Free, no API key required; default fallback
+        exa:
+          name: Exa
+          hint: Semantic search · API key required
+        tavily:
+          name: Tavily
+          hint: LLM-optimized search · API key required
+        brave:
+          name: Brave Search
+          hint: Independent web index · API key required
+        jina:
+          name: Jina Search
+          hint: Search and content extraction · optional API key
+        firecrawl:
+          name: Firecrawl
+          hint: Scrape + search · supports custom Base URL
+    fetch:
+      title: Web fetch (WebFetch)
+      summaryUpstream: Forwarded upstream to Cursor.
+      summaryLocal: "Local · %{provider}"
+      providerLabel: Fetch backend
+      providers:
+        builtin:
+          name: Built-in (HTML → Markdown)
+          hint: Fetches directly and converts HTML to Markdown, blocks localhost/private IPs, 5-min cache
+        jina:
+          name: Jina Reader
+          hint: Renders pages via r.jina.ai; optional API key
+        firecrawl:
+          name: Firecrawl Scrape
+          hint: Uses Firecrawl /v1/scrape; supports custom Base URL
   startup:
     title: Startup & window
   interface:

@@ -29,8 +29,8 @@ use crate::{
     },
     calls::{CallRecorder, CallStore, NewLlmCall, provider_request_url},
     model::{
-        ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
-        PromptSpec, Reasoning, Role, ToolDefinition,
+        ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch, ProjectedContent,
+        ProjectedMessage, PromptSpec, Reasoning, Role, ToolDefinition,
     },
     protocol::{
         self,
@@ -418,6 +418,7 @@ fn build_invocation(
             prompt: PromptSpec {
                 instructions: SYSTEM_PROMPT.to_owned(),
                 tools: vec![classify_tool_definition()],
+                web_search: NativeWebSearch::Disabled,
             },
             model,
             history: vec![ProjectedMessage {

@@ -1,6 +1,6 @@
 import { mount, appInfo, platform } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import { Harness, Calls, Desktop, Models, Providers } from "cursor-byok-next/native";
+import { Harness, Calls, Desktop, Models, Providers, WebTools } from "cursor-byok-next/native";
 import { Cursor } from "./src/screens/Cursor";
 import { restoreLocale } from "./src/screens/Language";
 import { checkForUpdates } from "./src/screens/updates";
@@ -14,6 +14,7 @@ const calls = new Calls();
 const desktop = new Desktop();
 const models = new Models();
 const providers = new Providers();
+const webTools = new WebTools();
 
 void Promise.all([
   restoreAppearance().then(async (appearance) => {
@@ -35,6 +36,7 @@ void Promise.all([
       desktop={desktop}
       models={models}
       providers={providers}
+      webTools={webTools}
       trayIcon={trayIcon}
       silentStart={silentStart}
       development={development}

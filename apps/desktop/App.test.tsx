@@ -12,6 +12,8 @@ import type {
   ProtocolKind,
   ProviderModelView,
   ProvidersSnapshot,
+  WebToolsPatch,
+  WebToolsState,
 } from "cursor-byok-next/native";
 
 const missing: HarnessState = {
@@ -149,6 +151,26 @@ function options(
   let showDockIcon = true;
   let silentStart = false;
   let models: ModelsState = { defaultContext: "200k", autoReviewModel: null };
+  let webTools: WebToolsState = {
+    searchMode: "local",
+    searchProviders: [
+      { kind: "byok-model", enabled: false, hasApiKey: false, maskedApiKey: "" },
+      { kind: "duckduckgo", enabled: true, hasApiKey: false, maskedApiKey: "" },
+      { kind: "exa", enabled: false, hasApiKey: false, maskedApiKey: "" },
+      { kind: "tavily", enabled: false, hasApiKey: false, maskedApiKey: "" },
+      { kind: "brave", enabled: false, hasApiKey: false, maskedApiKey: "" },
+      { kind: "jina", enabled: false, hasApiKey: false, maskedApiKey: "" },
+      { kind: "firecrawl", enabled: false, hasApiKey: false, maskedApiKey: "" },
+    ],
+    searchParallel: false,
+    searchMaxResults: 10,
+    fetchMode: "local",
+    fetchProvider: "builtin",
+    fetchJinaHasKey: false,
+    fetchJinaMaskedKey: "",
+    fetchFirecrawlHasKey: false,
+    fetchFirecrawlMaskedKey: "",
+  };
   let providerList: CustomProviderView[] = initialProviders.map((p) => ({
     ...p,
     keys: p.keys.map((k) => ({ ...k })),
@@ -208,6 +230,47 @@ function options(
           calls.push(`auto-review:${modelId ?? "off"}`);
           models = { ...models, autoReviewModel: modelId };
           return models;
+        },
+        "webTools.snapshot": () => webTools,
+        "webTools.update": ({ patch }: { patch: WebToolsPatch }) => {
+          calls.push(`web-tools:${patch.searchMode}:${patch.fetchMode}:${patch.fetchProvider}`);
+          webTools = {
+            ...webTools,
+            searchMode: patch.searchMode,
+            searchParallel: patch.searchParallel,
+            searchMaxResults: patch.searchMaxResults,
+            fetchMode: patch.fetchMode,
+            fetchProvider: patch.fetchProvider,
+            searchProviders: webTools.searchProviders.map((existing) => {
+              const incoming = patch.searchProviders.find((item) => item.kind === existing.kind);
+              if (!incoming) return existing;
+              const nextHasKey = incoming.apiKey === ""
+                ? false
+                : incoming.apiKey
+                  ? true
+                  : existing.hasApiKey;
+              return {
+                ...existing,
+                enabled: incoming.enabled,
+                hasApiKey: nextHasKey,
+                maskedApiKey: incoming.apiKey ? maskTestSecret(incoming.apiKey) : nextHasKey ? existing.maskedApiKey : "",
+                baseUrl: incoming.baseUrl ?? null,
+                modelId: incoming.modelId ?? null,
+              };
+            }),
+            fetchJinaHasKey: patch.fetchJinaApiKey === ""
+              ? false
+              : patch.fetchJinaApiKey
+                ? true
+                : webTools.fetchJinaHasKey,
+            fetchFirecrawlHasKey: patch.fetchFirecrawlApiKey === ""
+              ? false
+              : patch.fetchFirecrawlApiKey
+                ? true
+                : webTools.fetchFirecrawlHasKey,
+            fetchFirecrawlBaseUrl: patch.fetchFirecrawlBaseUrl ?? null,
+          };
+          return webTools;
         },
         "calls.snapshot": () => log,
         "calls.overview": () => sampleOverview,
@@ -1968,4 +2031,28 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   await app.waitUntil(() => app.texts().includes("已同步"));
   await app.press("id:provider-switch-local-magpie");
   await app.waitUntil(() => app.texts().includes("已关闭的供应商 1"));
+});
+
+test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模型原生搜索）", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("联网工具"));
+  expect(app.texts()).toContain("本地执行 · DuckDuckGo · 最多 10 条结果");
+  expect(app.texts()).toContain("本地执行 · 内置抓取（HTML → Markdown）");
+
+  await app.press("id:settings-web-search-configure");
+  await app.waitUntil(() => app.texts().includes("配置联网工具"));
+
+  await app.press("id:web-search-provider-byok-model");
+  await app.press("id:web-search-parallel");
+  await app.press("id:web-tools-tab-fetch");
+  await app.waitUntil(() => app.texts().includes("Jina Reader"));
+  await app.press("id:web-fetch-provider-jina");
+  await app.press("id:web-tools-save");
+
+  await app.waitUntil(() => app.texts().includes("联网工具配置已保存。"));
+  expect(calls).toContain("web-tools:local:local:jina");
+  expect(app.texts()).toContain("本地执行 · BYOK 模型原生搜索 + DuckDuckGo (并行) · 最多 10 条结果");
+  expect(app.texts()).toContain("本地执行 · Jina Reader");
 });

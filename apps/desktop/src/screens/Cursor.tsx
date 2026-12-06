@@ -13,6 +13,7 @@ import { Calls, type CallLog } from "./Calls";
 import { Overview } from "./Overview";
 import { Providers, type CustomProvidersCatalog } from "./Providers";
 import { SystemSettings } from "./SystemSettings";
+import type { WebToolsPreferences } from "./WebToolsSettings";
 import {
   createTakeoverController,
   TakeoverBanner,
@@ -40,7 +41,9 @@ export interface ModelPreferences {
   setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
 }
 
-export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
+export type { WebToolsPreferences };
+
+export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
   const isDev = Boolean(props.development);
@@ -197,6 +200,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             desktop={props.desktop}
             models={props.models}
             providers={props.providers}
+            webTools={props.webTools}
           />
         </If>
         <If when={page() === "calls" && selectedCall() === null}>

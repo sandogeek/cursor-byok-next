@@ -29,6 +29,10 @@ use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use self::backend::Backend;
+pub use self::backend::web_tools::{
+    FetchProviderKind, SearchProviderKind, SearchProviderPatch, SearchProviderView, WebToolMode,
+    WebToolsPatch, WebToolsState,
+};
 pub use self::calls::{
     CallChunkRecord, CallDetail, CallRecord, CallRequestRecord, CallStatusView, CallStorageInfo,
     CallsSnapshot, Overview, OverviewMetrics, TokenUsageBucket, TokenUsageGranularity,
@@ -53,7 +57,8 @@ fn native(registry: &mut Registry) {
         .class::<Providers>()
         .class::<Calls>()
         .class::<Desktop>()
-        .class::<Models>();
+        .class::<Models>()
+        .class::<WebTools>();
 }
 
 /// The model picker's own settings, as the settings screen shows them.
@@ -138,6 +143,49 @@ impl Models {
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
         Ok(Self::state_from(&settings))
+    }
+}
+
+/// Web Search & Web Fetch settings shared with the local HTTP backend.
+#[class]
+pub struct WebTools {
+    settings: Arc<backend::web_tools::WebToolsSettings>,
+}
+
+impl std::fmt::Debug for WebTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebTools").finish_non_exhaustive()
+    }
+}
+
+#[class]
+impl WebTools {
+    /// Opens the Web Tools settings the backend handlers already read.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            settings: backend::web_tools::shared_settings()?,
+        })
+    }
+
+    /// The saved Web Search and Web Fetch configuration (redacted secrets).
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
+    )]
+    pub async fn snapshot(this: Instance<Self>) -> WebToolsState {
+        this.with(|web_tools| web_tools.settings.snapshot())
+    }
+
+    /// Saves Web Tools settings atomically, preserving secrets left as `None`.
+    pub async fn update(
+        this: Instance<Self>,
+        patch: WebToolsPatch,
+    ) -> Result<WebToolsState, Error> {
+        let settings = this.with(|web_tools| Arc::clone(&web_tools.settings));
+        blocking(move || settings.update(&patch))
+            .await
+            .map_err(|error| Error::Runtime(format!("web tools settings task failed: {error}")))?
     }
 }
 

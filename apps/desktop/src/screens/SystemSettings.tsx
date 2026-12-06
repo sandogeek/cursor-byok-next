@@ -2,9 +2,10 @@ import { appInfo, openUrl, createMotion, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { CallsSnapshot, HarnessState, ModelsState, ContextPreset, ProvidersSnapshot } from "cursor-byok-next/native";
-import type { CursorTakeover, DesktopPreferences, ModelPreferences } from "./Cursor";
+import type { CallsSnapshot, HarnessState, ModelsState, ContextPreset, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
+import type { CursorTakeover, DesktopPreferences, ModelPreferences, WebToolsPreferences } from "./Cursor";
 import type { CustomProvidersCatalog } from "./Providers";
+import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
 import { chooseAppearance, readAppearance, type Appearance } from "../ui/appearance";
 import { Button } from "../ui/Button";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
@@ -84,10 +85,15 @@ export function SystemSettings(props: {
   desktop: DesktopPreferences;
   models: ModelPreferences;
   providers: Pick<CustomProvidersCatalog, "snapshot">;
+  webTools?: WebToolsPreferences;
 }) {
   const calls = resource(() => props.calls.snapshot(), { initialValue: emptyCalls });
   const models = resource(() => props.models.snapshot(), { initialValue: initialModels });
   const providers = resource(() => props.providers.snapshot(), { initialValue: emptyProviders });
+  const webTools = resource(
+    () => (props.webTools ? props.webTools.snapshot() : Promise.resolve(defaultWebToolsState)),
+    { initialValue: defaultWebToolsState },
+  );
   const isDev = () => appInfo().development;
   const autostart = resource(
     () => (isDev() ? Promise.resolve(false) : Application.launchAtLogin()),
@@ -219,6 +225,14 @@ export function SystemSettings(props: {
     if (next === saved) return;
     void perform(async () => {
       models.mutate(await props.models.setAutoReviewModel(next));
+    });
+  };
+
+  const saveWebTools = (patch: WebToolsPatch) => {
+    if (!props.webTools) return Promise.resolve();
+    const client = props.webTools;
+    return perform(async () => {
+      webTools.mutate(await client.update(patch));
     });
   };
 
@@ -462,6 +476,16 @@ export function SystemSettings(props: {
             </View>
           </SettingRow>
         </SettingGroup>
+
+        <If when={props.webTools !== undefined}>
+          <WebToolsSettings
+            state={() => webTools() ?? defaultWebToolsState}
+            loading={() => webTools.loading()}
+            busy={busy}
+            callableModels={callableAutoReviewModels}
+            onSave={saveWebTools}
+          />
+        </If>
 
         <SettingGroup label={t("settings.startup.title")}>
           <SettingRow

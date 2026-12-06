@@ -14,6 +14,8 @@ import type {
   ProtocolKind,
   ProviderCreateResult,
   ProvidersSnapshot,
+  WebToolsPatch,
+  WebToolsState,
 } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
@@ -174,6 +176,11 @@ const providers = {
     host.call<DetectModelsView>("providers.detectModels", { baseUrl, apiKey, modelsJson }),
 };
 
+const webTools = {
+  snapshot: () => host.call<WebToolsState>("webTools.snapshot"),
+  update: (patch: WebToolsPatch) => host.call<WebToolsState>("webTools.update", { patch }),
+};
+
 void Promise.all([
   restoreAppearance().then(async (appearance) => {
     if (appearance) await desktop.setAppearance(appearance);
@@ -185,7 +192,7 @@ void Promise.all([
   const silentStart = !development && desktopState.silentStart;
   let window: WindowRef | undefined;
   installScrollbarTheme();
-  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} webTools={webTools} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
   if (!silentStart) window?.focus();
   host.on("tray.open", () => window?.focus());
   host.on("window.minimize", () => window?.minimize());

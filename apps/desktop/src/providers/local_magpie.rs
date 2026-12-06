@@ -1640,8 +1640,8 @@ mod tests {
 
         use crate::{
             model::{
-                ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent,
-                ProjectedMessage, PromptSpec, Role,
+                ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch,
+                ProjectedContent, ProjectedMessage, PromptSpec, Role,
             },
             provider::ModelEvent,
             providers::store::custom_model_id,
@@ -1680,6 +1680,7 @@ mod tests {
                 prompt: PromptSpec {
                     instructions: "hi".into(),
                     tools: Vec::new(),
+                    web_search: NativeWebSearch::Disabled,
                 },
                 model: ModelSpec::new(&full_id),
                 history: vec![ProjectedMessage {

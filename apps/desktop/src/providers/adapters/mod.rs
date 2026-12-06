@@ -658,8 +658,9 @@ fn collect_events(parser: &mut dyn ProtocolParser, payloads: &[&str]) -> Result<
 #[cfg(test)]
 mod tests {
     use crate::model::{
-        ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
-        PromptSpec, ProviderReplayState, Role, ToolCallContent, ToolDefinition, ToolResultContent,
+        ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch, ProjectedContent,
+        ProjectedMessage, PromptSpec, ProviderReplayState, Role, ToolCallContent, ToolDefinition,
+        ToolResultContent,
     };
     use crate::provider::ModelEvent;
     use crate::providers::adapters::{ToolNames, collect_events};
@@ -680,6 +681,7 @@ mod tests {
                 prompt: PromptSpec {
                     instructions: "You are concise.".into(),
                     tools: Vec::new(),
+                    web_search: NativeWebSearch::Disabled,
                 },
                 model: ModelSpec::new("custom:p/m"),
                 history: vec![ProjectedMessage {

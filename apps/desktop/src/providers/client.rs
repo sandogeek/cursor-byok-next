@@ -236,8 +236,8 @@ mod tests {
     use super::*;
     use crate::{
         model::{
-            ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent,
-            ProjectedMessage, PromptSpec, Role,
+            ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch,
+            ProjectedContent, ProjectedMessage, PromptSpec, Role,
         },
         providers::{
             AddModelInput, ModelHeader, ProviderStore, adapters::ProtocolKind,
@@ -321,6 +321,7 @@ mod tests {
                 prompt: PromptSpec {
                     instructions: "Be concise".into(),
                     tools: Vec::new(),
+                    web_search: NativeWebSearch::Disabled,
                 },
                 model: ModelSpec::new(full_model_id),
                 history: vec![ProjectedMessage {
