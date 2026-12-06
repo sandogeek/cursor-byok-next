@@ -29,7 +29,7 @@ apps/desktop/src-tauri/src/desktop.rs  窗口 / 外观   apps/desktop/src/
 新增本仓库自有控件（上游用 SCSS 模块手写）：
 src/ui/SettingRow.tsx    54  分区（标题在卡片外）+ 设置行（标题 / 说明 / 尾部控件）
 src/ui/NumberField.tsx   38  数字框（nsh/base Input 的应用层样式）
-src/ui/Select.tsx        42  下拉框（表单字段外观，系统设置页的语言 / 选项复用）
+src/ui/Select.tsx       116  下拉框（表单字段外观；标题超出触发器时来回滚动而不是溢出）
 src/ui/ChoiceGroup.tsx   35  分段选择（RadioGroup，三类外观选项）
 src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 ```
@@ -122,6 +122,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 | 22 | 分区级状态 | 每张卡片标题行右侧放计数 / 徽标，其余说明另起一行 | `SettingGroup` 的 `detail`（当前端口 / 调用计数）与 `trailing`（平台、更新版本徽标）都在标题行右缘；行内结果（端口已保存、越界、自启待批准、已清理、已复制）由 `SettingRow` 的 `status` 接在该行说明下面 | 分区状态与行状态属于不同层级：前者描述整个分区，后者只描述刚做的那一行。混成一个页尾 notice 会让用户找不到是哪一项生效 |
 | 23 | 开关配色 | `color-mix(foreground 22%)` 轨道 + `button-foreground` 滑块，随主题自动浮出 | `ui/Switch` 用三个主题 token：`switch-track` / `switch-track-hover` / `switch-thumb`，开启态用 `primary` / `primary-hover`；尺寸 36×20、滑块 16，悬停由 `group-hover:` 驱动 | 原先轨道用 `muted`：暗色下 `muted #343439` 与卡片 `#27272c` 对比度只有 1.2，关闭的开关几乎不可见（用户反馈）。单独建 token 才能给两种外观各调一档亮度（暗色 3.95、亮色 1.79 对卡片），并且不让 `muted` 语义被一个控件劫持。尺寸先按 44×24 做，用户反馈偏大后收到 36×20（滑块 16） |
 | 24 | 分段选择配色 | 轨道 `muted` + 选中项 `card` + `shadow-sm` | `ui/ChoiceGroup` 改用五个专用 token：`segment-track` / `segment-hover` / `segment-selected` / `segment-selected-border` / `segment-selected-foreground`，选中项用 `rounded-sm` + 等宽 `border` 保持同心圆角且不抖动 | 原先轨道 `muted`（`#343439`）在暗色下比卡片/浮层 `card`（`#27272c`）更亮，选中项反而陷回底层、对比度仅 1.20 且 `shadow-sm` 不可见（用户反馈）。单独建 token 让暗色轨道下沉（`#1b1b1f`）而选中项抬起并带高亮描边与纯白文字，同时保持亮色模式下的白底悬浮感 |
+| 25 | 下拉触发器长标题 | `text-overflow: ellipsis` 截断 | 触发器 `overflow-hidden` 裁切；标题宽于视口时 `createMotion` 按 `motion.marqueeSpeed` / `marqueeHold` 两端停留后来回平移 | Auto-Review 模型名（`Nemotron 3.5 Lightning (free) · OpenRouter`）在 `w-56` 触发器里会画出圆角；来回滚动能读完全名，减少动态效果时停在开头，完整值仍在 `accessibilityLabel` |
 
 ## 必须保持的不变量
 
@@ -198,7 +199,7 @@ Rust 的 `desktop.rs` 覆盖默认显示、保存并重读、不可读文件回�
 - hover / pressed / focus：按钮缩放 0.97，分段项颜色过渡，`focus-visible` / `focus-within` ring；禁用无反馈。
 - 状态：端口（未编辑 / 已编辑 / 越界 / 未绑定 / 已保存）、调用记录（0 条时清理禁用）、开机自启待批准、已清理、已复制、读取失败（页尾 alert）、清理确认（两档文案不同）全覆盖；行状态紧跟所属行，页尾只留操作失败。
 - 开关：36×20 轨道 + 16pt 滑块；关闭态、开启态、悬停（轨道更亮 / `primary-hover`）、禁用（整体 `opacity-60`，悬停不改轨道）、键盘 `focus-visible` ring 全部在 `light` / `dark` 两种主题下按像素核对：暗色轨道对卡片 3.95，亮色 1.79，滑块对轨道 3.96 / 1.79。
-- 动效：卡片内容首次进入淡入上移 8pt（`motion.base`），开关与分段选择颜色 / 位移过渡，全部带 `motion-reduce:` 或 `createMotion` 默认策略。
+- 动效：卡片内容首次进入淡入上移 8pt（`motion.base`），开关与分段选择颜色 / 位移过渡，全部带 `motion-reduce:` 或 `createMotion` 默认策略。下拉触发器长标题：裁切视口内线性来回平移（两端各停留 `marqueeHold`），`reduceMotion()` 时停在开头。
 
 ### 其他验证范围
 
