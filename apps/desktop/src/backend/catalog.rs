@@ -402,7 +402,7 @@ pub async fn available_models(
     let smart_mode = if settings
         .auto_review_model()
         .as_deref()
-        .is_some_and(|id| providers.model(id).is_some())
+        .is_some_and(|id| providers.auto_review_model(id).is_some())
     {
         SmartModeClassifier::Supported
     } else {
@@ -1156,5 +1156,68 @@ mod tests {
             SmartModeClassifier::Supported,
         );
         assert_eq!(supported.supports_smart_mode_classifier, Some(true));
+    }
+
+    #[tokio::test]
+    async fn system_one_auto_review_model_enables_classifier_without_entering_catalog() {
+        use axum::{Router, body::to_bytes, routing::post};
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let (pid, _) = providers
+            .create_provider(
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                crate::providers::ProtocolKind::OpenAiChat,
+                Some("k1"),
+                Some("sk-custom-12345678"),
+            )
+            .unwrap();
+        providers
+            .add_models(
+                &pid,
+                vec![
+                    crate::providers::AddModelInput {
+                        id: "gpt-5".into(),
+                        display_name: "GPT-5".into(),
+                        ..Default::default()
+                    },
+                    crate::providers::AddModelInput {
+                        id: "perplexity/pplx-decider-flash-v1.3:free".into(),
+                        display_name: "Decider Flash".into(),
+                        protocol: Some(crate::providers::ProtocolKind::SystemOne),
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap();
+        let chat_id = format!("custom:{pid}/gpt-5");
+        let decider_id = format!("custom:{pid}/perplexity/pplx-decider-flash-v1.3:free");
+
+        let settings = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
+        settings.set_auto_review_model(Some(decider_id)).unwrap();
+
+        let app = Router::new()
+            .route("/catalog", post(available_models))
+            .layer(Extension(providers))
+            .layer(Extension(CursorProxy::default()))
+            .layer(Extension(settings));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/catalog")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let decoded = AvailableModelsAddition::decode(bytes).unwrap();
+        assert_eq!(decoded.model_names, vec![chat_id.clone()]);
+        assert_eq!(decoded.models.len(), 1);
+        assert_eq!(decoded.models[0].name, chat_id);
+        assert_eq!(decoded.models[0].supports_smart_mode_classifier, Some(true));
     }
 }

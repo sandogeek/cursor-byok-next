@@ -251,3 +251,15 @@ nsh test
 选中的值由 Cursor 原样作为 `context` 参数回传，本地 loop 侧 `loop_service/project.rs` 的 `parse_token_count` 已接受 `"922000"` 与 `"922k"` 两种写法，无需改动。
 
 验证：`backend/context.rs` 覆盖自定义档的值 / 标签与 `format_tokens`；`backend/catalog.rs` 覆盖 922000 窗口得到 `["200k","356k","500k","800k","922000"]` 与 `922K (Custom)` 标签、100000 窗口只剩 `100K (Custom)`、窗口恰好等于预设时（800000）不重复追加。
+
+## System One / Decisions 协议（2026-12-06）
+
+为支持 `perplexity/pplx-decider-flash-v1.3:free`、`perplexity/pplx-decider-v1.3`、`typesafe/jev-1.14` 等非生成式分类决策模型作为 Auto-Review 分类器，新增 `ProtocolKind::SystemOne`（`"system-one"`）：
+
+| 层面 | 改动与不变量 |
+|---|---|
+| `providers/adapters/system_one.rs` | 序列化 `{ model, state, questions }`（支持 `noul` 与 `choice`）；兼容解析 OpenRouter `/api/alpha/decisions`、TypeSafe `/api/v1/systemone`（对象或数组形式 `probabilities`）及 Perplexity 直连 `results` 响应与 `usage` |
+| `providers/client.rs` | `resolve_endpoint` 对 `SystemOne` 支持显式 `/systemone` 或 `/decisions` 后缀，其余按 `/v1/systemone`（或 `<path>/systemone`）拼接；`decide_target` 走非流式 JSON POST 并写入 `CallRecorder`；`stream_model` 拒绝 `SystemOne` |
+| `providers/fetch.rs` | 自定义供应商拉取 `/models` 时保留 `kind == "decision"` 或 `output_modalities` 含 `decision(s)` 的模型并自动标记 `protocol = Some(ProtocolKind::SystemOne)`；OpenRouter `SystemOne` 供应商拉取时自动附加 `?output_modalities=decisions`；允许仅含 `prompt` 单价的模型；`fetch_magpie_models` 保持 `DecisionModels::Exclude` |
+| `providers/detect.rs` | 通用 `detect_protocols` / `detect_models` 保持只测三种聊天协议；对显式 `SystemOne` 的 `test_model` 发送 1 题 `noul` 探针校验 `answers`/`results` |
+| `providers/store.rs` & `mod.rs` | **隔离不变量**：有效协议为 `SystemOne` 的模型绝不进入 `configured_models()`、`model()` 或 Cursor `AvailableModels` / `GetUsableModels`；仅通过 `auto_review_model()` 暴露给 Auto-Review 与 `RunReady` 门控 |

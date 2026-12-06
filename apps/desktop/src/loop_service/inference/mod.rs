@@ -379,7 +379,7 @@ impl InferenceService {
                 .auto_review_model
                 .borrow()
                 .as_deref()
-                .is_some_and(|id| self.providers.model(id).is_some());
+                .is_some_and(|id| self.providers.auto_review_model(id).is_some());
             tracing::info!(
                 request_id,
                 model_id,
@@ -1347,5 +1347,7 @@ async fn start_recorder(
     .await
 }
 
+#[cfg(test)]
+mod auto_review_tests;
 #[cfg(test)]
 mod tests;

@@ -78,6 +78,7 @@ providers:
     openaiChat: OpenAI compatible
     openaiResponses: OpenAI Responses
     anthropic: Anthropic compatible
+    systemOne: System One (Decisions)
     inherit: Use provider default
   fields:
     name: Name
@@ -497,7 +498,7 @@ settings:
   autoReview:
     title: Auto-Review
     model: Classifier model
-    modelHint: Uses the selected custom model to classify Auto-Review tool calls locally, or forwards classification upstream when Off. A fast, lightweight model works best.
+    modelHint: Uses the selected custom model to classify Auto-Review tool calls locally, or forwards classification upstream when Off. Supports lightweight chat models and System One decision models (such as Jev and pplx-decider).
     off: Off (forward upstream)
     unavailable: unavailable
     missingNotice: The saved Auto-Review model is disabled or has no enabled key. Tool calls fail closed until you choose another model or turn Auto-Review off.

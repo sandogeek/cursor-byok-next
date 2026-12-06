@@ -284,6 +284,7 @@ export function ModelSettingsDialog(props: {
     { value: "openai-chat", title: t("providers.protocol.openaiChat") },
     { value: "openai-responses", title: t("providers.protocol.openaiResponses") },
     { value: "anthropic", title: t("providers.protocol.anthropic") },
+    { value: "system-one", title: t("providers.protocol.systemOne") },
   ];
 
   const priceHint = t("providers.models.settings.priceHint");

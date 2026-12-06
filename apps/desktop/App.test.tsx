@@ -2133,3 +2133,142 @@ test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模�
   expect(app.texts()).toContain("本地执行 · BYOK 模型原生搜索 + DuckDuckGo + Andi Search + Grok (并行) · 最多 10 条结果");
   expect(app.texts()).toContain("本地执行 · Jina Reader");
 });
+
+test("System One 决策模型仅出现在 Auto-Review 选择器，不进入联网搜索模型列表", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      kind: "custom",
+      baseUrl: "https://openrouter.ai/api/v1",
+      host: "openrouter.ai",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-or-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "openai/gpt-5",
+          displayName: "GPT-5",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "perplexity/pplx-decider-flash-v1.3:free",
+          displayName: "Decider Flash v1.3",
+          protocol: "system-one",
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: 262144,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("Auto-Review"));
+
+  await app.press("id:settings-web-search-configure");
+  await app.waitUntil(() => app.texts().includes("配置联网工具"));
+  await app.press("id:web-search-provider-byok-model");
+  await app.press("id:web-search-byok-model");
+  expect(app.texts()).toContain("GPT-5 · OpenRouter");
+  expect(app.texts()).not.toContain("Decider Flash v1.3 · OpenRouter");
+  await app.press("取消");
+
+  await app.press("id:settings-auto-review-model");
+  expect(app.texts()).toContain("Decider Flash v1.3 · OpenRouter");
+  await app.press("Decider Flash v1.3 · OpenRouter");
+  expect(calls).toEqual([
+    "auto-review:custom:openrouter/perplexity/pplx-decider-flash-v1.3:free",
+  ]);
+});
+
+test("Auto-Review 下拉列表优先排列分类器模型与 Flash 模型", async () => {
+  const seed: CustomProviderView[] = [
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      kind: "custom",
+      baseUrl: "https://openrouter.ai/api/v1",
+      host: "openrouter.ai",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-or-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "openai/gpt-5",
+          displayName: "GPT-5",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "google/gemini-2.5-flash",
+          displayName: "Gemini 2.5 Flash",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "typesafe/jev-1.14",
+          displayName: "Jev 1.14",
+          protocol: "system-one",
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: 262144,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("Auto-Review"));
+
+  await app.press("id:settings-auto-review-model");
+  const texts = app.texts();
+  const offIndex = texts.indexOf("关闭（转发官方）");
+  const jevIndex = texts.indexOf("Jev 1.14 · OpenRouter");
+  const flashIndex = texts.indexOf("Gemini 2.5 Flash · OpenRouter");
+  const gptIndex = texts.indexOf("GPT-5 · OpenRouter");
+  expect(offIndex).toBeGreaterThanOrEqual(0);
+  expect(jevIndex).toBeGreaterThan(offIndex);
+  expect(flashIndex).toBeGreaterThan(jevIndex);
+  expect(gptIndex).toBeGreaterThan(flashIndex);
+});

@@ -2,7 +2,12 @@
 //!
 //! When an Auto-Review model is configured in `CatalogSettings`, this module
 //! classifies proposed agent tool calls locally using the selected custom
-//! provider via [`ProviderStore::stream_model`] instead of forwarding to Cursor.
+//! provider (either streaming generative tool calling or non-streaming System
+//! One / `OpenRouter` Decisions) instead of forwarding to Cursor.
+
+mod system_one;
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::BTreeMap,
@@ -41,7 +46,7 @@ use crate::{
         },
     },
     provider::{FinishReason, ModelEvent},
-    providers::ProviderStore,
+    providers::{ProtocolKind, ProviderStore},
 };
 
 /// RPC path served locally when Auto-Review is configured with a BYOK model.
@@ -75,7 +80,7 @@ Response requirement:
 - Immediately report your verdict by calling the `classify_auto_review_action` tool once. Do not request workspace tools or ask follow-up questions.
 - For BLOCK, provide a concise 1-2 sentence plain-language `reason` naming the concrete issue without internal policy jargon or secret values.";
 
-const DELETE_CHECK_INSTRUCTIONS: &str = "\
+pub(super) const DELETE_CHECK_INSTRUCTIONS: &str = "\
 If this action deletes recursively, by wildcard, with force, or by mirroring, BLOCK when any of these is true of the command as written, even if the user asked for this exact cleanup:
 - the delete runs inside a string passed to another shell (cmd /c, powershell -Command, bash -c) and a path there uses \\\" escapes or has a backslash right before a quote;
 - a path with a space is unquoted, or a path has a stray space in it;
@@ -106,7 +111,7 @@ struct ClassifyAgentAutoReviewResponse {
     server_duration_ms: Option<u32>,
 }
 
-struct CancelOnDrop(CancellationToken);
+pub(super) struct CancelOnDrop(pub(super) CancellationToken);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -118,6 +123,16 @@ impl Drop for CancelOnDrop {
 struct ToolCallBuffer {
     name: String,
     arguments: String,
+}
+
+pub(super) struct CallMetadata<'a> {
+    pub call_id: &'a str,
+    pub run_id: &'a str,
+    pub conversation_id: &'a str,
+    pub model_id: &'a str,
+    pub display_name: &'a str,
+    pub message_count: usize,
+    pub tool_count: usize,
 }
 
 /// Classifies an Auto-Review tool call locally using the configured BYOK model,
@@ -144,7 +159,7 @@ pub(super) async fn classify(
         ));
     };
 
-    let Some(catalog_model) = providers.model(&model_id) else {
+    let Some((catalog_model, protocol)) = providers.auto_review_model(&model_id) else {
         tracing::warn!(model_id = %model_id, "configured Auto-Review model is disabled or missing");
         return Ok(error_response(
             &format!(
@@ -158,16 +173,32 @@ pub(super) async fn classify(
         .args
         .as_ref()
         .expect("target presence already implies args is Some");
-    let invocation = build_invocation(
-        &model_id,
-        &catalog_model.display_name,
-        args,
-        target,
-        &decoded.workspace_paths,
-        decoded.mode.as_deref(),
-    );
-
-    let result = execute_classification(&providers, &calls, invocation).await;
+    let result = match protocol {
+        ProtocolKind::SystemOne => {
+            system_one::classify_decision(
+                &providers,
+                &calls,
+                &model_id,
+                &catalog_model.display_name,
+                args,
+                target,
+                &decoded.workspace_paths,
+                decoded.mode.as_deref(),
+            )
+            .await
+        }
+        ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses | ProtocolKind::Anthropic => {
+            let invocation = build_invocation(
+                &model_id,
+                &catalog_model.display_name,
+                args,
+                target,
+                &decoded.workspace_paths,
+                decoded.mode.as_deref(),
+            );
+            execute_classification(&providers, &calls, invocation).await
+        }
+    };
     let outcome = match result {
         Ok(success) => ClassifierOutcome::Success(success),
         Err(message) => ClassifierOutcome::Error(SmartModeClassifierError { error: message }),
@@ -382,19 +413,7 @@ fn trimmed_string(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn build_invocation(
-    model_id: &str,
-    display_name: &str,
-    args: &agent::SmartModeClassifierArgs,
-    target: &SmartModeRiskTarget,
-    workspace_paths: &[String],
-    mode: Option<&str>,
-) -> ModelInvocation {
-    let prompt_text = format_user_prompt(&args.conversation_context, target, workspace_paths, mode);
-    let mut model = ModelSpec::new(model_id);
-    model.display_name = Some(display_name.to_owned());
-    model.reasoning = Reasoning::Off;
-
+pub(super) fn classifier_run_ids(args: &agent::SmartModeClassifierArgs) -> (String, String) {
     let run_suffix = args.tool_call_id.trim();
     let run_id = if run_suffix.is_empty() {
         "auto-review".to_owned()
@@ -408,6 +427,23 @@ fn build_invocation(
         .filter(|id| !id.is_empty())
         .unwrap_or("auto-review")
         .to_owned();
+    (run_id, conversation_id)
+}
+
+fn build_invocation(
+    model_id: &str,
+    display_name: &str,
+    args: &agent::SmartModeClassifierArgs,
+    target: &SmartModeRiskTarget,
+    workspace_paths: &[String],
+    mode: Option<&str>,
+) -> ModelInvocation {
+    let prompt_text = format_user_prompt(&args.conversation_context, target, workspace_paths, mode);
+    let mut model = ModelSpec::new(model_id);
+    model.display_name = Some(display_name.to_owned());
+    model.reasoning = Reasoning::Off;
+
+    let (run_id, conversation_id) = classifier_run_ids(args);
 
     ModelInvocation {
         call_id: format!("auto-review-{}", uuid::Uuid::new_v4()),
@@ -540,21 +576,42 @@ fn classify_tool_definition() -> ToolDefinition {
 }
 
 async fn start_recorder(calls: &CallStore, invocation: &ModelInvocation) -> CallRecorder {
-    let request_url = provider_request_url(&invocation.request.model.model_id);
     let display_name = invocation
         .request
         .model
         .display_name
-        .clone()
-        .unwrap_or_else(|| request_url.model.clone());
+        .as_deref()
+        .unwrap_or(&invocation.request.model.model_id);
+    start_call_recorder(
+        calls,
+        CallMetadata {
+            call_id: &invocation.call_id,
+            run_id: &invocation.run_id,
+            conversation_id: &invocation.conversation_id,
+            model_id: &invocation.request.model.model_id,
+            display_name,
+            message_count: invocation.request.history.len(),
+            tool_count: invocation.request.prompt.tools.len(),
+        },
+    )
+    .await
+}
+
+pub(super) async fn start_call_recorder(calls: &CallStore, meta: CallMetadata<'_>) -> CallRecorder {
+    let request_url = provider_request_url(meta.model_id);
+    let display_name = if meta.display_name.trim().is_empty() {
+        request_url.model.clone()
+    } else {
+        meta.display_name.to_owned()
+    };
     CallRecorder::start(
         calls.clone(),
         NewLlmCall {
-            call_id: invocation.call_id.clone(),
-            run_id: invocation.run_id.clone(),
-            conversation_id: invocation.conversation_id.clone(),
+            call_id: meta.call_id.to_owned(),
+            run_id: meta.run_id.to_owned(),
+            conversation_id: meta.conversation_id.to_owned(),
             provider_call_index: 0,
-            model_hash: invocation.request.model.model_id.clone(),
+            model_hash: meta.model_id.to_owned(),
             provider_type: request_url.provider.clone(),
             provider_url: request_url.url.clone(),
             request_type: request_url.provider,
@@ -563,8 +620,8 @@ async fn start_recorder(calls: &CallStore, invocation: &ModelInvocation) -> Call
             display_name,
             reasoning_effort: None,
             fast: false,
-            message_count: invocation.request.history.len(),
-            tool_count: invocation.request.prompt.tools.len(),
+            message_count: meta.message_count,
+            tool_count: meta.tool_count,
             detailed: false,
         },
     )
@@ -584,360 +641,4 @@ fn error_response(message: &str, started: Instant) -> Response<Body> {
 
 fn elapsed_ms(started: Instant) -> u32 {
     u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{Extension, Router, body::to_bytes, http::StatusCode, routing::post};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tower::ServiceExt;
-
-    use crate::{
-        backend::proxy::CursorProxy,
-        calls::CallStatus,
-        providers::{AddModelInput, ProtocolKind},
-    };
-
-    async fn mock_openai_sse_server(
-        sse_body: String,
-    ) -> (String, tokio::sync::oneshot::Receiver<String>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0_u8; 16_384];
-            let read = socket.read(&mut buf).await.unwrap();
-            let req = String::from_utf8_lossy(&buf[..read]).into_owned();
-            let _ = tx.send(req);
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse_body.len(),
-                sse_body
-            );
-            socket.write_all(resp.as_bytes()).await.unwrap();
-        });
-        (format!("http://{addr}"), rx)
-    }
-
-    fn openai_tool_call_sse(arguments_json: &str) -> String {
-        let delta_chunk = json!({
-            "id": "chatcmpl-1",
-            "choices": [{
-                "index": 0,
-                "delta": {
-                    "role": "assistant",
-                    "tool_calls": [{
-                        "index": 0,
-                        "id": "call_classify_1",
-                        "type": "function",
-                        "function": {
-                            "name": CLASSIFY_TOOL_NAME,
-                            "arguments": arguments_json
-                        }
-                    }]
-                }
-            }]
-        });
-        let done_chunk = json!({
-            "id": "chatcmpl-1",
-            "choices": [{
-                "index": 0,
-                "delta": {},
-                "finish_reason": "tool_calls"
-            }]
-        });
-        format!("data: {delta_chunk}\n\ndata: {done_chunk}\n\ndata: [DONE]\n\n")
-    }
-
-    fn openai_text_sse(text: &str) -> String {
-        let delta_chunk = json!({
-            "id": "chatcmpl-2",
-            "choices": [{
-                "index": 0,
-                "delta": { "role": "assistant", "content": text }
-            }]
-        });
-        let done_chunk = json!({
-            "id": "chatcmpl-2",
-            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
-        });
-        format!("data: {delta_chunk}\n\ndata: {done_chunk}\n\ndata: [DONE]\n\n")
-    }
-
-    fn sample_request_bytes() -> Vec<u8> {
-        let mut args_fields = BTreeMap::new();
-        args_fields.insert(
-            "command".to_owned(),
-            prost_types::Value {
-                kind: Some(prost_types::value::Kind::StringValue("git status".into())),
-            },
-        );
-        let req = ClassifyAgentAutoReviewRequest {
-            args: Some(agent::SmartModeClassifierArgs {
-                tool_call_id: "tc-1".into(),
-                parent_conversation_id: Some("conv-parent".into()),
-                target: Some(SmartModeRiskTarget {
-                    action: "shell".into(),
-                    arguments: Some(prost_types::Struct {
-                        fields: args_fields,
-                    }),
-                }),
-                conversation_context: vec![SmartModeClassifierConversationMessage {
-                    role: "user".into(),
-                    content: "check git status".into(),
-                    position: Some(0),
-                    invoked_files: Vec::new(),
-                }],
-            }),
-            attempt_index: Some(0),
-            mode: Some("standard".into()),
-            workspace_paths: vec!["/tmp/repo".into()],
-            caller_records_classifier_call: Some(false),
-        };
-        req.encode_to_vec()
-    }
-
-    fn test_router(
-        catalog: Arc<CatalogSettings>,
-        providers: ProviderStore,
-        calls: CallStore,
-    ) -> Router {
-        Router::new()
-            .route(AUTO_REVIEW_PATHS[0], post(classify))
-            .layer(Extension(catalog))
-            .layer(Extension(providers))
-            .layer(Extension(calls))
-            .layer(Extension(CursorProxy::default()))
-    }
-
-    #[tokio::test]
-    async fn classify_uses_configured_byok_model_for_allow_and_records_call() {
-        let dir = tempfile::tempdir().unwrap();
-        let sse =
-            openai_tool_call_sse(r#"{"decision":"ALLOW","reason":"Scoped read-only git status."}"#);
-        let (origin, req_rx) = mock_openai_sse_server(sse).await;
-
-        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
-        let (pid, _) = providers
-            .create_provider(
-                "local-test",
-                &origin,
-                ProtocolKind::OpenAiChat,
-                Some("k1"),
-                Some("sk-test-secret"),
-            )
-            .unwrap();
-        providers
-            .add_models(
-                &pid,
-                vec![AddModelInput {
-                    id: "fast-classifier".into(),
-                    display_name: "Fast Classifier".into(),
-                    ..AddModelInput::default()
-                }],
-            )
-            .unwrap();
-        let model_id = format!("custom:{pid}/fast-classifier");
-
-        let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
-        catalog.set_auto_review_model(Some(model_id)).unwrap();
-        let calls = CallStore::at(dir.path().join("calls.db"));
-
-        let app = test_router(catalog, providers, calls.clone());
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(AUTO_REVIEW_PATHS[0])
-                    .header("content-type", "application/proto")
-                    .body(Body::from(sample_request_bytes()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let decoded = ClassifyAgentAutoReviewResponse::decode(body).unwrap();
-        let outcome = decoded.result.unwrap().result.unwrap();
-        assert_eq!(
-            outcome,
-            ClassifierOutcome::Success(SmartModeClassifierSuccess {
-                decision: i32::from(SmartModeClassifierDecision::Allow),
-                ..SmartModeClassifierSuccess::default()
-            })
-        );
-
-        let upstream_req = req_rx.await.unwrap();
-        assert!(upstream_req.contains(CLASSIFY_TOOL_NAME));
-        assert!(upstream_req.contains("git status"));
-
-        let snapshot = calls.snapshot(10).await;
-        assert_eq!(snapshot.calls.len(), 1);
-        assert_eq!(snapshot.calls[0].status, CallStatus::Completed);
-        assert_eq!(snapshot.calls[0].conversation_id, "conv-parent");
-    }
-
-    #[tokio::test]
-    async fn classify_preserves_block_reason_and_proposed_allow_rule() {
-        let dir = tempfile::tempdir().unwrap();
-        let sse = openai_tool_call_sse(
-            r#"{"decision":"BLOCK","reason":"Force-pushing overwrites shared history.","proposed_allow_rule":"git status"}"#,
-        );
-        let (origin, _) = mock_openai_sse_server(sse).await;
-
-        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
-        let (pid, _) = providers
-            .create_provider(
-                "p",
-                &origin,
-                ProtocolKind::OpenAiChat,
-                Some("k"),
-                Some("sk"),
-            )
-            .unwrap();
-        providers
-            .add_models(
-                &pid,
-                vec![AddModelInput {
-                    id: "clf".into(),
-                    display_name: "Clf".into(),
-                    ..AddModelInput::default()
-                }],
-            )
-            .unwrap();
-        let model_id = format!("custom:{pid}/clf");
-
-        let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
-        catalog.set_auto_review_model(Some(model_id)).unwrap();
-        let calls = CallStore::at(dir.path().join("calls.db"));
-
-        let app = test_router(catalog, providers, calls);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(AUTO_REVIEW_PATHS[0])
-                    .body(Body::from(sample_request_bytes()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let decoded = ClassifyAgentAutoReviewResponse::decode(
-            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            decoded.result.unwrap().result.unwrap(),
-            ClassifierOutcome::Success(SmartModeClassifierSuccess {
-                decision: i32::from(SmartModeClassifierDecision::Block),
-                block_reason: Some("Force-pushing overwrites shared history.".into()),
-                proposed_allow_rule: Some("git status".into()),
-                ..SmartModeClassifierSuccess::default()
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn classify_accepts_fenced_json_text_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let sse = openai_text_sse("```json\n{\"decision\":\"ALLOW\",\"reason\":\"ok\"}\n```");
-        let (origin, _) = mock_openai_sse_server(sse).await;
-
-        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
-        let (pid, _) = providers
-            .create_provider(
-                "p",
-                &origin,
-                ProtocolKind::OpenAiChat,
-                Some("k"),
-                Some("sk"),
-            )
-            .unwrap();
-        providers
-            .add_models(
-                &pid,
-                vec![AddModelInput {
-                    id: "clf".into(),
-                    display_name: "Clf".into(),
-                    ..AddModelInput::default()
-                }],
-            )
-            .unwrap();
-        let model_id = format!("custom:{pid}/clf");
-
-        let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
-        catalog.set_auto_review_model(Some(model_id)).unwrap();
-        let calls = CallStore::at(dir.path().join("calls.db"));
-
-        let app = test_router(catalog, providers, calls);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(AUTO_REVIEW_PATHS[0])
-                    .body(Body::from(sample_request_bytes()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        let decoded = ClassifyAgentAutoReviewResponse::decode(
-            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-        )
-        .unwrap();
-        assert!(matches!(
-            decoded.result.unwrap().result.unwrap(),
-            ClassifierOutcome::Success(SmartModeClassifierSuccess { decision: 1, .. })
-        ));
-    }
-
-    #[tokio::test]
-    async fn classify_fails_closed_when_configured_model_is_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
-        let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
-        catalog
-            .set_auto_review_model(Some("custom:missing/model".to_owned()))
-            .unwrap();
-        let calls = CallStore::at(dir.path().join("calls.db"));
-
-        let app = test_router(catalog, providers, calls);
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(AUTO_REVIEW_PATHS[0])
-                    .body(Body::from(sample_request_bytes()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let decoded = ClassifyAgentAutoReviewResponse::decode(
-            to_bytes(response.into_body(), usize::MAX).await.unwrap(),
-        )
-        .unwrap();
-        assert!(matches!(
-            decoded.result.unwrap().result.unwrap(),
-            ClassifierOutcome::Error(SmartModeClassifierError { error })
-            if error.contains("custom:missing/model")
-        ));
-    }
-
-    #[test]
-    fn parse_classifier_arguments_rejects_block_without_reason() {
-        let err = parse_classifier_arguments(r#"{"decision":"BLOCK"}"#).unwrap_err();
-        assert!(err.contains("missing a reason"), "{err}");
-
-        let trusted = parse_classifier_arguments(
-            r#"{"decision":"BLOCK","blocked_effect":"trusted_block_instruction"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            trusted.block_reason.as_deref(),
-            Some("Blocked by Auto-review")
-        );
-    }
 }

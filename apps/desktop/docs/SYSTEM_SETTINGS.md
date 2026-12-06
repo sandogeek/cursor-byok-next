@@ -47,7 +47,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │                 └── harness.json preferredPort（下次 enable 时优先尝试）
 ├── 模型选择器 / Auto-Review
 │   ├── resource(() => models.snapshot())         读 defaultContext / autoReviewModel（来自 catalog.json）
-│   ├── resource(() => providers.snapshot())      筛选已启用且具备可用密钥或 Local Magpie 的模型供 Auto-Review 下拉选择
+│   ├── resource(() => providers.snapshot())      筛选已启用且具备可用密钥或 Local Magpie 的模型供 Auto-Review 下拉选择（同时包含生成模型与 `system-one` 决策模型，并按 `system-one` 分类器 → Flash 模型 → 其余模型的稳定顺序排列；传给 WebTools BYOK 搜索时过滤掉 `system-one` 且保持原顺序）
 │   ├── Models.setDefaultContext                  持久化默认上下文档位
 │   └── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
 ├── 调用记录（详细模式与清理只在这里；调用列表页只读）

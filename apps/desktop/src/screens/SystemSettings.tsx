@@ -2,7 +2,7 @@ import { appInfo, openUrl, createMotion, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { CallsSnapshot, HarnessState, ModelsState, ContextPreset, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
+import type { CallsSnapshot, CustomProviderView, HarnessState, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
 import type { CursorTakeover, DesktopPreferences, ModelPreferences, WebToolsPreferences } from "./Cursor";
 import type { CustomProvidersCatalog } from "./Providers";
 import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
@@ -61,6 +61,13 @@ const initialModels: ModelsState = { defaultContext: "200k", autoReviewModel: nu
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const AUTO_REVIEW_OFF = "__off__";
 
+const FLASH_MODEL_PATTERN = /(?:^|[^a-z0-9])flash(?:[^a-z0-9]|$)/i;
+
+function autoReviewModelRank(provider: CustomProviderView, model: ProviderModelView): 0 | 1 | 2 {
+  if ((model.protocol ?? provider.protocol) === "system-one") return 0;
+  if (FLASH_MODEL_PATTERN.test(model.id) || FLASH_MODEL_PATTERN.test(model.displayName)) return 1;
+  return 2;
+}
 /** The context presets, in the order the picker offers them. */
 const contextPresets: ContextPreset[] = ["200k", "356k", "500k", "800k", "1m"];
 
@@ -303,18 +310,27 @@ export function SystemSettings(props: {
   const contextItems = () =>
     contextPresets.map((preset) => ({ value: preset, title: presetTitles[preset] }));
 
-  const callableAutoReviewModels = () =>
+  const callableProviderModels = (includeSystemOne: boolean) =>
     (providers() ?? emptyProviders).providers.flatMap((provider) => {
       const callableProvider =
         provider.enabled && (provider.kind === "local-magpie" || provider.keys.some((key) => key.enabled));
       if (!callableProvider) return [];
       return provider.models
-        .filter((model) => model.enabled)
+        .filter((model) => model.enabled && (includeSystemOne || (model.protocol ?? provider.protocol) !== "system-one"))
         .map((model) => ({
           value: `custom:${provider.id}/${model.id}`,
           title: `${model.displayName} · ${provider.name}`,
+          rank: autoReviewModelRank(provider, model),
         }));
     });
+
+  const callableAutoReviewModels = () =>
+    callableProviderModels(true)
+      .sort((left, right) => left.rank - right.rank)
+      .map(({ value, title }) => ({ value, title }));
+
+  const callableChatModels = () =>
+    callableProviderModels(false).map(({ value, title }) => ({ value, title }));
 
   const savedAutoReviewModel = () => modelSettings().autoReviewModel ?? null;
   const selectedAutoReviewValue = () => savedAutoReviewModel() ?? AUTO_REVIEW_OFF;
@@ -482,7 +498,7 @@ export function SystemSettings(props: {
             state={() => webTools() ?? defaultWebToolsState}
             loading={() => webTools.loading()}
             busy={busy}
-            callableModels={callableAutoReviewModels}
+            callableModels={callableChatModels}
             onSave={saveWebTools}
           />
         </If>
