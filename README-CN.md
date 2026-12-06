@@ -114,6 +114,8 @@ Cursor-BYOK-Next 移植 [cursor-byok](https://github.com/hainuoli/cursor-byok) �
 
 以 [MIT License](./LICENSE) 发布；上游版权与许可声明保留在 [Third-Party Licenses](./THIRD-PARTY-LICENSES.md)。
 
+感谢 [LINUX DO](https://linux.do/) 社区。
+
 ## 安全
 
 请私下报告漏洞，见 [SECURITY.md](./SECURITY.md)。

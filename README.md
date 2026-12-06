@@ -134,6 +134,8 @@ Magpie provider reads a local Magpie install's files.
 Released under the [MIT License](./LICENSE). Upstream notices are preserved in
 [Third-Party Licenses](./THIRD-PARTY-LICENSES.md).
 
+Thanks to the [LINUX DO](https://linux.do/) community.
+
 ## Security
 
 Please report vulnerabilities privately; see [SECURITY.md](./SECURITY.md).
