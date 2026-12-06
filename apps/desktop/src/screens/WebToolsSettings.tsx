@@ -9,12 +9,13 @@ import type {
   WebToolsState,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
-import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
 import { Field, SecretInput } from "../ui/Field";
+import { RadioCard, RadioCardGroup } from "../ui/RadioCard";
 import { SelectField } from "../ui/Select";
 import { SettingGroup, SettingRow } from "../ui/SettingRow";
 import { Switch } from "../ui/Switch";
+import { Tabs } from "../ui/Tabs";
 
 export interface WebToolsPreferences {
   snapshot(): Promise<WebToolsState>;
@@ -33,7 +34,6 @@ const SEARCH_PROVIDER_ORDER: SearchProviderKind[] = [
   "firecrawl",
 ];
 
-const FETCH_PROVIDERS: FetchProviderKind[] = ["builtin", "jina", "firecrawl"];
 const MAX_RESULT_CHOICES = [5, 10, 15, 20, 25];
 
 export const defaultWebToolsState: WebToolsState = {
@@ -388,6 +388,18 @@ export function WebToolsSettings(props: {
         open={dialogOpen()}
         title={t("settings.webTools.dialogTitle")}
         size="xl"
+        subHeader={() => (
+          <Tabs
+            label={t("settings.webTools.dialogTitle")}
+            value={activeTab()}
+            fullWidth
+            items={[
+              { value: "search", title: t("settings.webTools.tabs.search"), testID: "web-tools-tab-search" },
+              { value: "fetch", title: t("settings.webTools.tabs.fetch"), testID: "web-tools-tab-fetch" },
+            ]}
+            onChange={(value) => activeTab.set(value as "search" | "fetch")}
+          />
+        )}
         cancelLabel={t("common.cancel")}
         confirmLabel={t("settings.webTools.save")}
         confirmTestID="web-tools-save"
@@ -396,238 +408,231 @@ export function WebToolsSettings(props: {
         onCancel={() => dialogOpen.set(false)}
         onConfirm={saveDialog}
       >
-        <View class="gap-3">
-          <ChoiceGroup
-            label={t("settings.webTools.dialogTitle")}
-            value={activeTab()}
-            options={[
-              { value: "search", title: t("settings.webTools.tabs.search"), testID: "web-tools-tab-search" },
-              { value: "fetch", title: t("settings.webTools.tabs.fetch"), testID: "web-tools-tab-fetch" },
-            ]}
-            onChange={(value) => activeTab.set(value as "search" | "fetch")}
-          />
-
-          <If when={activeTab() === "search"}>
-            <View class="gap-2.5">
-              <Each of={searchDrafts()} key={(item) => item.kind}>
-                {(item) => {
-                  const meta = () => searchProviderMeta(item().kind);
-                  const showKeyInput = () => item().enabled && (meta().needsKey || meta().optionalKey);
-                  const keyPlaceholder = () => {
-                    if (item().clearApiKey) return t("settings.webTools.search.keyCleared");
-                    if (item().hasApiKey && item().maskedApiKey) {
-                      return t("settings.webTools.search.apiKeySavedPlaceholder", { masked: item().maskedApiKey });
-                    }
-                    return t("settings.webTools.search.apiKeyPlaceholder");
-                  };
-                  return (
-                    <View class="gap-2 rounded-(--radius) border border-border bg-card px-3.5 py-2.5">
-                      <View class="flex-row items-center justify-between gap-4">
-                        <View class="min-w-0 flex-1 gap-0.5">
-                          <Text class="text-sm text-foreground">{meta().name}</Text>
-                          <Text class="text-xs text-muted-foreground">{meta().hint}</Text>
-                        </View>
-                        <Switch
-                          checked={item().enabled}
-                          testID={`web-search-provider-${item().kind}`}
-                          label={meta().name}
-                          onChange={({ checked }) =>
-                            updateProviderDraft(item().kind, (draft) => ({ ...draft, enabled: checked }))
-                          }
-                        />
+        <If when={activeTab() === "search"}>
+          <View class="gap-2.5">
+            <Each of={searchDrafts()} key={(item) => item.kind}>
+              {(item) => {
+                const meta = () => searchProviderMeta(item().kind);
+                const showKeyInput = () => item().enabled && (meta().needsKey || meta().optionalKey);
+                const hasDetails = () =>
+                  item().enabled &&
+                  (item().kind === "byok-model" || meta().needsKey || meta().optionalKey || meta().hasBaseUrl);
+                const keyPlaceholder = () => {
+                  if (item().clearApiKey) return t("settings.webTools.search.keyCleared");
+                  if (item().hasApiKey && item().maskedApiKey) {
+                    return t("settings.webTools.search.apiKeySavedPlaceholder", { masked: item().maskedApiKey });
+                  }
+                  return t("settings.webTools.search.apiKeyPlaceholder");
+                };
+                return (
+                  <View class="gap-2.5 rounded-(--radius-lg) border border-border bg-card px-3.5 py-3">
+                    <View class="flex-row items-center justify-between gap-4">
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="text-sm text-foreground">{meta().name}</Text>
+                        <Text class="text-xs text-muted-foreground">{meta().hint}</Text>
                       </View>
-                      <If when={item().enabled && item().kind === "byok-model"}>
-                        <View class="gap-1.5">
-                          <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.byokModelLabel")}</Text>
-                          <SelectField
-                            accessibilityLabel={t("settings.webTools.search.byokModelLabel")}
-                            testID="web-search-byok-model"
-                            value={item().modelId || FOLLOW_TURN_MODEL}
-                            items={byokModelItems()}
-                            onChange={(value) =>
-                              updateProviderDraft(item().kind, (draft) => ({
-                                ...draft,
-                                modelId: value === FOLLOW_TURN_MODEL ? "" : value,
-                              }))
-                            }
-                          />
-                        </View>
-                      </If>
-                      <If when={showKeyInput()}>
-                        <View class="gap-1.5">
-                          <View class="flex-row items-center justify-between">
-                            <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
-                            <If when={item().hasApiKey && !item().clearApiKey && item().apiKeyInput === ""}>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                label={t("settings.webTools.clearKey")}
-                                onPress={() =>
-                                  updateProviderDraft(item().kind, (draft) => ({ ...draft, clearApiKey: true }))
-                                }
-                              />
-                            </If>
-                          </View>
-                          <SecretInput
-                            value={item().apiKeyInput}
-                            placeholder={keyPlaceholder()}
-                            accessibilityLabel={`${meta().name} ${t("settings.webTools.search.apiKeyLabel")}`}
-                            testID={`web-search-key-${item().kind}`}
-                            onChange={(value) =>
-                              updateProviderDraft(item().kind, (draft) => ({
-                                ...draft,
-                                apiKeyInput: value,
-                                clearApiKey: false,
-                              }))
-                            }
-                          />
-                        </View>
-                      </If>
-                      <If when={item().enabled && meta().hasBaseUrl}>
-                        <Field
-                          label={t("settings.webTools.search.baseUrlLabel")}
-                          value={item().baseUrl}
-                          placeholder={t("settings.webTools.search.baseUrlPlaceholder")}
-                          keyboardType="url"
-                          onChange={(value) =>
-                            updateProviderDraft(item().kind, (draft) => ({ ...draft, baseUrl: value }))
-                          }
-                        />
-                      </If>
+                      <Switch
+                        checked={item().enabled}
+                        testID={`web-search-provider-${item().kind}`}
+                        label={meta().name}
+                        onChange={({ checked }) =>
+                          updateProviderDraft(item().kind, (draft) => ({ ...draft, enabled: checked }))
+                        }
+                      />
                     </View>
-                  );
-                }}
-              </Each>
-
-              <View class="rounded-(--radius) border border-border bg-card px-3.5 py-1">
-                <SettingRow
-                  title={t("settings.webTools.search.parallel")}
-                  description={t("settings.webTools.search.parallelHint")}
-                >
-                  <Switch
-                    checked={parallelDraft()}
-                    testID="web-search-parallel"
-                    label={t("settings.webTools.search.parallel")}
-                    onChange={({ checked }) => parallelDraft.set(checked)}
-                  />
-                </SettingRow>
-                <SettingRow title={t("settings.webTools.search.maxResultsLabel")}>
-                  <View class="w-24">
-                    <SelectField
-                      accessibilityLabel={t("settings.webTools.search.maxResultsLabel")}
-                      testID="web-search-max-results"
-                      value={maxResultsDraft()}
-                      items={MAX_RESULT_CHOICES.map((count) => ({
-                        value: String(count),
-                        title: String(count),
-                      }))}
-                      onChange={maxResultsDraft.set}
-                    />
-                  </View>
-                </SettingRow>
-              </View>
-            </View>
-          </If>
-
-          <If when={activeTab() === "fetch"}>
-            <View class="gap-2.5">
-              <Each of={FETCH_PROVIDERS} key={(kind) => kind}>
-                {(kind) => {
-                  const selected = () => fetchProviderDraft() === kind();
-                  return (
-                    <View class="gap-2 rounded-(--radius) border border-border bg-card px-3.5 py-2.5">
-                      <View class="flex-row items-center justify-between gap-4">
-                        <View class="min-w-0 flex-1 gap-0.5">
-                          <Text class="text-sm text-foreground">{fetchProviderName(kind())}</Text>
-                          <Text class="text-xs text-muted-foreground">{fetchProviderHint(kind())}</Text>
-                        </View>
-                        <Switch
-                          checked={selected()}
-                          testID={`web-fetch-provider-${kind()}`}
-                          label={fetchProviderName(kind())}
-                          onChange={({ checked }) => {
-                            if (checked) fetchProviderDraft.set(kind());
-                          }}
-                        />
-                      </View>
-                      <If when={selected() && kind() === "jina"}>
-                        <View class="gap-1.5">
-                          <View class="flex-row items-center justify-between">
-                            <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
-                            <If when={fetchJinaHasKey() && !fetchJinaClearKey() && fetchJinaKeyInput() === ""}>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                label={t("settings.webTools.clearKey")}
-                                onPress={() => fetchJinaClearKey.set(true)}
-                              />
-                            </If>
+                    <If when={hasDetails()}>
+                      <View class="gap-2 border-t border-border/60 pt-2.5">
+                        <If when={item().enabled && item().kind === "byok-model"}>
+                          <View class="gap-1.5">
+                            <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.byokModelLabel")}</Text>
+                            <SelectField
+                              accessibilityLabel={t("settings.webTools.search.byokModelLabel")}
+                              testID="web-search-byok-model"
+                              value={item().modelId || FOLLOW_TURN_MODEL}
+                              items={byokModelItems()}
+                              onChange={(value) =>
+                                updateProviderDraft(item().kind, (draft) => ({
+                                  ...draft,
+                                  modelId: value === FOLLOW_TURN_MODEL ? "" : value,
+                                }))
+                              }
+                            />
                           </View>
-                          <SecretInput
-                            value={fetchJinaKeyInput()}
-                            placeholder={
-                              fetchJinaClearKey()
-                                ? t("settings.webTools.search.keyCleared")
-                                : fetchJinaHasKey() && fetchJinaMaskedKey()
-                                  ? t("settings.webTools.search.apiKeySavedPlaceholder", { masked: fetchJinaMaskedKey() })
-                                  : t("settings.webTools.search.apiKeyPlaceholder")
-                            }
-                            accessibilityLabel="Jina API Key"
-                            testID="web-fetch-key-jina"
-                            onChange={(value) => {
-                              fetchJinaKeyInput.set(value);
-                              fetchJinaClearKey.set(false);
-                            }}
-                          />
-                        </View>
-                      </If>
-                      <If when={selected() && kind() === "firecrawl"}>
-                        <View class="gap-2">
+                        </If>
+                        <If when={showKeyInput()}>
                           <View class="gap-1.5">
                             <View class="flex-row items-center justify-between">
                               <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
-                              <If when={fetchFirecrawlHasKey() && !fetchFirecrawlClearKey() && fetchFirecrawlKeyInput() === ""}>
+                              <If when={item().hasApiKey && !item().clearApiKey && item().apiKeyInput === ""}>
                                 <Button
                                   variant="ghost"
                                   size="sm"
                                   label={t("settings.webTools.clearKey")}
-                                  onPress={() => fetchFirecrawlClearKey.set(true)}
+                                  onPress={() =>
+                                    updateProviderDraft(item().kind, (draft) => ({ ...draft, clearApiKey: true }))
+                                  }
                                 />
                               </If>
                             </View>
                             <SecretInput
-                              value={fetchFirecrawlKeyInput()}
-                              placeholder={
-                                fetchFirecrawlClearKey()
-                                  ? t("settings.webTools.search.keyCleared")
-                                  : fetchFirecrawlHasKey() && fetchFirecrawlMaskedKey()
-                                    ? t("settings.webTools.search.apiKeySavedPlaceholder", { masked: fetchFirecrawlMaskedKey() })
-                                    : t("settings.webTools.search.apiKeyPlaceholder")
+                              value={item().apiKeyInput}
+                              placeholder={keyPlaceholder()}
+                              accessibilityLabel={`${meta().name} ${t("settings.webTools.search.apiKeyLabel")}`}
+                              testID={`web-search-key-${item().kind}`}
+                              onChange={(value) =>
+                                updateProviderDraft(item().kind, (draft) => ({
+                                  ...draft,
+                                  apiKeyInput: value,
+                                  clearApiKey: false,
+                                }))
                               }
-                              accessibilityLabel="Firecrawl API Key"
-                              testID="web-fetch-key-firecrawl"
-                              onChange={(value) => {
-                                fetchFirecrawlKeyInput.set(value);
-                                fetchFirecrawlClearKey.set(false);
-                              }}
                             />
                           </View>
+                        </If>
+                        <If when={item().enabled && meta().hasBaseUrl}>
                           <Field
                             label={t("settings.webTools.search.baseUrlLabel")}
-                            value={fetchFirecrawlBaseUrl()}
+                            value={item().baseUrl}
                             placeholder={t("settings.webTools.search.baseUrlPlaceholder")}
                             keyboardType="url"
-                            onChange={fetchFirecrawlBaseUrl.set}
+                            onChange={(value) =>
+                              updateProviderDraft(item().kind, (draft) => ({ ...draft, baseUrl: value }))
+                            }
                           />
-                        </View>
+                        </If>
+                      </View>
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
+
+            <View class="rounded-(--radius-lg) border border-border bg-card px-3.5 py-1">
+              <SettingRow
+                title={t("settings.webTools.search.parallel")}
+                description={t("settings.webTools.search.parallelHint")}
+              >
+                <Switch
+                  checked={parallelDraft()}
+                  testID="web-search-parallel"
+                  label={t("settings.webTools.search.parallel")}
+                  onChange={({ checked }) => parallelDraft.set(checked)}
+                />
+              </SettingRow>
+              <SettingRow title={t("settings.webTools.search.maxResultsLabel")}>
+                <View class="w-24">
+                  <SelectField
+                    accessibilityLabel={t("settings.webTools.search.maxResultsLabel")}
+                    testID="web-search-max-results"
+                    value={maxResultsDraft()}
+                    items={MAX_RESULT_CHOICES.map((count) => ({
+                      value: String(count),
+                      title: String(count),
+                    }))}
+                    onChange={maxResultsDraft.set}
+                  />
+                </View>
+              </SettingRow>
+            </View>
+          </View>
+        </If>
+
+        <If when={activeTab() === "fetch"}>
+          <RadioCardGroup label={t("settings.webTools.fetch.providerLabel")}>
+            <RadioCard
+              title={fetchProviderName("builtin")}
+              description={fetchProviderHint("builtin")}
+              checked={fetchProviderDraft() === "builtin"}
+              testID="web-fetch-provider-builtin"
+              onSelect={() => fetchProviderDraft.set("builtin")}
+            />
+            <RadioCard
+              title={fetchProviderName("jina")}
+              description={fetchProviderHint("jina")}
+              checked={fetchProviderDraft() === "jina"}
+              testID="web-fetch-provider-jina"
+              onSelect={() => fetchProviderDraft.set("jina")}
+              renderDetails={() => (
+                <View class="gap-1.5">
+                  <View class="flex-row items-center justify-between">
+                    <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
+                    <If when={fetchJinaHasKey() && !fetchJinaClearKey() && fetchJinaKeyInput() === ""}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        label={t("settings.webTools.clearKey")}
+                        onPress={() => fetchJinaClearKey.set(true)}
+                      />
+                    </If>
+                  </View>
+                  <SecretInput
+                    value={fetchJinaKeyInput()}
+                    placeholder={
+                      fetchJinaClearKey()
+                        ? t("settings.webTools.search.keyCleared")
+                        : fetchJinaHasKey() && fetchJinaMaskedKey()
+                          ? t("settings.webTools.search.apiKeySavedPlaceholder", { masked: fetchJinaMaskedKey() })
+                          : t("settings.webTools.search.apiKeyPlaceholder")
+                    }
+                    accessibilityLabel="Jina API Key"
+                    testID="web-fetch-key-jina"
+                    onChange={(value) => {
+                      fetchJinaKeyInput.set(value);
+                      fetchJinaClearKey.set(false);
+                    }}
+                  />
+                </View>
+              )}
+            />
+            <RadioCard
+              title={fetchProviderName("firecrawl")}
+              description={fetchProviderHint("firecrawl")}
+              checked={fetchProviderDraft() === "firecrawl"}
+              testID="web-fetch-provider-firecrawl"
+              onSelect={() => fetchProviderDraft.set("firecrawl")}
+              renderDetails={() => (
+                <View class="gap-2">
+                  <View class="gap-1.5">
+                    <View class="flex-row items-center justify-between">
+                      <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
+                      <If when={fetchFirecrawlHasKey() && !fetchFirecrawlClearKey() && fetchFirecrawlKeyInput() === ""}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label={t("settings.webTools.clearKey")}
+                          onPress={() => fetchFirecrawlClearKey.set(true)}
+                        />
                       </If>
                     </View>
-                  );
-                }}
-              </Each>
-            </View>
-          </If>
-        </View>
+                    <SecretInput
+                      value={fetchFirecrawlKeyInput()}
+                      placeholder={
+                        fetchFirecrawlClearKey()
+                          ? t("settings.webTools.search.keyCleared")
+                          : fetchFirecrawlHasKey() && fetchFirecrawlMaskedKey()
+                            ? t("settings.webTools.search.apiKeySavedPlaceholder", { masked: fetchFirecrawlMaskedKey() })
+                            : t("settings.webTools.search.apiKeyPlaceholder")
+                      }
+                      accessibilityLabel="Firecrawl API Key"
+                      testID="web-fetch-key-firecrawl"
+                      onChange={(value) => {
+                        fetchFirecrawlKeyInput.set(value);
+                        fetchFirecrawlClearKey.set(false);
+                      }}
+                    />
+                  </View>
+                  <Field
+                    label={t("settings.webTools.search.baseUrlLabel")}
+                    value={fetchFirecrawlBaseUrl()}
+                    placeholder={t("settings.webTools.search.baseUrlPlaceholder")}
+                    keyboardType="url"
+                    onChange={fetchFirecrawlBaseUrl.set}
+                  />
+                </View>
+              )}
+            />
+          </RadioCardGroup>
+        </If>
       </Dialog>
     </>
   );

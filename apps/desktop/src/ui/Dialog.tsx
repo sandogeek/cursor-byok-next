@@ -16,6 +16,7 @@ export function Dialog(props: {
   titleIcon?: IconName;
   description?: string;
   size?: "md" | "lg" | "xl";
+  subHeader?: () => JSX.Element;
   children?: JSX.Element;
   cancelLabel?: string;
   cancelTestID?: string;
@@ -72,6 +73,9 @@ export function Dialog(props: {
           </If>
         </View>
       </View>
+      <If when={Boolean(props.subHeader)}>
+        <View class={`shrink-0 ${wide ? "px-5" : ""}`}>{props.subHeader?.()}</View>
+      </If>
       <If when={wide}>
         <Scroll class="min-h-0 flex-1" contentClass="gap-2.5 px-5">
           {props.children}

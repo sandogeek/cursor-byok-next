@@ -2044,11 +2044,54 @@ test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模�
   await app.press("id:settings-web-search-configure");
   await app.waitUntil(() => app.texts().includes("配置联网工具"));
 
+  const searchTabNode = app.accessibility("id:web-tools-tab-search");
+  const fetchTabNode = app.accessibility("id:web-tools-tab-fetch");
+  expect(searchTabNode?.role).toBe("tab");
+  expect(searchTabNode?.selected).toBe(true);
+  expect(fetchTabNode?.role).toBe("tab");
+  expect(fetchTabNode?.selected).toBe(false);
+
+  const searchTabLayout = app.layout("id:web-tools-tab-search");
+  const fetchTabLayout = app.layout("id:web-tools-tab-fetch");
+  expect(searchTabLayout).not.toBeNull();
+  expect(fetchTabLayout).not.toBeNull();
+  if (searchTabLayout && fetchTabLayout) {
+    expect(Math.abs(searchTabLayout.width - fetchTabLayout.width)).toBeLessThanOrEqual(2);
+    expect(searchTabLayout.width).toBeGreaterThan(200);
+  }
+
   await app.press("id:web-search-provider-byok-model");
   await app.press("id:web-search-parallel");
   await app.press("id:web-tools-tab-fetch");
   await app.waitUntil(() => app.texts().includes("Jina Reader"));
+
+  expect(app.accessibility("id:web-tools-tab-search")?.selected).toBe(false);
+  expect(app.accessibility("id:web-tools-tab-fetch")?.selected).toBe(true);
+  expect(app.count("role:alertdialog >> role:switch")).toBe(0);
+  expect(app.count("role:alertdialog >> role:radiogroup >> role:radio")).toBe(3);
+  expect(app.accessibility("id:web-fetch-provider-builtin")?.role).toBe("radio");
+  expect(app.accessibility("id:web-fetch-provider-builtin")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.role).toBe("radio");
+  expect(app.accessibility("id:web-fetch-provider-firecrawl")?.role).toBe("radio");
+
   await app.press("id:web-fetch-provider-jina");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-builtin")?.checked).toBe("false");
+  expect(app.shows("id:web-fetch-key-jina")).toBe(true);
+
+  await app.press("id:web-fetch-provider-jina");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("true");
+
+  await app.press("id:web-fetch-provider-firecrawl");
+  expect(app.accessibility("id:web-fetch-provider-firecrawl")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("false");
+  expect(app.shows("id:web-fetch-key-jina")).toBe(false);
+  expect(app.shows("id:web-fetch-key-firecrawl")).toBe(true);
+
+  await app.press("role:radio[Jina Reader]");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-firecrawl")?.checked).toBe("false");
+
   await app.press("id:web-tools-save");
 
   await app.waitUntil(() => app.texts().includes("联网工具配置已保存。"));
