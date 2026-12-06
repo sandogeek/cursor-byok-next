@@ -20,12 +20,14 @@ use crate::{
             RunWebFetchRequest, RunWebFetchResponse, RunWebSearchRequest, RunWebSearchResponse,
             WebToolsRuntime,
             config::{
-                FetchProviderKind, SearchProviderKind, SearchProviderPatch, WebToolMode,
-                WebToolsPatch, WebToolsSettings,
+                FetchProviderKind, GrokSearchProtocol, SearchProviderConfig, SearchProviderKind,
+                SearchProviderPatch, WebToolMode, WebToolsPatch, WebToolsSettings,
             },
-            fetch::{HostPolicy, fetch_builtin_inner, validate_public_url},
+            fetch::{HostPolicy, fetch_andi, fetch_builtin_inner, validate_public_url},
+            grok::{GrokSearchParams, resolve_grok_endpoint, search_grok},
             html::{html_to_markdown, parse_duckduckgo_html},
             run_web_fetch, run_web_search,
+            search::search_andi,
         },
     },
     calls::CallStore,
@@ -142,11 +144,15 @@ fn settings_persist_and_preserve_masked_secrets_when_patch_is_none() {
                 api_key: Some("tvly-1234567890abcd".into()),
                 base_url: None,
                 model_id: None,
+                grok_protocol: None,
+                grok_x_search: None,
             }],
             search_parallel: true,
             search_max_results: 15,
             fetch_mode: WebToolMode::Local,
             fetch_provider: FetchProviderKind::Jina,
+            fetch_andi_api_key: None,
+            fetch_andi_base_url: None,
             fetch_jina_api_key: Some("jina-secret-9999".into()),
             fetch_firecrawl_api_key: None,
             fetch_firecrawl_base_url: None,
@@ -172,11 +178,15 @@ fn settings_persist_and_preserve_masked_secrets_when_patch_is_none() {
                 api_key: None,
                 base_url: None,
                 model_id: None,
+                grok_protocol: None,
+                grok_x_search: None,
             }],
             search_parallel: false,
             search_max_results: 99,
             fetch_mode: WebToolMode::Local,
             fetch_provider: FetchProviderKind::Builtin,
+            fetch_andi_api_key: None,
+            fetch_andi_base_url: None,
             fetch_jina_api_key: None,
             fetch_firecrawl_api_key: None,
             fetch_firecrawl_base_url: None,
@@ -239,6 +249,18 @@ fn build_web_tools_test_router(
         .layer(axum::Extension(CursorProxy::default()))
 }
 
+fn provider_patch(kind: SearchProviderKind) -> SearchProviderPatch {
+    SearchProviderPatch {
+        kind,
+        enabled: false,
+        api_key: None,
+        base_url: None,
+        model_id: None,
+        grok_protocol: None,
+        grok_x_search: None,
+    }
+}
+
 #[tokio::test]
 async fn run_web_search_executes_byok_model_with_native_search_and_citations() {
     let sse = concat!(
@@ -287,24 +309,17 @@ async fn run_web_search_executes_byok_model_with_native_search_and_citations() {
             search_mode: WebToolMode::Local,
             search_providers: vec![
                 SearchProviderPatch {
-                    kind: SearchProviderKind::ByokModel,
                     enabled: true,
-                    api_key: None,
-                    base_url: None,
-                    model_id: None, // follow turn model
+                    ..provider_patch(SearchProviderKind::ByokModel)
                 },
-                SearchProviderPatch {
-                    kind: SearchProviderKind::Duckduckgo,
-                    enabled: false,
-                    api_key: None,
-                    base_url: None,
-                    model_id: None,
-                },
+                provider_patch(SearchProviderKind::Duckduckgo),
             ],
             search_parallel: false,
             search_max_results: 10,
             fetch_mode: WebToolMode::Local,
             fetch_provider: FetchProviderKind::Builtin,
+            fetch_andi_api_key: None,
+            fetch_andi_base_url: None,
             fetch_jina_api_key: None,
             fetch_firecrawl_api_key: None,
             fetch_firecrawl_base_url: None,
@@ -378,4 +393,329 @@ async fn run_web_fetch_rejects_localhost_with_proto_error() {
         }
         other => panic!("expected RunWebFetchError, got {other:?}"),
     }
+}
+
+#[test]
+fn settings_persist_andi_and_grok_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("web-tools.json");
+    let settings = WebToolsSettings::at(path.clone());
+
+    let updated = settings
+        .update(&WebToolsPatch {
+            search_mode: WebToolMode::Local,
+            search_providers: vec![
+                SearchProviderPatch {
+                    kind: SearchProviderKind::Andi,
+                    enabled: true,
+                    api_key: Some("andi-key-123456".into()),
+                    base_url: Some("https://andi.example/".into()),
+                    model_id: None,
+                    grok_protocol: None,
+                    grok_x_search: None,
+                },
+                SearchProviderPatch {
+                    kind: SearchProviderKind::Grok,
+                    enabled: true,
+                    api_key: Some("xai-secret-9876".into()),
+                    base_url: Some("http://127.0.0.1:8000/v1".into()),
+                    model_id: Some("grok-4-fast".into()),
+                    grok_protocol: Some(GrokSearchProtocol::ChatCompletions),
+                    grok_x_search: Some(true),
+                },
+            ],
+            search_parallel: true,
+            search_max_results: 10,
+            fetch_mode: WebToolMode::Local,
+            fetch_provider: FetchProviderKind::Andi,
+            fetch_andi_api_key: Some("andi-fetch-7777".into()),
+            fetch_andi_base_url: Some("https://andi-fetch.example".into()),
+            fetch_jina_api_key: None,
+            fetch_firecrawl_api_key: None,
+            fetch_firecrawl_base_url: None,
+        })
+        .unwrap();
+
+    let andi = updated
+        .search_providers
+        .iter()
+        .find(|p| p.kind == SearchProviderKind::Andi)
+        .unwrap();
+    assert!(andi.enabled);
+    assert!(andi.has_api_key);
+    assert_eq!(andi.masked_api_key, "andi...3456");
+    assert_eq!(andi.base_url.as_deref(), Some("https://andi.example/"));
+    assert_eq!(andi.grok_protocol, None);
+
+    let grok = updated
+        .search_providers
+        .iter()
+        .find(|p| p.kind == SearchProviderKind::Grok)
+        .unwrap();
+    assert!(grok.enabled);
+    assert!(grok.has_api_key);
+    assert_eq!(grok.masked_api_key, "xai-...9876");
+    assert_eq!(grok.model_id.as_deref(), Some("grok-4-fast"));
+    assert_eq!(
+        grok.grok_protocol,
+        Some(GrokSearchProtocol::ChatCompletions)
+    );
+    assert!(grok.grok_x_search);
+
+    assert_eq!(updated.fetch_provider, FetchProviderKind::Andi);
+    assert!(updated.fetch_andi_has_key);
+    assert_eq!(updated.fetch_andi_masked_key, "andi...7777");
+    assert_eq!(
+        updated.fetch_andi_base_url.as_deref(),
+        Some("https://andi-fetch.example")
+    );
+
+    let reloaded = WebToolsSettings::at(path).snapshot();
+    assert_eq!(reloaded, updated);
+
+    let default_grok = SearchProviderConfig {
+        kind: SearchProviderKind::Grok,
+        enabled: true,
+        api_key: String::new(),
+        base_url: None,
+        model_id: None,
+        grok_protocol: Some(GrokSearchProtocol::Responses),
+        grok_x_search: false,
+    };
+    assert!(!default_grok.is_runnable());
+
+    let custom_grok = SearchProviderConfig {
+        base_url: Some("http://127.0.0.1:8000/v1".into()),
+        ..default_grok
+    };
+    assert!(custom_grok.is_runnable());
+}
+
+#[tokio::test]
+async fn search_andi_sends_x_api_key_and_parses_results() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let payload = r#"{
+        "results": [
+            {
+                "title": "Andi Docs",
+                "link": "https://docs.andiai.com/search",
+                "desc": "Short fallback snippet",
+                "extracts": ["First paragraph.", "Second paragraph."]
+            },
+            {
+                "title": "Fallback Result",
+                "url": "https://example.com/fallback",
+                "desc": "Used when extracts are absent"
+            }
+        ],
+        "results_type": "search"
+    }"#;
+    let (base, rx) = spawn_http_mock("200 OK", "application/json", payload).await;
+    let docs = search_andi(&client, "andi-key", "rust async", 5, Some(&base))
+        .await
+        .unwrap();
+    assert_eq!(docs.len(), 2);
+    assert_eq!(docs[0].title, "Andi Docs");
+    assert_eq!(docs[0].url, "https://docs.andiai.com/search");
+    assert_eq!(docs[0].text, "First paragraph.\nSecond paragraph.");
+    assert_eq!(docs[1].url, "https://example.com/fallback");
+    assert_eq!(docs[1].text, "Used when extracts are absent");
+
+    let req = rx.await.unwrap();
+    let lower = req.to_ascii_lowercase();
+    assert!(
+        req.starts_with("GET /api/v1/search?q=rust+async&limit=5&format=json&extracts=true "),
+        "unexpected request line: {req}"
+    );
+    assert!(
+        lower.contains("x-api-key: andi-key"),
+        "missing header: {req}"
+    );
+}
+
+#[tokio::test]
+async fn fetch_andi_supports_context_markdown_and_json() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let err = fetch_andi(&client, "https://example.com", "", None)
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("API key"));
+
+    let (md_base, rx1) = spawn_http_mock(
+        "200 OK",
+        "text/markdown; charset=utf-8",
+        "# Example\n\nBody text",
+    )
+    .await;
+    let md = fetch_andi(
+        &client,
+        "https://example.com/docs",
+        "andi-key",
+        Some(&md_base),
+    )
+    .await
+    .unwrap();
+    assert_eq!(md, "# Example\n\nBody text");
+    let req1 = rx1.await.unwrap();
+    assert!(
+        req1.starts_with("GET /api/v1/fetch?url=https%3A%2F%2Fexample.com%2Fdocs&format=context "),
+        "unexpected request: {req1}"
+    );
+    assert!(req1.to_ascii_lowercase().contains("x-api-key: andi-key"));
+
+    let (json_base, _rx2) = spawn_http_mock(
+        "200 OK",
+        "application/json",
+        r#"{"title":"Example","content":"Extracted JSON markdown"}"#,
+    )
+    .await;
+    let json_md = fetch_andi(
+        &client,
+        "https://example.com/json",
+        "andi-key",
+        Some(&json_base),
+    )
+    .await
+    .unwrap();
+    assert_eq!(json_md, "Extracted JSON markdown");
+}
+
+#[test]
+fn grok_endpoint_resolution() {
+    assert_eq!(
+        resolve_grok_endpoint(None, GrokSearchProtocol::Responses).unwrap(),
+        "https://api.x.ai/v1/responses"
+    );
+    assert_eq!(
+        resolve_grok_endpoint(
+            Some("https://api.x.ai"),
+            GrokSearchProtocol::ChatCompletions
+        )
+        .unwrap(),
+        "https://api.x.ai/v1/chat/completions"
+    );
+    assert_eq!(
+        resolve_grok_endpoint(Some("https://api.x.ai/v1/"), GrokSearchProtocol::Responses).unwrap(),
+        "https://api.x.ai/v1/responses"
+    );
+    assert_eq!(
+        resolve_grok_endpoint(
+            Some("http://127.0.0.1:8000/v1"),
+            GrokSearchProtocol::ChatCompletions
+        )
+        .unwrap(),
+        "http://127.0.0.1:8000/v1/chat/completions"
+    );
+    assert_eq!(
+        resolve_grok_endpoint(
+            Some("https://proxy.example/custom/responses"),
+            GrokSearchProtocol::Responses
+        )
+        .unwrap(),
+        "https://proxy.example/custom/responses"
+    );
+}
+
+#[tokio::test]
+async fn search_grok_responses_sends_web_and_x_search_and_extracts_citations() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let payload = r#"{
+        "id": "resp_1",
+        "output": [{
+            "type": "message",
+            "content": [{
+                "type": "output_text",
+                "text": "Grok summary here.",
+                "annotations": [{
+                    "type": "url_citation",
+                    "url": "https://x.ai/news",
+                    "title": "xAI News"
+                }]
+            }]
+        }],
+        "citations": [
+            "https://x.ai/news",
+            "https://rust-lang.org/"
+        ]
+    }"#;
+    let (base, rx) = spawn_http_mock("200 OK", "application/json", payload).await;
+    let params = GrokSearchParams {
+        api_key: "xai-key",
+        base_url: Some(&base),
+        model: Some("grok-4-1-fast"),
+        protocol: GrokSearchProtocol::Responses,
+        include_x_search: true,
+        max_results: 5,
+        explanation: Some("Check latest updates"),
+    };
+    let output = search_grok(&client, &params, "xAI updates").await.unwrap();
+    assert_eq!(output.answer.as_deref(), Some("Grok summary here."));
+    assert_eq!(output.documents.len(), 2);
+    assert_eq!(output.documents[0].url, "https://x.ai/news");
+    assert_eq!(output.documents[0].title, "xAI News");
+    assert_eq!(output.documents[1].url, "https://rust-lang.org/");
+
+    let req = rx.await.unwrap();
+    assert!(req.starts_with("POST /v1/responses "), "req={req}");
+    assert!(
+        req.to_ascii_lowercase()
+            .contains("authorization: bearer xai-key")
+    );
+    assert!(req.contains(r#""type":"web_search""#), "req={req}");
+    assert!(req.contains(r#""type":"x_search""#), "req={req}");
+}
+
+#[tokio::test]
+async fn search_grok_chat_completions_parses_json_and_sse_and_markdown_links() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let json_payload = r#"{
+        "choices": [{
+            "message": {
+                "content": "Answer from grok2api."
+            }
+        }],
+        "citations": ["https://example.com/a"]
+    }"#;
+    let (base1, rx1) = spawn_http_mock("200 OK", "application/json", json_payload).await;
+    let custom_v1 = format!("{base1}/v1");
+    let params1 = GrokSearchParams {
+        api_key: "",
+        base_url: Some(&custom_v1),
+        model: None,
+        protocol: GrokSearchProtocol::ChatCompletions,
+        include_x_search: false,
+        max_results: 5,
+        explanation: None,
+    };
+    let out1 = search_grok(&client, &params1, "test query").await.unwrap();
+    assert_eq!(out1.answer.as_deref(), Some("Answer from grok2api."));
+    assert_eq!(out1.documents.len(), 1);
+    assert_eq!(out1.documents[0].url, "https://example.com/a");
+    let req1 = rx1.await.unwrap();
+    assert!(req1.starts_with("POST /v1/chat/completions "), "req={req1}");
+    assert!(!req1.to_ascii_lowercase().contains("authorization:"));
+    assert!(!req1.contains("search_parameters"), "req={req1}");
+
+    let sse_payload = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"See [Rust Docs](https://doc.rust-lang.org/)\"}}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (base2, _rx2) = spawn_http_mock("200 OK", "text/event-stream", sse_payload).await;
+    let params2 = GrokSearchParams {
+        api_key: "proxy-token",
+        base_url: Some(&base2),
+        model: Some("grok-4"),
+        protocol: GrokSearchProtocol::ChatCompletions,
+        include_x_search: false,
+        max_results: 5,
+        explanation: None,
+    };
+    let out2 = search_grok(&client, &params2, "rust docs").await.unwrap();
+    assert_eq!(
+        out2.answer.as_deref(),
+        Some("See [Rust Docs](https://doc.rust-lang.org/)")
+    );
+    assert_eq!(out2.documents.len(), 1);
+    assert_eq!(out2.documents[0].title, "Rust Docs");
+    assert_eq!(out2.documents[0].url, "https://doc.rust-lang.org/");
 }

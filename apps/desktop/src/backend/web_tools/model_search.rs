@@ -21,7 +21,7 @@ use crate::{
     saturating,
 };
 
-use super::{SearchOutput, WebSearchDocument};
+use super::{SearchOutput, WebSearchDocument, extract_markdown_links};
 
 const MODEL_SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -203,39 +203,4 @@ async fn collect_search_stream(
         answer: (!trimmed_answer.is_empty()).then_some(trimmed_answer),
         documents,
     })
-}
-
-fn extract_markdown_links(markdown: &str) -> Vec<WebSearchDocument> {
-    let mut docs = Vec::new();
-    let mut seen = HashSet::new();
-    let mut rest = markdown;
-    while let Some(open) = rest.find('[') {
-        let after_open = &rest[open + 1..];
-        let Some(mid) = after_open.find("](") else {
-            rest = after_open;
-            continue;
-        };
-        let title = after_open[..mid].trim();
-        let after_mid = &after_open[mid + 2..];
-        let Some(close) = after_mid.find(')') else {
-            break;
-        };
-        let url = after_mid[..close].trim();
-        if (url.starts_with("https://") || url.starts_with("http://"))
-            && !url.contains(char::is_whitespace)
-            && seen.insert(url.to_owned())
-        {
-            docs.push(WebSearchDocument {
-                url: url.to_owned(),
-                title: if title.is_empty() {
-                    url.to_owned()
-                } else {
-                    title.to_owned()
-                },
-                text: String::new(),
-            });
-        }
-        rest = &after_mid[close + 1..];
-    }
-    docs
 }

@@ -2,6 +2,7 @@ import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type {
   FetchProviderKind,
+  GrokSearchProtocol,
   SearchProviderKind,
   SearchProviderView,
   WebToolMode,
@@ -9,6 +10,7 @@ import type {
   WebToolsState,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
+import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
 import { Field, SecretInput } from "../ui/Field";
 import { RadioCard, RadioCardGroup } from "../ui/RadioCard";
@@ -27,6 +29,8 @@ const FOLLOW_TURN_MODEL = "__follow_turn__";
 const SEARCH_PROVIDER_ORDER: SearchProviderKind[] = [
   "byok-model",
   "duckduckgo",
+  "andi",
+  "grok",
   "exa",
   "tavily",
   "brave",
@@ -39,25 +43,36 @@ const MAX_RESULT_CHOICES = [5, 10, 15, 20, 25];
 export const defaultWebToolsState: WebToolsState = {
   searchMode: "local",
   searchProviders: [
-    { kind: "byok-model", enabled: false, hasApiKey: false, maskedApiKey: "" },
-    { kind: "duckduckgo", enabled: true, hasApiKey: false, maskedApiKey: "" },
-    { kind: "exa", enabled: false, hasApiKey: false, maskedApiKey: "" },
-    { kind: "tavily", enabled: false, hasApiKey: false, maskedApiKey: "" },
-    { kind: "brave", enabled: false, hasApiKey: false, maskedApiKey: "" },
-    { kind: "jina", enabled: false, hasApiKey: false, maskedApiKey: "" },
-    { kind: "firecrawl", enabled: false, hasApiKey: false, maskedApiKey: "" },
+    { kind: "byok-model", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    { kind: "duckduckgo", enabled: true, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    { kind: "andi", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    { kind: "grok", enabled: false, hasApiKey: false, maskedApiKey: "", grokProtocol: "responses", grokXSearch: false },
+    { kind: "exa", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    { kind: "tavily", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    { kind: "brave", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    { kind: "jina", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    { kind: "firecrawl", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
   ],
   searchParallel: false,
   searchMaxResults: 10,
   fetchMode: "local",
   fetchProvider: "builtin",
+  fetchAndiHasKey: false,
+  fetchAndiMaskedKey: "",
   fetchJinaHasKey: false,
   fetchJinaMaskedKey: "",
   fetchFirecrawlHasKey: false,
   fetchFirecrawlMaskedKey: "",
 };
 
-function searchProviderMeta(kind: SearchProviderKind) {
+function searchProviderMeta(kind: SearchProviderKind): {
+  name: string;
+  hint: string;
+  needsKey: boolean;
+  optionalKey: boolean;
+  hasBaseUrl: boolean;
+  baseUrlPlaceholder?: string;
+} {
   switch (kind) {
     case "byok-model":
       return {
@@ -74,6 +89,24 @@ function searchProviderMeta(kind: SearchProviderKind) {
         needsKey: false,
         optionalKey: false,
         hasBaseUrl: false,
+      };
+    case "andi":
+      return {
+        name: t("settings.webTools.search.providers.andi.name"),
+        hint: t("settings.webTools.search.providers.andi.hint"),
+        needsKey: true,
+        optionalKey: false,
+        hasBaseUrl: true,
+        baseUrlPlaceholder: t("settings.webTools.search.andiBaseUrlPlaceholder"),
+      };
+    case "grok":
+      return {
+        name: t("settings.webTools.search.providers.grok.name"),
+        hint: t("settings.webTools.search.providers.grok.hint"),
+        needsKey: true,
+        optionalKey: false,
+        hasBaseUrl: true,
+        baseUrlPlaceholder: t("settings.webTools.search.grokBaseUrlPlaceholder"),
       };
     case "exa":
       return {
@@ -114,6 +147,7 @@ function searchProviderMeta(kind: SearchProviderKind) {
         needsKey: true,
         optionalKey: false,
         hasBaseUrl: true,
+        baseUrlPlaceholder: t("settings.webTools.search.baseUrlPlaceholder"),
       };
   }
 }
@@ -122,6 +156,8 @@ function fetchProviderName(kind: FetchProviderKind) {
   switch (kind) {
     case "builtin":
       return t("settings.webTools.fetch.providers.builtin.name");
+    case "andi":
+      return t("settings.webTools.fetch.providers.andi.name");
     case "jina":
       return t("settings.webTools.fetch.providers.jina.name");
     case "firecrawl":
@@ -133,6 +169,8 @@ function fetchProviderHint(kind: FetchProviderKind) {
   switch (kind) {
     case "builtin":
       return t("settings.webTools.fetch.providers.builtin.hint");
+    case "andi":
+      return t("settings.webTools.fetch.providers.andi.hint");
     case "jina":
       return t("settings.webTools.fetch.providers.jina.hint");
     case "firecrawl":
@@ -148,11 +186,14 @@ function patchFromState(state: WebToolsState): WebToolsPatch {
       enabled: entry.enabled,
       baseUrl: entry.baseUrl ?? null,
       modelId: entry.modelId ?? null,
+      grokProtocol: entry.grokProtocol ?? null,
+      grokXSearch: entry.grokXSearch,
     })),
     searchParallel: state.searchParallel,
     searchMaxResults: state.searchMaxResults,
     fetchMode: state.fetchMode,
     fetchProvider: state.fetchProvider,
+    fetchAndiBaseUrl: state.fetchAndiBaseUrl ?? null,
     fetchFirecrawlBaseUrl: state.fetchFirecrawlBaseUrl ?? null,
   };
 }
@@ -166,6 +207,8 @@ interface SearchProviderDraft {
   clearApiKey: boolean;
   baseUrl: string;
   modelId: string;
+  grokProtocol: GrokSearchProtocol;
+  grokXSearch: boolean;
 }
 
 export function WebToolsSettings(props: {
@@ -183,6 +226,11 @@ export function WebToolsSettings(props: {
   const parallelDraft = signal(false);
   const maxResultsDraft = signal("10");
   const fetchProviderDraft = signal<FetchProviderKind>("builtin");
+  const fetchAndiHasKey = signal(false);
+  const fetchAndiMaskedKey = signal("");
+  const fetchAndiKeyInput = signal("");
+  const fetchAndiClearKey = signal(false);
+  const fetchAndiBaseUrl = signal("");
   const fetchJinaHasKey = signal(false);
   const fetchJinaMaskedKey = signal("");
   const fetchJinaKeyInput = signal("");
@@ -209,12 +257,19 @@ export function WebToolsSettings(props: {
           clearApiKey: false,
           baseUrl: entry?.baseUrl ?? "",
           modelId: entry?.modelId ?? "",
+          grokProtocol: entry?.grokProtocol ?? "responses",
+          grokXSearch: entry?.grokXSearch ?? false,
         };
       }),
     );
     parallelDraft.set(current.searchParallel);
     maxResultsDraft.set(String(current.searchMaxResults));
     fetchProviderDraft.set(current.fetchProvider);
+    fetchAndiHasKey.set(current.fetchAndiHasKey);
+    fetchAndiMaskedKey.set(current.fetchAndiMaskedKey);
+    fetchAndiKeyInput.set("");
+    fetchAndiClearKey.set(false);
+    fetchAndiBaseUrl.set(current.fetchAndiBaseUrl ?? "");
     fetchJinaHasKey.set(current.fetchJinaHasKey);
     fetchJinaMaskedKey.set(current.fetchJinaMaskedKey);
     fetchJinaKeyInput.set("");
@@ -309,12 +364,20 @@ export function WebToolsSettings(props: {
             ? draft.apiKeyInput.trim()
             : null,
         baseUrl: draft.baseUrl.trim() || null,
-        modelId: draft.kind === "byok-model" ? (draft.modelId.trim() || null) : null,
+        modelId: draft.kind === "byok-model" || draft.kind === "grok" ? (draft.modelId.trim() || null) : null,
+        grokProtocol: draft.kind === "grok" ? draft.grokProtocol : null,
+        grokXSearch: draft.kind === "grok" ? draft.grokXSearch : null,
       })),
       searchParallel: parallelDraft(),
       searchMaxResults: Number(maxResultsDraft()) || 10,
       fetchMode: current.fetchMode,
       fetchProvider: fetchProviderDraft(),
+      fetchAndiApiKey: fetchAndiClearKey()
+        ? ""
+        : fetchAndiKeyInput().trim() !== ""
+          ? fetchAndiKeyInput().trim()
+          : null,
+      fetchAndiBaseUrl: fetchAndiBaseUrl().trim() || null,
       fetchJinaApiKey: fetchJinaClearKey()
         ? ""
         : fetchJinaKeyInput().trim() !== ""
@@ -418,7 +481,7 @@ export function WebToolsSettings(props: {
                   item().enabled &&
                   (item().kind === "byok-model" || meta().needsKey || meta().optionalKey || meta().hasBaseUrl);
                 const keyPlaceholder = () => {
-                  if (item().clearApiKey) return t("settings.webTools.search.keyCleared");
+                  if (item().clearApiKey) return t("settings.webTools.keyCleared");
                   if (item().hasApiKey && item().maskedApiKey) {
                     return t("settings.webTools.search.apiKeySavedPlaceholder", { masked: item().maskedApiKey });
                   }
@@ -459,6 +522,33 @@ export function WebToolsSettings(props: {
                             />
                           </View>
                         </If>
+                        <If when={item().enabled && item().kind === "grok"}>
+                          <View class="gap-1.5">
+                            <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.grokProtocolLabel")}</Text>
+                            <ChoiceGroup
+                              label={t("settings.webTools.search.grokProtocolLabel")}
+                              value={item().grokProtocol}
+                              options={[
+                                {
+                                  value: "responses",
+                                  title: t("settings.webTools.search.grokProtocolResponses"),
+                                  testID: "web-search-grok-protocol-responses",
+                                },
+                                {
+                                  value: "chat-completions",
+                                  title: t("settings.webTools.search.grokProtocolChat"),
+                                  testID: "web-search-grok-protocol-chat-completions",
+                                },
+                              ]}
+                              onChange={(value) =>
+                                updateProviderDraft(item().kind, (draft) => ({
+                                  ...draft,
+                                  grokProtocol: value as GrokSearchProtocol,
+                                }))
+                              }
+                            />
+                          </View>
+                        </If>
                         <If when={showKeyInput()}>
                           <View class="gap-1.5">
                             <View class="flex-row items-center justify-between">
@@ -493,12 +583,40 @@ export function WebToolsSettings(props: {
                           <Field
                             label={t("settings.webTools.search.baseUrlLabel")}
                             value={item().baseUrl}
-                            placeholder={t("settings.webTools.search.baseUrlPlaceholder")}
+                            placeholder={meta().baseUrlPlaceholder ?? t("settings.webTools.search.baseUrlPlaceholder")}
+                            testID={`web-search-base-url-${item().kind}`}
                             keyboardType="url"
                             onChange={(value) =>
                               updateProviderDraft(item().kind, (draft) => ({ ...draft, baseUrl: value }))
                             }
                           />
+                        </If>
+                        <If when={item().enabled && item().kind === "grok"}>
+                          <Field
+                            label={t("settings.webTools.search.grokModelLabel")}
+                            value={item().modelId}
+                            placeholder={t("settings.webTools.search.grokModelPlaceholder")}
+                            testID="web-search-grok-model"
+                            onChange={(value) =>
+                              updateProviderDraft(item().kind, (draft) => ({ ...draft, modelId: value }))
+                            }
+                          />
+                          <If when={item().grokProtocol === "responses"}>
+                            <View class="flex-row items-center justify-between gap-4 pt-1">
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <Text class="text-sm text-foreground">{t("settings.webTools.search.grokXSearchLabel")}</Text>
+                                <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.grokXSearchHint")}</Text>
+                              </View>
+                              <Switch
+                                checked={item().grokXSearch}
+                                testID="web-search-grok-x-search"
+                                label={t("settings.webTools.search.grokXSearchLabel")}
+                                onChange={({ checked }) =>
+                                  updateProviderDraft(item().kind, (draft) => ({ ...draft, grokXSearch: checked }))
+                                }
+                              />
+                            </View>
+                          </If>
                         </If>
                       </View>
                     </If>
@@ -547,6 +665,54 @@ export function WebToolsSettings(props: {
               onSelect={() => fetchProviderDraft.set("builtin")}
             />
             <RadioCard
+              title={fetchProviderName("andi")}
+              description={fetchProviderHint("andi")}
+              checked={fetchProviderDraft() === "andi"}
+              testID="web-fetch-provider-andi"
+              onSelect={() => fetchProviderDraft.set("andi")}
+              renderDetails={() => (
+                <View class="gap-2">
+                  <View class="gap-1.5">
+                    <View class="flex-row items-center justify-between">
+                      <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
+                      <If when={fetchAndiHasKey() && !fetchAndiClearKey() && fetchAndiKeyInput() === ""}>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          label={t("settings.webTools.clearKey")}
+                          onPress={() => fetchAndiClearKey.set(true)}
+                        />
+                      </If>
+                    </View>
+                    <SecretInput
+                      value={fetchAndiKeyInput()}
+                      placeholder={
+                        fetchAndiClearKey()
+                          ? t("settings.webTools.keyCleared")
+                          : fetchAndiHasKey() && fetchAndiMaskedKey()
+                            ? t("settings.webTools.search.apiKeySavedPlaceholder", { masked: fetchAndiMaskedKey() })
+                            : t("settings.webTools.search.apiKeyPlaceholder")
+                      }
+                      accessibilityLabel="Andi API Key"
+                      testID="web-fetch-key-andi"
+                      onChange={(value) => {
+                        fetchAndiKeyInput.set(value);
+                        fetchAndiClearKey.set(false);
+                      }}
+                    />
+                  </View>
+                  <Field
+                    label={t("settings.webTools.search.baseUrlLabel")}
+                    value={fetchAndiBaseUrl()}
+                    placeholder={t("settings.webTools.search.andiBaseUrlPlaceholder")}
+                    testID="web-fetch-base-url-andi"
+                    keyboardType="url"
+                    onChange={fetchAndiBaseUrl.set}
+                  />
+                </View>
+              )}
+            />
+            <RadioCard
               title={fetchProviderName("jina")}
               description={fetchProviderHint("jina")}
               checked={fetchProviderDraft() === "jina"}
@@ -569,7 +735,7 @@ export function WebToolsSettings(props: {
                     value={fetchJinaKeyInput()}
                     placeholder={
                       fetchJinaClearKey()
-                        ? t("settings.webTools.search.keyCleared")
+                        ? t("settings.webTools.keyCleared")
                         : fetchJinaHasKey() && fetchJinaMaskedKey()
                           ? t("settings.webTools.search.apiKeySavedPlaceholder", { masked: fetchJinaMaskedKey() })
                           : t("settings.webTools.search.apiKeyPlaceholder")
@@ -608,7 +774,7 @@ export function WebToolsSettings(props: {
                       value={fetchFirecrawlKeyInput()}
                       placeholder={
                         fetchFirecrawlClearKey()
-                          ? t("settings.webTools.search.keyCleared")
+                          ? t("settings.webTools.keyCleared")
                           : fetchFirecrawlHasKey() && fetchFirecrawlMaskedKey()
                             ? t("settings.webTools.search.apiKeySavedPlaceholder", { masked: fetchFirecrawlMaskedKey() })
                             : t("settings.webTools.search.apiKeyPlaceholder")

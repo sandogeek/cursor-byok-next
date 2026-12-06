@@ -36,6 +36,10 @@ pub enum SearchProviderKind {
     ByokModel,
     #[prop(rename = "duckduckgo")]
     Duckduckgo,
+    #[prop(rename = "andi")]
+    Andi,
+    #[prop(rename = "grok")]
+    Grok,
     #[prop(rename = "exa")]
     Exa,
     #[prop(rename = "tavily")]
@@ -49,9 +53,11 @@ pub enum SearchProviderKind {
 }
 
 impl SearchProviderKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::ByokModel,
         Self::Duckduckgo,
+        Self::Andi,
+        Self::Grok,
         Self::Exa,
         Self::Tavily,
         Self::Brave,
@@ -63,7 +69,7 @@ impl SearchProviderKind {
     pub const fn requires_api_key(self) -> bool {
         matches!(
             self,
-            Self::Exa | Self::Tavily | Self::Brave | Self::Firecrawl
+            Self::Andi | Self::Exa | Self::Tavily | Self::Brave | Self::Firecrawl
         )
     }
 
@@ -71,9 +77,26 @@ impl SearchProviderKind {
     pub const fn supports_api_key(self) -> bool {
         matches!(
             self,
-            Self::Exa | Self::Tavily | Self::Brave | Self::Jina | Self::Firecrawl
+            Self::Andi
+                | Self::Grok
+                | Self::Exa
+                | Self::Tavily
+                | Self::Brave
+                | Self::Jina
+                | Self::Firecrawl
         )
     }
+}
+
+/// Protocol used by the Grok search backend.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum GrokSearchProtocol {
+    #[default]
+    #[prop(rename = "responses")]
+    Responses,
+    #[prop(rename = "chat-completions")]
+    ChatCompletions,
 }
 
 /// Fetch backend kind.
@@ -83,6 +106,8 @@ pub enum FetchProviderKind {
     #[default]
     #[prop(rename = "builtin")]
     Builtin,
+    #[prop(rename = "andi")]
+    Andi,
     #[prop(rename = "jina")]
     Jina,
     #[prop(rename = "firecrawl")]
@@ -101,8 +126,13 @@ pub(crate) struct SearchProviderConfig {
     pub base_url: Option<String>,
     /// For `ByokModel`: `None` follows the current turn's BYOK `model_id`;
     /// `Some("custom:...")` pins a specific BYOK model.
+    /// For `Grok`: optional model name override (defaults to `grok-4-1-fast`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grok_protocol: Option<GrokSearchProtocol>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grok_x_search: bool,
 }
 
 impl SearchProviderConfig {
@@ -113,6 +143,9 @@ impl SearchProviderConfig {
             api_key: String::new(),
             base_url: None,
             model_id: None,
+            grok_protocol: (kind == SearchProviderKind::Grok)
+                .then_some(GrokSearchProtocol::Responses),
+            grok_x_search: false,
         }
     }
 
@@ -121,6 +154,12 @@ impl SearchProviderConfig {
             return false;
         }
         if self.kind.requires_api_key() && self.api_key.trim().is_empty() {
+            return false;
+        }
+        if self.kind == SearchProviderKind::Grok
+            && self.base_url.is_none()
+            && self.api_key.trim().is_empty()
+        {
             return false;
         }
         true
@@ -159,6 +198,10 @@ pub(crate) struct WebFetchConfig {
     #[serde(default)]
     pub provider: FetchProviderKind,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub andi_api_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub andi_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub jina_api_key: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub firecrawl_api_key: String,
@@ -171,6 +214,8 @@ impl Default for WebFetchConfig {
         Self {
             mode: WebToolMode::Local,
             provider: FetchProviderKind::Builtin,
+            andi_api_key: String::new(),
+            andi_base_url: None,
             jina_api_key: String::new(),
             firecrawl_api_key: String::new(),
             firecrawl_base_url: None,
@@ -196,10 +241,16 @@ pub struct SearchProviderView {
     pub masked_api_key: String,
     pub base_url: Option<String>,
     pub model_id: Option<String>,
+    pub grok_protocol: Option<GrokSearchProtocol>,
+    pub grok_x_search: bool,
 }
 
 /// Full redacted Web Tools settings mirrored to TSX.
 #[derive(Clone, Debug, PartialEq, Eq, JsObject)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "JsObject DTO exposes independent redacted fetch-key flags to TSX"
+)]
 pub struct WebToolsState {
     pub search_mode: WebToolMode,
     pub search_providers: Vec<SearchProviderView>,
@@ -207,6 +258,9 @@ pub struct WebToolsState {
     pub search_max_results: u32,
     pub fetch_mode: WebToolMode,
     pub fetch_provider: FetchProviderKind,
+    pub fetch_andi_has_key: bool,
+    pub fetch_andi_masked_key: String,
+    pub fetch_andi_base_url: Option<String>,
     pub fetch_jina_has_key: bool,
     pub fetch_jina_masked_key: String,
     pub fetch_firecrawl_has_key: bool,
@@ -223,6 +277,8 @@ pub struct SearchProviderPatch {
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub model_id: Option<String>,
+    pub grok_protocol: Option<GrokSearchProtocol>,
+    pub grok_x_search: Option<bool>,
 }
 
 /// Input patch for updating Web Tools settings from TSX.
@@ -234,6 +290,9 @@ pub struct WebToolsPatch {
     pub search_max_results: u32,
     pub fetch_mode: WebToolMode,
     pub fetch_provider: FetchProviderKind,
+    /// `None` preserves the saved key; `Some("")` clears it.
+    pub fetch_andi_api_key: Option<String>,
+    pub fetch_andi_base_url: Option<String>,
     /// `None` preserves the saved key; `Some("")` clears it.
     pub fetch_jina_api_key: Option<String>,
     /// `None` preserves the saved key; `Some("")` clears it.
@@ -317,12 +376,27 @@ impl WebToolsSettings {
                 } else {
                     String::new()
                 };
+                let (grok_protocol, grok_x_search) = if kind == SearchProviderKind::Grok {
+                    (
+                        Some(
+                            entry
+                                .grok_protocol
+                                .or(existing.grok_protocol)
+                                .unwrap_or_default(),
+                        ),
+                        entry.grok_x_search.unwrap_or(existing.grok_x_search),
+                    )
+                } else {
+                    (None, false)
+                };
                 providers.push(SearchProviderConfig {
                     kind,
                     enabled: entry.enabled,
                     api_key,
                     base_url: normalize_optional(entry.base_url.as_deref()),
                     model_id: normalize_optional(entry.model_id.as_deref()),
+                    grok_protocol,
+                    grok_x_search,
                 });
             } else {
                 providers.push(existing);
@@ -332,6 +406,11 @@ impl WebToolsSettings {
 
         next.fetch.mode = patch.fetch_mode;
         next.fetch.provider = patch.fetch_provider;
+        next.fetch.andi_api_key = apply_secret_patch(
+            &next.fetch.andi_api_key,
+            patch.fetch_andi_api_key.as_deref(),
+        );
+        next.fetch.andi_base_url = normalize_optional(patch.fetch_andi_base_url.as_deref());
         next.fetch.jina_api_key = apply_secret_patch(
             &next.fetch.jina_api_key,
             patch.fetch_jina_api_key.as_deref(),
@@ -406,6 +485,14 @@ fn normalize_config(mut config: WebToolsConfig) -> WebToolsConfig {
             .find(|item| item.kind == kind)
             .cloned()
             .unwrap_or_else(|| SearchProviderConfig::default_for(kind));
+        let (grok_protocol, grok_x_search) = if kind == SearchProviderKind::Grok {
+            (
+                Some(found.grok_protocol.unwrap_or_default()),
+                found.grok_x_search,
+            )
+        } else {
+            (None, false)
+        };
         normalized_providers.push(SearchProviderConfig {
             kind,
             enabled: found.enabled,
@@ -416,10 +503,14 @@ fn normalize_config(mut config: WebToolsConfig) -> WebToolsConfig {
             },
             base_url: normalize_optional(found.base_url.as_deref()),
             model_id: normalize_optional(found.model_id.as_deref()),
+            grok_protocol,
+            grok_x_search,
         });
     }
     config.search.providers = normalized_providers;
     config.search.max_results = clamp_max_results(config.search.max_results);
+    config.fetch.andi_api_key = config.fetch.andi_api_key.trim().to_owned();
+    config.fetch.andi_base_url = normalize_optional(config.fetch.andi_base_url.as_deref());
     config.fetch.jina_api_key = config.fetch.jina_api_key.trim().to_owned();
     config.fetch.firecrawl_api_key = config.fetch.firecrawl_api_key.trim().to_owned();
     config.fetch.firecrawl_base_url =
@@ -455,12 +546,17 @@ fn view_from_config(config: &WebToolsConfig) -> WebToolsState {
                 masked_api_key: mask_secret(&entry.api_key),
                 base_url: entry.base_url.clone(),
                 model_id: entry.model_id.clone(),
+                grok_protocol: entry.grok_protocol,
+                grok_x_search: entry.grok_x_search,
             })
             .collect(),
         search_parallel: config.search.parallel,
         search_max_results: config.search.max_results,
         fetch_mode: config.fetch.mode,
         fetch_provider: config.fetch.provider,
+        fetch_andi_has_key: !config.fetch.andi_api_key.is_empty(),
+        fetch_andi_masked_key: mask_secret(&config.fetch.andi_api_key),
+        fetch_andi_base_url: config.fetch.andi_base_url.clone(),
         fetch_jina_has_key: !config.fetch.jina_api_key.is_empty(),
         fetch_jina_masked_key: mask_secret(&config.fetch.jina_api_key),
         fetch_firecrawl_has_key: !config.fetch.firecrawl_api_key.is_empty(),

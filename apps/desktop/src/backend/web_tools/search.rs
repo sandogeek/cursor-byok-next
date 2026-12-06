@@ -1,6 +1,6 @@
-//! Multi-provider Web Search dispatcher (`ByokModel`, `DuckDuckGo`, `Exa`,
-//! `Tavily`, `Brave`, `Jina`, `Firecrawl`) with parallel merge + deduplication
-//! and automatic `DuckDuckGo` fallback.
+//! Multi-provider Web Search dispatcher (`ByokModel`, `DuckDuckGo`, `Andi`,
+//! `Grok`, `Exa`, `Tavily`, `Brave`, `Jina`, `Firecrawl`) with parallel merge +
+//! deduplication and automatic `DuckDuckGo` fallback.
 
 use std::{collections::HashSet, time::Duration};
 
@@ -12,7 +12,8 @@ use crate::{calls::CallStore, providers::ProviderStore};
 
 use super::{
     SearchOutput, WebSearchDocument,
-    config::{SearchProviderConfig, SearchProviderKind, WebSearchConfig},
+    config::{GrokSearchProtocol, SearchProviderConfig, SearchProviderKind, WebSearchConfig},
+    grok::{GrokSearchParams, search_grok},
     html::{parse_duckduckgo_html, truncate_chars},
     json_post,
     model_search::run_byok_model_search,
@@ -110,9 +111,10 @@ async fn run_single_provider(
     search_term: &str,
     max_results: usize,
 ) -> std::result::Result<SearchOutput, String> {
-    match provider.kind {
+    let base = provider.base_url.as_deref();
+    let documents = match provider.kind {
         SearchProviderKind::ByokModel => {
-            run_byok_model_search(
+            return run_byok_model_search(
                 ctx.providers,
                 ctx.calls,
                 provider.model_id.as_deref(),
@@ -120,74 +122,90 @@ async fn run_single_provider(
                 search_term,
                 ctx.explanation,
             )
-            .await
+            .await;
         }
-        SearchProviderKind::Duckduckgo => Ok(SearchOutput {
-            answer: None,
-            documents: search_duckduckgo(
-                ctx.client,
-                search_term,
+        SearchProviderKind::Grok => {
+            let params = GrokSearchParams {
+                api_key: &provider.api_key,
+                base_url: base,
+                model: provider.model_id.as_deref(),
+                protocol: provider
+                    .grok_protocol
+                    .unwrap_or(GrokSearchProtocol::Responses),
+                include_x_search: provider.grok_x_search,
                 max_results,
-                provider.base_url.as_deref(),
-            )
-            .await?,
-        }),
-        SearchProviderKind::Exa => Ok(SearchOutput {
-            answer: None,
-            documents: search_exa(
-                ctx.client,
-                &provider.api_key,
-                search_term,
-                max_results,
-                provider.base_url.as_deref(),
-            )
-            .await?,
-        }),
-        SearchProviderKind::Tavily => Ok(SearchOutput {
-            answer: None,
-            documents: search_tavily(
+                explanation: ctx.explanation,
+            };
+            return search_grok(ctx.client, &params, search_term).await;
+        }
+        SearchProviderKind::Duckduckgo => {
+            search_duckduckgo(ctx.client, search_term, max_results, base).await?
+        }
+        SearchProviderKind::Andi => {
+            search_andi(
                 ctx.client,
                 &provider.api_key,
                 search_term,
                 max_results,
-                provider.base_url.as_deref(),
+                base,
             )
-            .await?,
-        }),
-        SearchProviderKind::Brave => Ok(SearchOutput {
-            answer: None,
-            documents: search_brave(
+            .await?
+        }
+        SearchProviderKind::Exa => {
+            search_exa(
                 ctx.client,
                 &provider.api_key,
                 search_term,
                 max_results,
-                provider.base_url.as_deref(),
+                base,
             )
-            .await?,
-        }),
-        SearchProviderKind::Jina => Ok(SearchOutput {
-            answer: None,
-            documents: search_jina(
+            .await?
+        }
+        SearchProviderKind::Tavily => {
+            search_tavily(
                 ctx.client,
                 &provider.api_key,
                 search_term,
                 max_results,
-                provider.base_url.as_deref(),
+                base,
             )
-            .await?,
-        }),
-        SearchProviderKind::Firecrawl => Ok(SearchOutput {
-            answer: None,
-            documents: search_firecrawl(
+            .await?
+        }
+        SearchProviderKind::Brave => {
+            search_brave(
                 ctx.client,
                 &provider.api_key,
                 search_term,
                 max_results,
-                provider.base_url.as_deref(),
+                base,
             )
-            .await?,
-        }),
-    }
+            .await?
+        }
+        SearchProviderKind::Jina => {
+            search_jina(
+                ctx.client,
+                &provider.api_key,
+                search_term,
+                max_results,
+                base,
+            )
+            .await?
+        }
+        SearchProviderKind::Firecrawl => {
+            search_firecrawl(
+                ctx.client,
+                &provider.api_key,
+                search_term,
+                max_results,
+                base,
+            )
+            .await?
+        }
+    };
+    Ok(SearchOutput {
+        answer: None,
+        documents,
+    })
 }
 
 pub(crate) async fn search_duckduckgo(
@@ -221,6 +239,71 @@ pub(crate) async fn search_duckduckgo(
             url: item.url,
             title: item.title,
             text: item.chunk,
+        })
+        .collect())
+}
+
+pub(crate) async fn search_andi(
+    client: &reqwest::Client,
+    api_key: &str,
+    search_term: &str,
+    max_results: usize,
+    base_url: Option<&str>,
+) -> std::result::Result<Vec<WebSearchDocument>, String> {
+    let base = base_url.map_or("https://api.andiai.com", |s| s.trim_end_matches('/'));
+    let mut url = Url::parse(&format!("{base}/api/v1/search"))
+        .map_err(|error| format!("invalid Andi URL: {error}"))?;
+    url.query_pairs_mut()
+        .append_pair("q", search_term)
+        .append_pair("limit", &max_results.to_string())
+        .append_pair("format", "json")
+        .append_pair("extracts", "true");
+    let response = client
+        .get(url)
+        .timeout(SEARCH_TIMEOUT)
+        .header("accept", "application/json")
+        .header("x-api-key", api_key.trim())
+        .send()
+        .await
+        .map_err(|error| format!("Andi search failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Andi search failed: {}", response.status()));
+    }
+    let payload = read_json_response(response, "Andi").await?;
+    let items = payload
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(items
+        .into_iter()
+        .filter_map(|item| {
+            let url = json_str(&item, "link").or_else(|| json_str(&item, "url"))?;
+            let title = json_str(&item, "title")
+                .or_else(|| json_str(&item, "source"))
+                .unwrap_or_else(|| url.clone());
+            let extracts = item
+                .get("extracts")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                })
+                .filter(|s| !s.is_empty());
+            let text = extracts
+                .or_else(|| json_str(&item, "desc"))
+                .or_else(|| json_str(&item, "snippet"))
+                .or_else(|| json_str(&item, "description"))
+                .unwrap_or_default();
+            Some(WebSearchDocument {
+                url,
+                title,
+                text: truncate_chars(&text, 1000).to_owned(),
+            })
         })
         .collect())
 }

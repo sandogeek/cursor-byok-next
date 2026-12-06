@@ -532,6 +532,15 @@ settings:
       apiKeySavedPlaceholder: "已保存（%{masked}），留空则保持不变"
       baseUrlLabel: Base URL（可选）
       baseUrlPlaceholder: https://api.firecrawl.dev
+      andiBaseUrlPlaceholder: https://api.andiai.com
+      grokBaseUrlPlaceholder: https://api.x.ai
+      grokProtocolLabel: 接口协议
+      grokProtocolResponses: xAI Responses
+      grokProtocolChat: 兼容 Chat
+      grokModelLabel: 模型名（可选）
+      grokModelPlaceholder: grok-4-1-fast
+      grokXSearchLabel: 同时搜索 X（Twitter）
+      grokXSearchHint: 在 xAI Responses 请求中一并启用 x_search 工具
       providers:
         byokModel:
           name: BYOK 模型原生搜索
@@ -539,6 +548,12 @@ settings:
         duckduckgo:
           name: DuckDuckGo
           hint: 免费，无需 API Key；默认启用且作为兜底
+        andi:
+          name: Andi Search
+          hint: AI 语义搜索（andisearch.com / api.andiai.com）· 需 API Key，支持自定义 Base URL
+        grok:
+          name: Grok
+          hint: 支持 xAI Responses（web_search / x_search）与兼容 Chat 接口（适配 grok2api）
         exa:
           name: Exa
           hint: 语义搜索 · 需 API Key
@@ -563,6 +578,9 @@ settings:
         builtin:
           name: 内置抓取（HTML → Markdown）
           hint: 本地直接请求并转为 Markdown，自动屏蔽 localhost 与私网地址，5 分钟缓存
+        andi:
+          name: Andi Fetch
+          hint: 调用 Andi /api/v1/fetch 提取 Markdown，需 API Key，支持自定义 Base URL
         jina:
           name: Jina Reader
           hint: 经 r.jina.ai 抓取并渲染动态页面，API Key 可选

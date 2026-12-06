@@ -532,6 +532,15 @@ settings:
       apiKeySavedPlaceholder: "Saved (%{masked}), leave blank to keep"
       baseUrlLabel: Base URL (optional)
       baseUrlPlaceholder: https://api.firecrawl.dev
+      andiBaseUrlPlaceholder: https://api.andiai.com
+      grokBaseUrlPlaceholder: https://api.x.ai
+      grokProtocolLabel: API protocol
+      grokProtocolResponses: xAI Responses
+      grokProtocolChat: Compatible Chat
+      grokModelLabel: Model (optional)
+      grokModelPlaceholder: grok-4-1-fast
+      grokXSearchLabel: Also search X (Twitter)
+      grokXSearchHint: Enable x_search alongside web_search on xAI Responses
       providers:
         byokModel:
           name: BYOK model native search
@@ -539,6 +548,12 @@ settings:
         duckduckgo:
           name: DuckDuckGo
           hint: Free, no API key required; default fallback
+        andi:
+          name: Andi Search
+          hint: AI search (andisearch.com / api.andiai.com) · API key required, custom Base URL supported
+        grok:
+          name: Grok
+          hint: Supports xAI Responses (web_search / x_search) and OpenAI-compatible Chat APIs (e.g. grok2api)
         exa:
           name: Exa
           hint: Semantic search · API key required
@@ -563,6 +578,9 @@ settings:
         builtin:
           name: Built-in (HTML → Markdown)
           hint: Fetches directly and converts HTML to Markdown, blocks localhost/private IPs, 5-min cache
+        andi:
+          name: Andi Fetch
+          hint: Extracts LLM-ready Markdown via Andi /api/v1/fetch; API key required, custom Base URL supported
         jina:
           name: Jina Reader
           hint: Renders pages via r.jina.ai; optional API key

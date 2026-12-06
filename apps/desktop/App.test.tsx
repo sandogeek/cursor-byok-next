@@ -154,18 +154,22 @@ function options(
   let webTools: WebToolsState = {
     searchMode: "local",
     searchProviders: [
-      { kind: "byok-model", enabled: false, hasApiKey: false, maskedApiKey: "" },
-      { kind: "duckduckgo", enabled: true, hasApiKey: false, maskedApiKey: "" },
-      { kind: "exa", enabled: false, hasApiKey: false, maskedApiKey: "" },
-      { kind: "tavily", enabled: false, hasApiKey: false, maskedApiKey: "" },
-      { kind: "brave", enabled: false, hasApiKey: false, maskedApiKey: "" },
-      { kind: "jina", enabled: false, hasApiKey: false, maskedApiKey: "" },
-      { kind: "firecrawl", enabled: false, hasApiKey: false, maskedApiKey: "" },
+      { kind: "byok-model", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "duckduckgo", enabled: true, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "andi", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "grok", enabled: false, hasApiKey: false, maskedApiKey: "", grokProtocol: "responses", grokXSearch: false },
+      { kind: "exa", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "tavily", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "brave", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "jina", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "firecrawl", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
     ],
     searchParallel: false,
     searchMaxResults: 10,
     fetchMode: "local",
     fetchProvider: "builtin",
+    fetchAndiHasKey: false,
+    fetchAndiMaskedKey: "",
     fetchJinaHasKey: false,
     fetchJinaMaskedKey: "",
     fetchFirecrawlHasKey: false,
@@ -256,8 +260,16 @@ function options(
                 maskedApiKey: incoming.apiKey ? maskTestSecret(incoming.apiKey) : nextHasKey ? existing.maskedApiKey : "",
                 baseUrl: incoming.baseUrl ?? null,
                 modelId: incoming.modelId ?? null,
+                grokProtocol: incoming.grokProtocol ?? existing.grokProtocol ?? null,
+                grokXSearch: incoming.grokXSearch ?? existing.grokXSearch,
               };
             }),
+            fetchAndiHasKey: patch.fetchAndiApiKey === ""
+              ? false
+              : patch.fetchAndiApiKey
+                ? true
+                : webTools.fetchAndiHasKey,
+            fetchAndiBaseUrl: patch.fetchAndiBaseUrl ?? null,
             fetchJinaHasKey: patch.fetchJinaApiKey === ""
               ? false
               : patch.fetchJinaApiKey
@@ -2061,6 +2073,21 @@ test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模�
   }
 
   await app.press("id:web-search-provider-byok-model");
+  await app.press("id:web-search-provider-andi");
+  expect(app.shows("id:web-search-key-andi")).toBe(true);
+  expect(app.shows("id:web-search-base-url-andi")).toBe(true);
+
+  await app.press("id:web-search-provider-grok");
+  expect(app.shows("id:web-search-key-grok")).toBe(true);
+  expect(app.shows("id:web-search-base-url-grok")).toBe(true);
+  expect(app.shows("id:web-search-grok-model")).toBe(true);
+  expect(app.shows("id:web-search-grok-x-search")).toBe(true);
+
+  await app.press("id:web-search-grok-protocol-chat-completions");
+  expect(app.shows("id:web-search-grok-x-search")).toBe(false);
+  await app.press("id:web-search-grok-protocol-responses");
+  expect(app.shows("id:web-search-grok-x-search")).toBe(true);
+
   await app.press("id:web-search-parallel");
   await app.press("id:web-tools-tab-fetch");
   await app.waitUntil(() => app.texts().includes("Jina Reader"));
@@ -2068,15 +2095,22 @@ test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模�
   expect(app.accessibility("id:web-tools-tab-search")?.selected).toBe(false);
   expect(app.accessibility("id:web-tools-tab-fetch")?.selected).toBe(true);
   expect(app.count("role:alertdialog >> role:switch")).toBe(0);
-  expect(app.count("role:alertdialog >> role:radiogroup >> role:radio")).toBe(3);
+  expect(app.count("role:alertdialog >> role:radiogroup >> role:radio")).toBe(4);
   expect(app.accessibility("id:web-fetch-provider-builtin")?.role).toBe("radio");
   expect(app.accessibility("id:web-fetch-provider-builtin")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-andi")?.role).toBe("radio");
   expect(app.accessibility("id:web-fetch-provider-jina")?.role).toBe("radio");
   expect(app.accessibility("id:web-fetch-provider-firecrawl")?.role).toBe("radio");
+
+  await app.press("id:web-fetch-provider-andi");
+  expect(app.accessibility("id:web-fetch-provider-andi")?.checked).toBe("true");
+  expect(app.shows("id:web-fetch-key-andi")).toBe(true);
+  expect(app.shows("id:web-fetch-base-url-andi")).toBe(true);
 
   await app.press("id:web-fetch-provider-jina");
   expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("true");
   expect(app.accessibility("id:web-fetch-provider-builtin")?.checked).toBe("false");
+  expect(app.shows("id:web-fetch-key-andi")).toBe(false);
   expect(app.shows("id:web-fetch-key-jina")).toBe(true);
 
   await app.press("id:web-fetch-provider-jina");
@@ -2096,6 +2130,6 @@ test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模�
 
   await app.waitUntil(() => app.texts().includes("联网工具配置已保存。"));
   expect(calls).toContain("web-tools:local:local:jina");
-  expect(app.texts()).toContain("本地执行 · BYOK 模型原生搜索 + DuckDuckGo (并行) · 最多 10 条结果");
+  expect(app.texts()).toContain("本地执行 · BYOK 模型原生搜索 + DuckDuckGo + Andi Search + Grok (并行) · 最多 10 条结果");
   expect(app.texts()).toContain("本地执行 · Jina Reader");
 });

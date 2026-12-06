@@ -5,7 +5,7 @@
 - 本机 Cursor `3.33.23`（`daemon.cjs`：`createWebSearchTool` / `createWebFetchTool` / `createProviderWebSearchService`）
 
 本实现位于：
-- 后端：`apps/desktop/src/backend/web_tools/{mod,config,search,fetch,html,model_search,tests}.rs`
+- 后端：`apps/desktop/src/backend/web_tools/{mod,config,search,grok,fetch,html,model_search,tests}.rs`
 - 模型与协议适配：`apps/desktop/src/model/inference.rs`（`NativeWebSearch`）、`apps/desktop/src/provider.rs`（`ModelEvent::Citation`）、`apps/desktop/src/providers/adapters/{responses,anthropic,chat}.rs`
 - 路由与边界：`apps/desktop/src/backend/mod.rs`、`apps/desktop/src/lib.rs`（`WebTools` class）
 - 设置界面与文案：`apps/desktop/src/screens/{WebToolsSettings,SystemSettings,Cursor}.tsx`、`apps/desktop/App.tsx`、`apps/desktop/locales/{zh-CN,en-US}.yml`
@@ -16,13 +16,14 @@
 CCursor (AgentService/RunSSE 自跑循环)       cursor-byok-next (Local Loop + MITM)
 ─────────────────────────────────────────     ─────────────────────────────────────
 web.ts::performWebSearch                      backend/web_tools/search.rs::execute_search
-  ├── duckduckgo / exa / tavily / brave         ├── duckduckgo / exa / tavily / brave / jina / firecrawl
-  └── parallel + host/path 去重                 ├── byok-model（model_search.rs，路径 1）
+  ├── duckduckgo / exa / tavily / brave         ├── duckduckgo / andi / exa / tavily / brave / jina / firecrawl
+  └── parallel + host/path 去重                 ├── grok（grok.rs：xAI Responses web_search/x_search + 兼容 Chat）
+                                                ├── byok-model（model_search.rs，路径 1）
                                                 └── parallel + host/path 去重 + DDG 自动兜底
 web.ts::performWebFetch                       backend/web_tools/fetch.rs::execute_fetch
   ├── isValidUrl（禁 localhost/RFC1918）        ├── validate_public_url（初访与每跳 3xx 校验）
   ├── fetchBuiltin（supermarkdown）             ├── fetch_builtin（纯 Rust html_to_markdown，无原生二进制依赖）
-  ├── fetchJina / fetchFirecrawl                ├── fetch_jina / fetch_firecrawl
+  ├── fetchJina / fetchFirecrawl                ├── fetch_andi / fetch_jina / fetch_firecrawl
   └── 5 分钟内存缓存                             └── 5 分钟有界 TTL 缓存（最多 128 项）
 searchConfigStore.ts (~/.ccursor/web-tools.json)  config.rs (~/.cursor-byok-next/web-tools.json)
 ui/components/search-section.tsx              screens/WebToolsSettings.tsx
@@ -37,6 +38,8 @@ ui/components/search-section.tsx              screens/WebToolsSettings.tsx
 | 3 | HTML → Markdown | `@vakra-dev/supermarkdown` 原生 `.node` 模块（Windows 需 VC++ 运行库） | 纯 Rust `html.rs` 转换器，跳过 `nav` / `header` / `footer` / `aside` / `script` / `style` / 广告容器 | 无平台原生二进制兼容问题，无新增外部 crate 风险 |
 | 4 | 模式切换 | 由 `web-tools.json` 配置直接决定本地执行 | `searchMode` / `fetchMode` 支持 `local`（默认）与 `upstream`（原样转发 Cursor 官方） | 与 `Auto-Review` 一致，需要对比官方结果时可一键切回透传 |
 | 5 | 重定向 SSRF 防护 | `fetch(..., { redirect: 'follow' })` | `redirect::Policy::none()` + 最多 5 跳手动跟随，每跳重定向目标都过 `validate_public_url` | 防止公网页面返回 `302 -> http://127.0.0.1` 绕过本地校验 |
+| 6 | Andi Search / Fetch 接入 | 无 | 搜索接 `api.andiai.com/api/v1/search`（`x-api-key` + `extracts=true`）；抓取接 `/api/v1/fetch?format=context`，均支持自定义 Base URL | 原生集成 Andi Search（`andisearch.com`）的语义搜索与 LLM-ready Markdown 抓取能力 |
+| 7 | Grok 搜索接入 | 无 | 新增 `grok.rs`：支持 xAI Responses（`web_search` 与可选 `x_search`）以及兼容 Chat Completions（适配 `grok2api` 等反代，不发已废弃的 `search_parameters`），支持 JSON 与 SSE 响应解析 | 兼顾官方 `api.x.ai` 与自建 Grok 兼容代理，避免在旧版 Chat 端点使用已下线的 `search_parameters` |
 
 ## 必须保持的不变量
 

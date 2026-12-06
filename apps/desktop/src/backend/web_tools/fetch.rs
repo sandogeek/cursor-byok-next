@@ -1,5 +1,5 @@
-//! Local Web Fetch execution (`builtin` HTML→Markdown, `jina`, `firecrawl`)
-//! with SSRF validation, bounded streaming, and a 5-minute TTL cache.
+//! Local Web Fetch execution (`builtin` HTML→Markdown, `andi`, `jina`,
+//! `firecrawl`) with SSRF validation, bounded streaming, and a 5-minute TTL cache.
 
 use std::{
     collections::HashMap,
@@ -101,6 +101,15 @@ pub(crate) async fn execute_fetch(
 
     let content = match config.provider {
         FetchProviderKind::Builtin => fetch_builtin(client, url.as_str()).await?,
+        FetchProviderKind::Andi => {
+            fetch_andi(
+                client,
+                url.as_str(),
+                &config.andi_api_key,
+                config.andi_base_url.as_deref(),
+            )
+            .await?
+        }
         FetchProviderKind::Jina => {
             fetch_jina(client, url.as_str(), &config.jina_api_key, None).await?
         }
@@ -282,6 +291,68 @@ pub(crate) async fn fetch_builtin_inner(
     }
 
     Err(FetchFailure::other("too many redirects"))
+}
+
+pub(crate) async fn fetch_andi(
+    client: &reqwest::Client,
+    url: &str,
+    api_key: &str,
+    base_url: Option<&str>,
+) -> std::result::Result<String, FetchFailure> {
+    if api_key.trim().is_empty() {
+        return Err(FetchFailure::other(
+            "Andi fetch requires an API key in Web Tools settings",
+        ));
+    }
+    let base = base_url.map_or("https://api.andiai.com", |s| s.trim_end_matches('/'));
+    let mut endpoint = Url::parse(&format!("{base}/api/v1/fetch"))
+        .map_err(|error| FetchFailure::other(format!("invalid Andi URL: {error}")))?;
+    endpoint
+        .query_pairs_mut()
+        .append_pair("url", url)
+        .append_pair("format", "context");
+    let response = client
+        .get(endpoint)
+        .timeout(FETCH_TIMEOUT)
+        .header("x-api-key", api_key.trim())
+        .header(
+            header::ACCEPT,
+            "text/markdown, text/plain, application/json;q=0.9",
+        )
+        .send()
+        .await
+        .map_err(|error| map_reqwest_error(&error))?;
+    if !response.status().is_success() {
+        return Err(FetchFailure::other(format!(
+            "Andi fetch failed: {}",
+            response.status()
+        )));
+    }
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") {
+        let payload = read_json_response(response, "Andi")
+            .await
+            .map_err(FetchFailure::other)?;
+        let data = payload.get("data").unwrap_or(&payload);
+        let content = data
+            .get("markdown")
+            .and_then(Value::as_str)
+            .or_else(|| data.get("content").and_then(Value::as_str))
+            .or_else(|| data.get("text").and_then(Value::as_str))
+            .unwrap_or("");
+        return Ok(truncate_chars(content.trim(), MAX_MARKDOWN_CHARS).to_owned());
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| map_reqwest_error(&error))?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(truncate_chars(text.trim(), MAX_MARKDOWN_CHARS).to_owned())
 }
 
 pub(crate) async fn fetch_jina(

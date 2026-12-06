@@ -3,6 +3,7 @@
 
 pub mod config;
 mod fetch;
+mod grok;
 mod html;
 mod model_search;
 mod search;
@@ -10,7 +11,7 @@ mod search;
 #[cfg(test)]
 mod tests;
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use axum::{
     body::Body,
@@ -28,8 +29,9 @@ use crate::{
 };
 
 pub use config::{
-    FetchProviderKind, SearchProviderKind, SearchProviderPatch, SearchProviderView, WebToolMode,
-    WebToolsPatch, WebToolsSettings, WebToolsState, shared_settings,
+    FetchProviderKind, GrokSearchProtocol, SearchProviderKind, SearchProviderPatch,
+    SearchProviderView, WebToolMode, WebToolsPatch, WebToolsSettings, WebToolsState,
+    shared_settings,
 };
 
 use self::{
@@ -147,6 +149,41 @@ pub(crate) async fn read_json_response(
         .map_err(|error| format!("{label} read failed: {error}"))?;
     serde_json::from_slice(&bytes)
         .map_err(|error| format!("{label} response parse failed: {error}"))
+}
+
+pub(crate) fn extract_markdown_links(markdown: &str) -> Vec<WebSearchDocument> {
+    let mut docs = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rest = markdown;
+    while let Some(open) = rest.find('[') {
+        let after_open = &rest[open + 1..];
+        let Some(mid) = after_open.find("](") else {
+            rest = after_open;
+            continue;
+        };
+        let title = after_open[..mid].trim();
+        let after_mid = &after_open[mid + 2..];
+        let Some(close) = after_mid.find(')') else {
+            break;
+        };
+        let url = after_mid[..close].trim();
+        if (url.starts_with("https://") || url.starts_with("http://"))
+            && !url.contains(char::is_whitespace)
+            && seen.insert(url.to_owned())
+        {
+            docs.push(WebSearchDocument {
+                url: url.to_owned(),
+                title: if title.is_empty() {
+                    url.to_owned()
+                } else {
+                    title.to_owned()
+                },
+                text: String::new(),
+            });
+        }
+        rest = &after_mid[close + 1..];
+    }
+    docs
 }
 
 /// Shared runtime state (HTTP client with redirect control + 5-minute fetch cache)

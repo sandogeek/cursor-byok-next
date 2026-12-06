@@ -30,8 +30,8 @@ use tokio::sync::watch;
 
 use self::backend::Backend;
 pub use self::backend::web_tools::{
-    FetchProviderKind, SearchProviderKind, SearchProviderPatch, SearchProviderView, WebToolMode,
-    WebToolsPatch, WebToolsState,
+    FetchProviderKind, GrokSearchProtocol, SearchProviderKind, SearchProviderPatch,
+    SearchProviderView, WebToolMode, WebToolsPatch, WebToolsState,
 };
 pub use self::calls::{
     CallChunkRecord, CallDetail, CallRecord, CallRequestRecord, CallStatusView, CallStorageInfo,
