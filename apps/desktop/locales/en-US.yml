@@ -494,6 +494,14 @@ settings:
     title: Model picker
     defaultContext: Default context size
     defaultContextHint: The context size Cursor preselects for local models; a new chat starts at this preset and can still change it in the picker.
+  autoReview:
+    title: Auto-Review
+    model: Classifier model
+    modelHint: Uses the selected custom model to classify Auto-Review tool calls locally, or forwards classification upstream when Off. A fast, lightweight model works best.
+    off: Off (forward upstream)
+    unavailable: unavailable
+    missingNotice: The saved Auto-Review model is disabled or has no enabled key. Tool calls fail closed until you choose another model or turn Auto-Review off.
+    emptyHint: No callable models are configured yet. Enable a provider, key, and model in Providers first.
   startup:
     title: Startup & window
   interface:

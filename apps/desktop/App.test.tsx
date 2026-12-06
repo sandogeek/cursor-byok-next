@@ -8,6 +8,7 @@ import type {
   DetectionView,
   FetchedModelView,
   HarnessState,
+  ModelsState,
   ProtocolKind,
   ProviderModelView,
   ProvidersSnapshot,
@@ -147,7 +148,7 @@ function options(
   let log = records;
   let showDockIcon = true;
   let silentStart = false;
-  let models = { defaultContext: "200k" as const };
+  let models: ModelsState = { defaultContext: "200k", autoReviewModel: null };
   let providerList: CustomProviderView[] = initialProviders.map((p) => ({
     ...p,
     keys: p.keys.map((k) => ({ ...k })),
@@ -200,7 +201,12 @@ function options(
         "models.snapshot": () => models,
         "models.setDefaultContext": ({ preset }: { preset: string }) => {
           calls.push(`context:${preset}`);
-          models = { defaultContext: preset as typeof models.defaultContext };
+          models = { ...models, defaultContext: preset as ModelsState["defaultContext"] };
+          return models;
+        },
+        "models.setAutoReviewModel": ({ modelId }: { modelId: string | null }) => {
+          calls.push(`auto-review:${modelId ?? "off"}`);
+          models = { ...models, autoReviewModel: modelId };
           return models;
         },
         "calls.snapshot": () => log,
@@ -759,6 +765,107 @@ test("默认上下文档位保存失败时显示错误并保留已确认值", as
   await app.press("1M");
   expect(app.texts()).toContain("模型设置保存失败");
   expect(app.texts()).toContain("200K");
+});
+
+test("系统设置页支持选择可用的 Auto-Review 模型并切回关闭", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "aihub",
+      name: "aihub",
+      kind: "custom",
+      baseUrl: "https://aihub.dog/v1",
+      host: "aihub.dog",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "gpt-4o-mini",
+          displayName: "GPT-4o Mini",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "disabled-model",
+          displayName: "Disabled Model",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: false,
+        },
+      ],
+    },
+    {
+      id: "nokey",
+      name: "nokey",
+      kind: "custom",
+      baseUrl: "https://nokey.test/v1",
+      host: "nokey.test",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k2", label: "停用密钥", maskedSecret: "sk-2...efgh", enabled: false }],
+      models: [
+        {
+          id: "orphan",
+          displayName: "Orphan Model",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  expect(app.texts()).toContain("Auto-Review");
+  expect(app.texts()).toContain("分类器模型");
+  expect(app.texts()).toContain("关闭（转发官方）");
+
+  await app.press("id:settings-auto-review-model");
+  expect(app.texts()).not.toContain("Disabled Model · aihub");
+  expect(app.texts()).not.toContain("Orphan Model · nokey");
+  await app.press("GPT-4o Mini · aihub");
+  expect(calls).toEqual(["auto-review:custom:aihub/gpt-4o-mini"]);
+  expect(app.texts()).toContain("GPT-4o Mini · aihub");
+
+  await app.press("id:settings-auto-review-model");
+  await app.press("关闭（转发官方）");
+  expect(calls).toEqual(["auto-review:custom:aihub/gpt-4o-mini", "auto-review:off"]);
+  expect(app.texts()).toContain("关闭（转发官方）");
+});
+
+test("已保存的 Auto-Review 模型不可用时在设置页展示警告", async () => {
+  const setup = options(ready);
+  setup.host.handlers["models.snapshot"] = () => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: "custom:removed/model",
+  });
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  expect(app.texts()).toContain("custom:removed/model (不可用)");
+  expect(app.texts()).toContain("当前保存的模型已禁用或缺少可用密钥，Auto-Review 将默认拒绝自动执行，请改选模型或设为关闭。");
 });
 
 test("系统设置页保存端口与清理存储都走真实边界", async () => {

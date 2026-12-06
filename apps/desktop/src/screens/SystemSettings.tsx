@@ -2,8 +2,9 @@ import { appInfo, openUrl, createMotion, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { CallsSnapshot, HarnessState, ModelsState, ContextPreset } from "cursor-byok-next/native";
+import type { CallsSnapshot, HarnessState, ModelsState, ContextPreset, ProvidersSnapshot } from "cursor-byok-next/native";
 import type { CursorTakeover, DesktopPreferences, ModelPreferences } from "./Cursor";
+import type { CustomProvidersCatalog } from "./Providers";
 import { chooseAppearance, readAppearance, type Appearance } from "../ui/appearance";
 import { Button } from "../ui/Button";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
@@ -55,7 +56,9 @@ const emptyCalls: CallsSnapshot = {
   degraded: false,
 };
 
-const initialModels: ModelsState = { defaultContext: "200k" };
+const initialModels: ModelsState = { defaultContext: "200k", autoReviewModel: null };
+const emptyProviders: ProvidersSnapshot = { providers: [] };
+const AUTO_REVIEW_OFF = "__off__";
 
 /** The context presets, in the order the picker offers them. */
 const contextPresets: ContextPreset[] = ["200k", "356k", "500k", "800k", "1m"];
@@ -80,9 +83,11 @@ export function SystemSettings(props: {
   calls: SettingsCallLog;
   desktop: DesktopPreferences;
   models: ModelPreferences;
+  providers: Pick<CustomProvidersCatalog, "snapshot">;
 }) {
   const calls = resource(() => props.calls.snapshot(), { initialValue: emptyCalls });
   const models = resource(() => props.models.snapshot(), { initialValue: initialModels });
+  const providers = resource(() => props.providers.snapshot(), { initialValue: emptyProviders });
   const isDev = () => appInfo().development;
   const autostart = resource(
     () => (isDev() ? Promise.resolve(false) : Application.launchAtLogin()),
@@ -208,6 +213,15 @@ export function SystemSettings(props: {
     });
   };
 
+  const chooseAutoReviewModel = (value: string) => {
+    const next = value === AUTO_REVIEW_OFF || value === "" ? null : value;
+    const saved = modelSettings().autoReviewModel ?? null;
+    if (next === saved) return;
+    void perform(async () => {
+      models.mutate(await props.models.setAutoReviewModel(next));
+    });
+  };
+
   const toggleDock = (visible: boolean) => {
     void perform(async () => {
       desktop.mutate(await props.desktop.setDockIconVisible(visible));
@@ -274,6 +288,43 @@ export function SystemSettings(props: {
   const presetTitles: Record<ContextPreset, string> = { "200k": "200K", "356k": "356K", "500k": "500K", "800k": "800K", "1m": "1M" };
   const contextItems = () =>
     contextPresets.map((preset) => ({ value: preset, title: presetTitles[preset] }));
+
+  const callableAutoReviewModels = () =>
+    (providers() ?? emptyProviders).providers.flatMap((provider) => {
+      const callableProvider =
+        provider.enabled && (provider.kind === "local-magpie" || provider.keys.some((key) => key.enabled));
+      if (!callableProvider) return [];
+      return provider.models
+        .filter((model) => model.enabled)
+        .map((model) => ({
+          value: `custom:${provider.id}/${model.id}`,
+          title: `${model.displayName} · ${provider.name}`,
+        }));
+    });
+
+  const savedAutoReviewModel = () => modelSettings().autoReviewModel ?? null;
+  const selectedAutoReviewValue = () => savedAutoReviewModel() ?? AUTO_REVIEW_OFF;
+  const autoReviewItems = () => {
+    const items = [{ value: AUTO_REVIEW_OFF, title: t("settings.autoReview.off") }, ...callableAutoReviewModels()];
+    const saved = savedAutoReviewModel();
+    if (saved && !items.some((item) => item.value === saved)) {
+      items.push({ value: saved, title: `${saved} (${t("settings.autoReview.unavailable")})` });
+    }
+    return items;
+  };
+  const autoReviewMissing = () => {
+    const saved = savedAutoReviewModel();
+    return Boolean(saved && !providers.loading() && !callableAutoReviewModels().some((item) => item.value === saved));
+  };
+  const autoReviewStatus = () => {
+    if (autoReviewMissing()) {
+      return { text: t("settings.autoReview.missingNotice"), tone: "warning" as const };
+    }
+    if (!savedAutoReviewModel() && !providers.loading() && callableAutoReviewModels().length === 0) {
+      return { text: t("settings.autoReview.emptyHint"), tone: "muted" as const };
+    }
+    return { text: undefined, tone: "muted" as const };
+  };
 
   return (
     <PageScroll bottomClass="pb-6">
@@ -387,6 +438,26 @@ export function SystemSettings(props: {
                 items={contextItems()}
                 disabled={busy() || models.loading()}
                 onChange={chooseDefaultContext}
+              />
+            </View>
+          </SettingRow>
+        </SettingGroup>
+
+        <SettingGroup label={t("settings.autoReview.title")}>
+          <SettingRow
+            title={t("settings.autoReview.model")}
+            description={t("settings.autoReview.modelHint")}
+            status={autoReviewStatus().text}
+            statusTone={autoReviewStatus().tone}
+          >
+            <View class="w-56">
+              <SelectField
+                accessibilityLabel={t("settings.autoReview.model")}
+                testID="settings-auto-review-model"
+                value={selectedAutoReviewValue()}
+                items={autoReviewItems()}
+                disabled={busy() || models.loading()}
+                onChange={chooseAutoReviewModel}
               />
             </View>
           </SettingRow>

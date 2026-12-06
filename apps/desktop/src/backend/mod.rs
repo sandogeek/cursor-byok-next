@@ -2,6 +2,7 @@
 
 mod account;
 mod analytics;
+mod auto_review;
 pub(crate) mod catalog;
 mod compatibility;
 mod context;
@@ -87,13 +88,19 @@ impl Backend {
         #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
     ) -> Result<Self> {
         let knowledge = KnowledgeService::with_root(rules_dir)?;
-        let inference = InferenceService::new(providers.clone(), knowledge.clone(), calls);
+        let inference = InferenceService::with_auto_review(
+            providers.clone(),
+            knowledge.clone(),
+            calls.clone(),
+            catalog.subscribe_auto_review(),
+        );
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let app = router(
             RouterServices {
                 providers,
+                calls,
                 inference,
                 proxy,
                 knowledge,
@@ -221,11 +228,12 @@ pub(crate) const MISC_PATHS: [&str; 9] = [
 /// Each path lives in the group constant next to the handler that serves it, so
 /// the route table and this list cannot drift apart.
 pub(crate) fn provided_paths() -> impl Iterator<Item = &'static str> {
-    const GROUPS: [&[&str]; 5] = [
+    const GROUPS: [&[&str]; 6] = [
         &INFERENCE_PATHS,
         &ACCOUNT_PATHS,
         &CATALOG_PATHS,
         &KNOWLEDGE_PATHS,
+        &auto_review::AUTO_REVIEW_PATHS,
         &MISC_PATHS,
     ];
     GROUPS.into_iter().flatten().copied()
@@ -239,6 +247,7 @@ pub(crate) fn provides(path: &str) -> bool {
 
 struct RouterServices {
     providers: ProviderStore,
+    calls: CallStore,
     inference: InferenceService,
     proxy: proxy::CursorProxy,
     knowledge: KnowledgeService,
@@ -252,6 +261,7 @@ fn router(
 ) -> Router {
     let RouterServices {
         providers,
+        calls,
         inference,
         proxy,
         knowledge,
@@ -261,6 +271,7 @@ fn router(
         .merge(account_routes())
         .merge(catalog_routes())
         .merge(knowledge_routes())
+        .merge(auto_review_routes())
         .merge(misc_routes());
     #[cfg(feature = "cursor-capture")]
     let router = {
@@ -280,6 +291,7 @@ fn router(
         .layer(Extension(knowledge))
         .layer(Extension(inference))
         .layer(Extension(providers))
+        .layer(Extension(calls))
         .layer(Extension(catalog))
 }
 
@@ -319,6 +331,13 @@ fn knowledge_routes() -> Router {
         .route(KNOWLEDGE_PATHS[1], post(knowledge::list))
         .route(KNOWLEDGE_PATHS[2], post(knowledge::update))
         .route(KNOWLEDGE_PATHS[3], post(knowledge::remove))
+}
+
+fn auto_review_routes() -> Router {
+    Router::new().route(
+        auto_review::AUTO_REVIEW_PATHS[0],
+        post(auto_review::classify),
+    )
 }
 
 fn misc_routes() -> Router {
@@ -506,15 +525,18 @@ pub(crate) fn router_for_test(knowledge: KnowledgeService, proxy: proxy::CursorP
     let directory = tempfile::tempdir().expect("temporary call store").keep();
     let providers =
         ProviderStore::at(directory.join("providers.json")).expect("temporary provider store");
-    let inference = InferenceService::new(
+    let calls = CallStore::at(directory.join("calls.db"));
+    let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
+    let inference = InferenceService::with_auto_review(
         providers.clone(),
         knowledge.clone(),
-        CallStore::at(directory.join("calls.db")),
+        calls.clone(),
+        catalog.subscribe_auto_review(),
     );
-    let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
     router(
         RouterServices {
             providers,
+            calls,
             inference,
             proxy,
             knowledge,
@@ -545,7 +567,7 @@ mod tests {
     #[test]
     fn every_provided_path_has_a_route_and_no_path_is_listed_twice() {
         let owned: Vec<&str> = provided_paths().collect();
-        assert_eq!(owned.len(), 2 + 9 + 7 + 4 + 9, "route count changed");
+        assert_eq!(owned.len(), 2 + 9 + 7 + 4 + 1 + 9, "route count changed");
         for (index, path) in owned.iter().enumerate() {
             assert!(
                 path.starts_with('/') && !path.contains("//"),

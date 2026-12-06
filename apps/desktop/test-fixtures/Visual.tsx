@@ -165,8 +165,12 @@ const desktop = {
 };
 
 const models = {
-  snapshot: async () => ({ defaultContext: "200k" as const }),
-  setDefaultContext: async () => ({ defaultContext: "200k" as const }),
+  snapshot: async () => ({ defaultContext: "200k" as const, autoReviewModel: null }),
+  setDefaultContext: async () => ({ defaultContext: "200k" as const, autoReviewModel: null }),
+  setAutoReviewModel: async (modelId: string | null) => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: modelId,
+  }),
 };
 
 const sampleProviders: ProvidersSnapshot = {

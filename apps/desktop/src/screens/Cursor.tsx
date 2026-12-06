@@ -37,6 +37,7 @@ export interface DesktopPreferences {
 export interface ModelPreferences {
   snapshot(): Promise<ModelsState>;
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
+  setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
 }
 
 export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
@@ -195,6 +196,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             calls={props.calls}
             desktop={props.desktop}
             models={props.models}
+            providers={props.providers}
           />
         </If>
         <If when={page() === "calls" && selectedCall() === null}>

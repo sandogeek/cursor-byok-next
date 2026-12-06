@@ -494,6 +494,14 @@ settings:
     title: 模型选择器
     defaultContext: 默认上下文大小
     defaultContextHint: Cursor 的模型选择器为本地模型预选的上下文档位；新会话从这一档开始，仍可在选择器里临时更改。
+  autoReview:
+    title: Auto-Review
+    model: 分类器模型
+    modelHint: 当 Cursor 使用 Auto-Review 模式时，由指定自定义模型执行本地工具风险分类；设为关闭则原样转发官方。建议使用响应迅速的轻量模型。
+    off: 关闭（转发官方）
+    unavailable: 不可用
+    missingNotice: 当前保存的模型已禁用或缺少可用密钥，Auto-Review 将默认拒绝自动执行，请改选模型或设为关闭。
+    emptyHint: 暂无可用模型，请先在「供应商」页启用供应商、密钥和模型。
   startup:
     title: 启动与窗口
   interface:

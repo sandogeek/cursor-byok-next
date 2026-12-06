@@ -30,6 +30,7 @@ cursor-byok/server/src/                         apps/desktop/src/
 ├── api/cursor/proxy.rs                         backend/proxy.rs            276  只转发 *.cursor.sh HTTPS
 ├── cursor/services/account.rs                  backend/account.rs          351  本地 token → Ultra stub
 ├── cursor/services/analytics.rs                backend/analytics.rs        157  Statsig agent_host_local_loop
+├── cursor/services/auto_review                 backend/auto_review.rs           本地 BYOK Auto-Review（`AiService/ClassifyAgentAutoReview`）
 ├── cursor/services/server_config.rs            backend/server_config.rs     40  http2_config=FORCE_ALL_DISABLED
 ├── cursor/services/compatibility.rs            backend/compatibility.rs     71  空 unary stub（三个元数据 RPC 合一）
 ├── cursor/services/model_catalog.rs            backend/catalog.rs          616  Magpie 并入 picker
@@ -64,7 +65,13 @@ Local serve()
 ├── CancelInvocation / FinishRun → CancellationToken
 ├── 从未订阅的本地 Run → 30s 握手超时后按断开清理（取消 invocation、关输出、删 route）
 ├── 最后读流断开 → 300s 重连宽限期；超时取消 Run / 插件 HTTP 并释放输出
-└── ResolveSubagentModels → 已配置 Magpie hash
+├── ResolveSubagentModels → 已配置 Magpie hash
+└── Auto-Review（配置了系统设置里的 BYOK 分类器模型时生效）
+    ├── catalog.available_models → `AvailableModel.supports_smart_mode_classifier = Some(true)`
+    ├── RunReady.prompt_model_metadata → `smart_mode_classifier_mode = true`、`shadow_mode = false`、`invoked_files = true`
+    └── AiService/ClassifyAgentAutoReview
+        ├── 未设置（关闭） → 透明转发官方 *.cursor.sh
+        └── 已设置模型 id → ProviderStore::stream_model + CallRecorder，超时/缺失按 fail-closed 返回 SmartModeClassifierError
 ```
 
 `Plugins::new` / `Harness::new` 共用一个 `PluginHost`。同步构造运行在引擎线程，没有 Tokio 上下文，不启动异步任务；首次 `snapshot()` / `status()` / `set_enabled()` 启动 backend。backend 绑 `127.0.0.1:0` 后 `set_backend_addr`。App.test.tsx 走 mock host，不启真实 backend。
@@ -116,6 +123,7 @@ Local serve()
 | 41 | `RunReady.prompt_model_metadata` 的细分代际位 | 官方按模型表填写 `is_opus55` / `is_sonnet45` / `is_gemini3` / `is_gpt51` 等；客户端纯拷贝、不从名字反推 | `model_vendor::identity()` 先按稳定模型 id 做 token 序列匹配，id 不带数字版本时才用显示名补充（旧显示名不能覆盖新 id 的代际），并跟折叠后的 `vendor` 门控：Opus 5.5 同时点 `is_opus5`+`is_opus55`，邻代不串（`gpt-5-codex` 只点 `is_gpt5`）；`reasoning_effort` 留空 | 缺位则 Opus 5.5 沟通段、Gemini 3 工具指令、GPT-5.x 汇报段全部不出现。不能从请求参数填 `reasoning_effort`（effort 滑杆会改 prefix）。见 `docs/protocol/cursor-prompt-model-metadata.md` §6、`RUN_READY_PARITY.md` A7 |
 | 42 | `Run::append` 乱序帧 | `seqno != next` 立刻返回 `Error::Protocol`（仅 `AgentService` 侧用了 `OrderedInbox`） | `Run` 维护 `AppendInbox`（`BTreeMap<i64, RunInferenceClientMessage>`），允许 `MAX_APPEND_REORDER_WINDOW`（64）以内的乱序到达并按 `seqno` 顺序投递；重复序号幂等忽略，负数或超窗报错。补洞请求在 `drain_ready` 等待容量时被取消后，`DrainOnDrop` 把已 ACK 帧的后续投递收归 `Run`；当前帧 `reserve` 失败不推进 `next`。消费结束先关闭接收端，再等待在途模型任务；清理乱序缓冲时仅保留已 ACK 的序号（不含消息体），同一 Run 内重试这些序号仍成功，未接收的缺口仍失败 | Cursor `BidiBaseTransport` 的 `AppendWindow(32)` 会并发在途发送多条 `BidiAppend`（且失败重试时后续帧不等待前帧 ack），大 `InvokeModel` 易被小体积 `ClientHeartbeat` / `FinishRun` 抢跑，直接拒绝会触发不可重试的 `[invalid_argument]` 终止整轮。HTTP 取消不等于客户端收回 ACK；未进入 channel 的帧不能被记成已接收 |
 | 43 | `BidiAppend` 首帧判路由 | 根据 `RunRequest` 选择本地或上游，未知的其他 Bidi 流透传 | 识别首帧后，同一 `request_id` 在模型解析期间到达的 append 等待本次判定；不属于已知或正在判定的流仍直接透传 | `AppendInbox` 只能重排交给本地 Run 的帧。若后续帧在判定期间被转发，即便它获得上游 ACK，本地序列也无法补洞 |
+| 44 | Auto-Review 分类器（§38 补齐） | 云端自研分类器 + ReadFile/ListDir/Grep/Glob 多轮工具有限回路 | `catalog.json` 保存 `autoReviewModel`；通过 `watch::Receiver<Option<String>>` 注入 `InferenceService`；仅当非空时在 `AvailableModel` 与 `RunReady.prompt_model_metadata` 开启 `smart_mode_classifier_*`，并在 `backend/auto_review.rs` 用选定的 `custom:<provider>/<model>` 单轮调用 `classify_auto_review_action`（带 `9.5s` 超时与 JSON 文本兜底）；未配置或置空则全部位保持缺省并原样转发上游 `ClassifyAgentAutoReview` | 用 `watch` 单向订阅传状态避免 `loop_service` 反向依赖 `backend`（守住 `deslop-please` 无环 DAG）；单向 unary RPC 无本地客户端读文件回路，不广告 `ReadFile` 等工具可避免模型先发读文件调用导致白费一轮或超时；默认关闭不改变既有工具段前缀 |
 
 ## 知识库同步边界
 

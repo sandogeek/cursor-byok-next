@@ -57,10 +57,13 @@ fn native(registry: &mut Registry) {
 }
 
 /// The model picker's own settings, as the settings screen shows them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
 pub struct ModelsState {
     /// The context-size preset Cursor preselects for local models.
     pub default_context: backend::ContextPreset,
+    /// The configured BYOK model id (`custom:<provider>/<model>`) used for
+    /// local Auto-Review classification, or `null` when disabled.
+    pub auto_review_model: Option<String>,
 }
 
 /// Model picker settings shared with the local loop.
@@ -72,10 +75,20 @@ pub struct Models {
     settings: Arc<backend::catalog::CatalogSettings>,
 }
 
+impl Models {
+    fn state_from(settings: &backend::catalog::CatalogSettings) -> ModelsState {
+        ModelsState {
+            default_context: settings.default_context(),
+            auto_review_model: settings.auto_review_model(),
+        }
+    }
+}
+
 impl std::fmt::Debug for Models {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Models")
             .field("default_context", &self.settings.default_context())
+            .field("auto_review_model", &self.settings.auto_review_model())
             .finish()
     }
 }
@@ -89,16 +102,14 @@ impl Models {
         })
     }
 
-    /// The saved preset.
+    /// The saved picker and Auto-Review model settings.
     #[expect(
         clippy::unused_async,
         clippy::unused_async_trait_impl,
         reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
     )]
     pub async fn snapshot(this: Instance<Self>) -> ModelsState {
-        this.with(|models| ModelsState {
-            default_context: models.settings.default_context(),
-        })
+        this.with(|models| Self::state_from(&models.settings))
     }
 
     /// Remembers the preset Cursor preselects. The catalog handlers read the
@@ -112,9 +123,21 @@ impl Models {
         blocking(move || worker.set_default_context(preset))
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
-        Ok(ModelsState {
-            default_context: settings.default_context(),
-        })
+        Ok(Self::state_from(&settings))
+    }
+
+    /// Sets the BYOK model used for local Auto-Review classification, or `null`
+    /// to disable local Auto-Review and forward upstream.
+    pub async fn set_auto_review_model(
+        this: Instance<Self>,
+        model_id: Option<String>,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_auto_review_model(model_id))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
     }
 }
 

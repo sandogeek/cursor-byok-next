@@ -89,6 +89,8 @@ const desktop = {
 const models = {
   snapshot: () => host.call<ModelsState>("models.snapshot"),
   setDefaultContext: (preset: string) => host.call<ModelsState>("models.setDefaultContext", { preset }),
+  setAutoReviewModel: (modelId: string | null) =>
+    host.call<ModelsState>("models.setAutoReviewModel", { modelId }),
 };
 const providers = {
   snapshot: () => host.call<ProvidersSnapshot>("providers.snapshot"),

@@ -10,7 +10,7 @@ use futures_util::{StreamExt, future::Shared};
 use parking_lot::Mutex;
 use prost::Message;
 use tokio::{
-    sync::{Mutex as AsyncMutex, Notify, mpsc},
+    sync::{Mutex as AsyncMutex, Notify, mpsc, watch},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -71,6 +71,7 @@ pub(crate) struct InferenceService {
     providers: ProviderStore,
     knowledge: KnowledgeService,
     calls: CallStore,
+    auto_review_model: watch::Receiver<Option<String>>,
 }
 
 type RouteDecision = Shared<tokio::sync::oneshot::Receiver<Result<InferenceRoute, Arc<Error>>>>;
@@ -193,14 +194,29 @@ struct ServeContext {
     conversation_id: String,
     model_id: String,
     model: Option<LocalModel>,
+    auto_review_active: bool,
     knowledge: KnowledgeService,
     state: Arc<Mutex<HashMap<String, InferenceRoute>>>,
     run: Weak<Run>,
 }
 
 impl InferenceService {
-    /// The service over custom providers, the rule store and the call log.
+    /// The service over custom providers, the rule store and the call log,
+    /// with local Auto-Review classification disabled.
+    #[cfg(test)]
     pub fn new(providers: ProviderStore, knowledge: KnowledgeService, calls: CallStore) -> Self {
+        let (_, auto_review_model) = watch::channel(None);
+        Self::with_auto_review(providers, knowledge, calls, auto_review_model)
+    }
+
+    /// The service over custom providers, the rule store, the call log, and a
+    /// live subscription to the selected local Auto-Review model id.
+    pub fn with_auto_review(
+        providers: ProviderStore,
+        knowledge: KnowledgeService,
+        calls: CallStore,
+        auto_review_model: watch::Receiver<Option<String>>,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::default(),
@@ -208,6 +224,7 @@ impl InferenceService {
             providers,
             knowledge,
             calls,
+            auto_review_model,
         }
     }
 
@@ -358,9 +375,15 @@ impl InferenceService {
         let model_id = model_id.as_str();
         let local = configured.is_some() || model_id.starts_with(CUSTOM_MODEL_ID_PREFIX);
         let route = if local {
+            let auto_review_active = self
+                .auto_review_model
+                .borrow()
+                .as_deref()
+                .is_some_and(|id| self.providers.model(id).is_some());
             tracing::info!(
                 request_id,
                 model_id,
+                auto_review_active,
                 "routing Cursor RunInference to BYOK provider"
             );
             let (sender, receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
@@ -378,6 +401,7 @@ impl InferenceService {
                         model_id: model.model_id,
                         provider_type: model.provider_type,
                     }),
+                    auto_review_active,
                     knowledge: self.knowledge.clone(),
                     state: Arc::clone(&self.state),
                     run: Arc::downgrade(&run),
@@ -646,6 +670,7 @@ async fn serve(
         conversation_id,
         model_id,
         model,
+        auto_review_active,
         knowledge,
         state,
         run,
@@ -659,6 +684,7 @@ async fn serve(
         model_id: &model_id,
         models: &models,
         model: model.as_ref(),
+        auto_review_active,
     };
     let mut loop_state = LoopState {
         output: Arc::clone(&output),
@@ -947,6 +973,7 @@ struct RunSetup<'a> {
     model_id: &'a str,
     models: &'a [CatalogModel],
     model: Option<&'a LocalModel>,
+    auto_review_active: bool,
 }
 
 impl RunSetup<'_> {
@@ -1083,6 +1110,9 @@ impl RunSetup<'_> {
                 request,
             )),
             feature_flags: run_ready::prompt_feature_flags(),
+            smart_mode_classifier_mode: self.auto_review_active.then_some(true),
+            smart_mode_classifier_shadow_mode: self.auto_review_active.then_some(false),
+            smart_mode_classifier_invoked_files: self.auto_review_active.then_some(true),
             // `is_composer_matterhorn` and the rest of the Composer family bits
             // are left to `Default` (false) on purpose; see the doc comment on
             // this method and `docs/protocol/cursor-prompt-model-metadata.md` §9.
