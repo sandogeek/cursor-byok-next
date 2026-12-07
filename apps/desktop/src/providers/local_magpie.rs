@@ -833,6 +833,10 @@ struct MagpieProvider {
     gemini: String,
     #[serde(default)]
     decide: String,
+    /// The model ids this provider answers decision (System One) requests for,
+    /// as Magpie's `providers-state.json` lists them.
+    #[serde(default)]
+    deciders: Vec<String>,
     #[serde(default, rename = "baseAPI")]
     base_api: Option<String>,
     #[serde(default)]
@@ -1134,6 +1138,19 @@ fn protocol_from_name(raw: &str) -> Option<ProtocolKind> {
 }
 
 fn resolve_model_protocol(provider: &MagpieProvider, model: &MagpieModel) -> ProtocolKind {
+    // A model Magpie lists among the provider's deciders answers the decision
+    // (System One) endpoint, so it is not a chat model even when the provider
+    // otherwise speaks `chat`. Without this the model would be called through
+    // `/chat/completions`, and the Auto-Review picker would rank it last.
+    let model_id = model.id.trim();
+    if !model_id.is_empty()
+        && provider
+            .deciders
+            .iter()
+            .any(|decider| decider.trim() == model_id)
+    {
+        return ProtocolKind::SystemOne;
+    }
     if let Some(explicit) = model.api.as_deref().and_then(protocol_from_name) {
         return explicit;
     }
@@ -1344,6 +1361,50 @@ mod tests {
         let claude = &parsed.models[3];
         assert_eq!(claude.protocol, Some(ProtocolKind::Anthropic));
         assert_eq!(claude.price.as_ref().unwrap().cache_write_1h, Some(8.0));
+    }
+
+    #[test]
+    fn marks_magpie_deciders_as_system_one_even_when_the_provider_speaks_chat() {
+        // Mirror the real `openrouter` provider: it speaks chat and also lists
+        // decision models under `deciders`; those models carry no `api`/`kind`,
+        // so only the `deciders` membership tells them apart from chat models.
+        let state = r#"{"version":"1","providers":{"providers":[
+            {
+                "id": "openrouter",
+                "name": "OpenRouter",
+                "ready": true,
+                "chat": "https://openrouter.ai/api/v1",
+                "decide": "https://openrouter.ai/api/v1",
+                "speaks": ["chat", "anthropic"],
+                "deciders": ["perplexity/pplx-decider-v1.3:free", "typesafe/jev-1.14"],
+                "models": [
+                    { "id": "perplexity/pplx-decider-v1.3:free", "on": true },
+                    { "id": "typesafe/jev-1.14", "on": true },
+                    { "id": "nvidia/nemotron-3.5-lightning:free", "on": true }
+                ]
+            }
+        ]}}"#;
+        let parsed = parse_providers_state(state).unwrap();
+        let protocol = |id: &str| {
+            parsed
+                .models
+                .iter()
+                .find(|model| model.id == id)
+                .and_then(|model| model.protocol)
+        };
+        assert_eq!(
+            protocol("openrouter/perplexity/pplx-decider-v1.3:free"),
+            Some(ProtocolKind::SystemOne)
+        );
+        assert_eq!(
+            protocol("openrouter/typesafe/jev-1.14"),
+            Some(ProtocolKind::SystemOne)
+        );
+        assert_eq!(
+            protocol("openrouter/nvidia/nemotron-3.5-lightning:free"),
+            Some(ProtocolKind::OpenAiChat),
+            "a model outside `deciders` stays on the provider's chat protocol"
+        );
     }
 
     #[test]
