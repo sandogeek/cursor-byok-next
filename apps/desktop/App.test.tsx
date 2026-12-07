@@ -1430,6 +1430,52 @@ test("Windows 与 Linux 关闭窗口隐藏到托盘且可重新打开", async ()
   }
 });
 
+test("macOS 收到系统 reopen 时从隐藏或最小化恢复窗口且只同步一次 Dock 状态", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  expect(calls).toEqual([]);
+
+  await app.host.send("window.minimize", {});
+  expect(app.window("main").state()?.minimized).toBe(true);
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(app.window("main").state()?.minimized).toBe(false);
+  expect(calls).toEqual([]);
+
+  await app.window("main").pressClose();
+  expect(app.window("main").state()?.visible).toBe(false);
+  expect(calls).toEqual(["window:closed"]);
+
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(calls).toEqual(["window:closed", "window:open"]);
+});
+
+test("静默启动时收到系统 reopen 会显示主窗口并只同步一次 Dock 状态", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  setup.host.handlers["desktop.snapshot"] = () => ({ showDockIcon: true, silentStart: true });
+  const app = await open("./test-fixtures/App.tsx", setup);
+  expect(app.window("main").state()?.visible).toBe(false);
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(calls).toEqual(["window:open"]);
+});
+
+test("Windows 与 Linux 关闭窗口后收到系统 reopen 会重新显示窗口", async () => {
+  for (const os of ["windows", "linux"] as const) {
+    const app = await open("./test-fixtures/App.tsx", {
+      ...options({ ...ready, platform: os }),
+      platform: os,
+    });
+    expect(app.window("main").state()?.visible).toBe(true);
+    await app.window("main").pressClose();
+    expect(app.window("main").state()?.visible).toBe(false);
+    await app.reopen();
+    expect(app.window("main").state()?.visible).toBe(true);
+  }
+});
+
 test("添加自定义供应商时空表单可直接关闭，已输入内容关闭前需确认", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));

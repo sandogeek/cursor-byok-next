@@ -210,9 +210,6 @@ impl From<&desktop::DesktopSettings> for DesktopState {
 struct DesktopInner {
     settings: parking_lot::Mutex<desktop::DesktopSettings>,
     window_presence: parking_lot::Mutex<WindowPresence>,
-    /// The Dock policy last applied to `AppKit` (or assumed at launch);
-    /// avoids redundant main-thread calls when the effective policy is unchanged.
-    dock_applied: parking_lot::Mutex<Option<desktop::DockIcon>>,
     /// Serializes `AppKit` Dock policy transitions across concurrent calls.
     dock_sync: tokio::sync::Mutex<()>,
     /// The appearance last handed to `AppKit`; `None` before any was. Asking
@@ -244,7 +241,6 @@ impl Desktop {
             inner: Arc::new(DesktopInner {
                 settings: parking_lot::Mutex::new(settings),
                 window_presence: parking_lot::Mutex::new(initial_presence),
-                dock_applied: parking_lot::Mutex::new(None),
                 dock_sync: tokio::sync::Mutex::new(()),
                 applied: parking_lot::Mutex::new(None),
             }),
@@ -271,13 +267,8 @@ impl Desktop {
         let preference = inner.settings.lock().dock_icon();
         let presence = *inner.window_presence.lock();
         let effective = presence.dock_icon(preference);
-        if effective == desktop::DockIcon::Hidden {
-            match desktop::set_dock_icon(effective).await {
-                Ok(()) => *inner.dock_applied.lock() = Some(effective),
-                Err(error) => tracing::warn!(%error, "could not restore the Dock icon setting"),
-            }
-        } else {
-            *inner.dock_applied.lock() = Some(effective);
+        if let Err(error) = desktop::set_dock_icon(effective, presence).await {
+            tracing::warn!(%error, "could not restore the Dock icon setting");
         }
     }
 
@@ -297,14 +288,9 @@ impl Desktop {
         };
         let inner = this.with(|desktop| Arc::clone(&desktop.inner));
         let _sync = inner.dock_sync.lock().await;
-        let previous = inner.settings.lock().dock_icon();
         let presence = *inner.window_presence.lock();
         let effective = presence.dock_icon(requested);
-        let previous_applied = *inner.dock_applied.lock();
-        let changed = previous_applied != Some(effective);
-        if changed {
-            desktop::set_dock_icon(effective).await?;
-        }
+        let transition = desktop::set_dock_icon(effective, presence).await?;
         let saved = {
             let mut settings = inner.settings.lock();
             settings
@@ -312,19 +298,14 @@ impl Desktop {
                 .map(|()| DesktopState::from(&*settings))
         };
         match saved {
-            Ok(state) => {
-                *inner.dock_applied.lock() = Some(effective);
-                Ok(state)
-            }
+            Ok(state) => Ok(state),
             Err(error) => {
-                // `AppKit` already accepted the change; put the previous state back
+                // `AppKit` already changed policy; put the previous state back
                 // rather than leaving the window out of sync with the file.
-                if changed {
-                    let rollback_target =
-                        previous_applied.unwrap_or_else(|| presence.dock_icon(previous));
-                    if let Err(rollback) = desktop::set_dock_icon(rollback_target).await {
-                        tracing::error!(%rollback, "could not roll back the Dock icon setting");
-                    }
+                if let desktop::DockPolicyTransition::Changed(previous) = transition
+                    && let Err(rollback) = desktop::set_dock_icon(previous, presence).await
+                {
+                    tracing::error!(%rollback, "could not roll back the Dock icon setting");
                 }
                 Err(error)
             }
@@ -367,11 +348,7 @@ impl Desktop {
         let latest = *inner.window_presence.lock();
         let preference = inner.settings.lock().dock_icon();
         let effective = latest.dock_icon(preference);
-        if *inner.dock_applied.lock() == Some(effective) {
-            return Ok(());
-        }
-        desktop::set_dock_icon(effective).await?;
-        *inner.dock_applied.lock() = Some(effective);
+        let _ = desktop::set_dock_icon(effective, latest).await?;
         Ok(())
     }
 

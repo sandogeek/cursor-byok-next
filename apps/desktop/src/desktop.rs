@@ -215,6 +215,15 @@ impl DesktopSettings {
     }
 }
 
+/// Result of applying a Dock visibility policy on the platform's main thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockPolicyTransition {
+    /// The platform already held the requested policy.
+    Unchanged,
+    /// The platform switched from the contained previous policy.
+    Changed(DockIcon),
+}
+
 /// Applies a Dock choice on the platform's main thread.
 ///
 /// # Errors
@@ -222,8 +231,11 @@ impl DesktopSettings {
 /// Fails on macOS when `AppKit` refuses the change or the main thread is
 /// unavailable; other platforms accept every choice.
 #[cfg(target_os = "macos")]
-pub async fn set_dock_icon(dock_icon: DockIcon) -> Result<()> {
-    platform::set_dock_icon(dock_icon).await
+pub async fn set_dock_icon(
+    dock_icon: DockIcon,
+    presence: WindowPresence,
+) -> Result<DockPolicyTransition> {
+    platform::set_dock_icon(dock_icon, presence).await
 }
 
 /// Applies a Dock choice. Every platform without `AppKit` accepts all of them,
@@ -237,8 +249,11 @@ pub async fn set_dock_icon(dock_icon: DockIcon) -> Result<()> {
     clippy::unused_async,
     reason = "the TSX binding has one signature on every platform; only macOS needs the main-thread round trip"
 )]
-pub async fn set_dock_icon(dock_icon: DockIcon) -> Result<()> {
-    platform::set_dock_icon(dock_icon)
+pub async fn set_dock_icon(
+    dock_icon: DockIcon,
+    presence: WindowPresence,
+) -> Result<DockPolicyTransition> {
+    platform::set_dock_icon(dock_icon, presence)
 }
 
 /// Applies the app's appearance to the native window chrome.
@@ -283,20 +298,51 @@ mod platform {
         NSApplicationActivationPolicy,
     };
 
-    use super::{AppAppearance, DockIcon};
+    use super::{AppAppearance, DockIcon, DockPolicyTransition, WindowPresence};
     use crate::error::{Error, Result};
 
-    pub async fn set_dock_icon(dock_icon: DockIcon) -> Result<()> {
+    fn policy_for(dock_icon: DockIcon) -> NSApplicationActivationPolicy {
+        match dock_icon {
+            DockIcon::Visible => NSApplicationActivationPolicy::Regular,
+            DockIcon::Hidden => NSApplicationActivationPolicy::Accessory,
+        }
+    }
+
+    fn dock_icon_for(policy: NSApplicationActivationPolicy) -> DockIcon {
+        if policy == NSApplicationActivationPolicy::Regular {
+            DockIcon::Visible
+        } else {
+            DockIcon::Hidden
+        }
+    }
+
+    pub async fn set_dock_icon(
+        dock_icon: DockIcon,
+        presence: WindowPresence,
+    ) -> Result<DockPolicyTransition> {
         run_on_main_thread(move || {
             let main_thread = MainThreadMarker::new()
                 .ok_or_else(|| Error::Runtime("AppKit must run on the main thread".into()))?;
             let application = NSApplication::sharedApplication(main_thread);
-            let policy = match dock_icon {
-                DockIcon::Visible => NSApplicationActivationPolicy::Regular,
-                DockIcon::Hidden => NSApplicationActivationPolicy::Accessory,
-            };
-            if application.setActivationPolicy(policy) {
-                Ok(())
+            let current_policy = application.activationPolicy();
+            let target_policy = policy_for(dock_icon);
+            if current_policy == target_policy {
+                return Ok(DockPolicyTransition::Unchanged);
+            }
+            let was_active = application.isActive();
+            if dock_icon == DockIcon::Hidden && presence == WindowPresence::Closed && was_active {
+                // Yield foreground status before switching to Accessory when no
+                // window remains open so macOS drops the Dock icon and menu bar
+                // cleanly without setting `NSApplication.isHidden`.
+                application.deactivate();
+            }
+            if application.setActivationPolicy(target_policy)
+                || application.activationPolicy() == target_policy
+            {
+                if presence == WindowPresence::Open && was_active {
+                    application.activate();
+                }
+                Ok(DockPolicyTransition::Changed(dock_icon_for(current_policy)))
             } else {
                 Err(Error::Runtime(
                     "macOS could not change the Dock icon visibility".into(),
@@ -333,15 +379,18 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::{AppAppearance, DockIcon};
+    use super::{AppAppearance, DockIcon, DockPolicyTransition, WindowPresence};
     use crate::error::Result;
 
     #[expect(
         clippy::unnecessary_wraps,
         reason = "the macOS path can fail, and the exported function has one signature on every platform"
     )]
-    pub(super) fn set_dock_icon(_dock_icon: DockIcon) -> Result<()> {
-        Ok(())
+    pub(super) fn set_dock_icon(
+        _dock_icon: DockIcon,
+        _presence: WindowPresence,
+    ) -> Result<DockPolicyTransition> {
+        Ok(DockPolicyTransition::Unchanged)
     }
 
     #[expect(

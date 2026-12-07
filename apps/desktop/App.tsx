@@ -43,8 +43,8 @@ void Promise.all([
       onWindow={(value) => { mainWindow = value; }}
     />
   ));
-  if (!silentStart) mainWindow?.focus();
   if (platform.os === "macos" && !development) await desktop.restore();
+  if (!silentStart) mainWindow?.focus();
   // A packaged app checks its signed manifest once at launch; a development
   // run resolves `null` without a request, so this costs nothing in `nsh run`.
   if (!development) void checkForUpdates();
