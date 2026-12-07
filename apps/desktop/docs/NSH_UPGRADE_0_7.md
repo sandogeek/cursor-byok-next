@@ -45,16 +45,16 @@ if (platform.desktop && props.silentStart) window.hide();
 
 为什么必须在渲染期同步调用：`nsh-js` 的 `WindowRef.hide()` 在隐式首窗口尚未打开时，把请求暂存进 `pending.requests`，`finish_implicit` 在 `OpenWindow` 之后立刻下发。所以窗口不会先显示再隐藏，没有闪现。
 
-同一段里的 Dock 图标联动 effect 原本靠“普通启动初始隐藏、mount 后 `focus()` 才显示”来跳过首次状态报告（`wasOpen === undefined` 分支）。该前提在 v2 下不成立，改为 `wasOpen = !props.silentStart`：
+同一段里的 Dock 图标联动 effect 原本靠“普通启动初始隐藏、mount 后 `focus()` 才显示”来跳过首次状态报告（`wasOpen === undefined` 分支）。在窗口模型 v2 下，`open_window()` 在等待首帧（`first_frame`）期间仍会先报告一次 `visible: false` 的初始 `WindowState`，若把 `wasOpen` 直接设成 `!silentStart`，普通启动会在首帧前误发一次 `window:closed`。因此保留 `wasOpen = silentStart ? false : undefined`，并在 `!open && !silentStart` 且 `wasOpen === undefined` 时等待首次显示后再开始追踪开闭切换：
 
-| 启动方式 | `wasOpen` 初值 | 首次状态 | 是否同步 Dock | 之后 |
+| 启动方式 | `wasOpen` 初值 | 首帧前初始状态 | 是否同步 Dock | 之后 |
 |---|---|---|---|---|
-| 普通启动 | `true` | `visible: true` | 否（与初值相同） | 关闭 → `closed`，托盘打开 → `open` |
-| 静默启动 | `false` | `visible: false` | 否（与初值相同） | 托盘打开 → `open` |
+| 普通启动 | `undefined` | `visible: false`（跳过）→ `visible: true`（置 `wasOpen = true`） | 否 | 关闭 → `closed`，托盘 / Dock `reopen` → `open` |
+| 静默启动 | `false` | `visible: false` | 否（与初值相同） | 托盘 / Dock `reopen` → `open` |
 
-与改动前对外行为逐项一致，由原有测试覆盖：`静默启动时初始隐藏窗口并在托盘打开后恢复 Dock 状态`（断言恰好一次 `window:open`）、`macOS 关闭最后一个窗口时自动隐藏 Dock 图标，最小化保留且重开恢复`、`Windows 与 Linux 关闭窗口隐藏到托盘且可重新打开`。
+同时，0.7 窗口模型 v2 中 `nsh-platform-macos` 的 `applicationShouldHandleReopen:hasVisibleWindows:` 不再自动取消最小化或显示主窗口，而是只向根派发 `WindowEvent::Reopen`（对应 TSX 的 `Application.on("reopen")`）。`Cursor.tsx` 需显式注册 `Application.on("reopen", reopen)`（开发模式注册 `() => window.focus()`），使点击 Dock 栏图标与托盘点击、Windows/Linux 二次启动共用同一重开路径；`reopen()` 在调用 `setPresence(true)` 时先更新 `wasOpen = true`，避免随后的 `window.state()` `effect` 重复触发 `window:open`。
 
-`App.tsx` 的 `if (!desktopState.silentStart) mainWindow?.focus();` 保留：0.7 下它才是普通启动时显示窗口的动作（0.6.1 下只是把已隐藏的窗口 `focus()`，语义相同）。
+`App.tsx` 先在 macOS 非开发模式下 `await desktop.restore()`，再在 `!silentStart` 时调用 `mainWindow?.focus()`，确保静默启动在主窗口尝试聚焦之前已完成 `Accessory` 策略同步。
 
 ### 2.3 必须保持的不变量
 
@@ -66,6 +66,7 @@ if (platform.desktop && props.silentStart) window.hide();
 | 0.7 变化 | 本应用 | 结论 |
 |---|---|---|
 | `<Window>` / `Window.open` 的窗口不再随主窗口关闭；Rust desktop root 必须声明 `window()` | 本应用是 TSX 根（`mount(() => <Cursor/>)`），plain root 仍得到隐式 `main` 窗口；只用一个窗口 | 不受影响 |
+| `applicationShouldHandleReopen` 不再自动显示主窗口（只触发 `Application.on("reopen")`） | `Cursor.tsx` 仅绑了 `Tray.set` 未订阅 `Application.on("reopen")`，导致 0.7.2 后点击 Dock 图标无响应 | **已修**，见 §2.2 |
 | `application.quitMode` 默认 `platform`（macOS 关最后一个窗口继续运行，Win/Linux 退出） | 本应用 `closeOnPress: false` + `closePress → hide()`，从不真正关闭窗口；托盘菜单用 `{ role: "quit" }` | 不受影响 |
 | `Speech` 移到 `nsh-extra` | 未使用 | 不受影响 |
 | `Clipboard.writeText` / `write` 用返回值报告结果：`"written" \| "failed" \| "requested"`，不再静默 | 三处复制（CA 命令、数据目录路径、调用详情）都只 `await` 后无条件显示“已复制” | **已修**，见 §3.1 |

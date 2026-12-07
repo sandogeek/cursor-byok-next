@@ -8,9 +8,14 @@ import type {
   DetectionView,
   FetchedModelView,
   HarnessState,
+  ImageGenPatch,
+  ImageGenState,
+  ModelsState,
   ProtocolKind,
   ProviderModelView,
   ProvidersSnapshot,
+  WebToolsPatch,
+  WebToolsState,
 } from "cursor-byok-next/native";
 
 const missing: HarnessState = {
@@ -147,7 +152,41 @@ function options(
   let log = records;
   let showDockIcon = true;
   let silentStart = false;
-  let models = { defaultContext: "200k" as const };
+  let models: ModelsState = { defaultContext: "200k", autoReviewModel: null };
+  let webTools: WebToolsState = {
+    searchMode: "local",
+    searchProviders: [
+      { kind: "byok-model", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "duckduckgo", enabled: true, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "andi", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "grok", enabled: false, hasApiKey: false, maskedApiKey: "", grokProtocol: "responses", grokXSearch: false },
+      { kind: "exa", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "tavily", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "brave", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "jina", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+      { kind: "firecrawl", enabled: false, hasApiKey: false, maskedApiKey: "", grokXSearch: false },
+    ],
+    searchParallel: false,
+    searchMaxResults: 10,
+    fetchMode: "local",
+    fetchProvider: "builtin",
+    fetchAndiHasKey: false,
+    fetchAndiMaskedKey: "",
+    fetchJinaHasKey: false,
+    fetchJinaMaskedKey: "",
+    fetchFirecrawlHasKey: false,
+    fetchFirecrawlMaskedKey: "",
+  };
+  let imageGen: ImageGenState = {
+    mode: "upstream",
+    protocol: "openai-images",
+    credentialSource: "provider",
+    providerId: null,
+    model: null,
+    baseUrl: null,
+    hasApiKey: false,
+    maskedApiKey: "",
+  };
   let providerList: CustomProviderView[] = initialProviders.map((p) => ({
     ...p,
     keys: p.keys.map((k) => ({ ...k })),
@@ -200,8 +239,86 @@ function options(
         "models.snapshot": () => models,
         "models.setDefaultContext": ({ preset }: { preset: string }) => {
           calls.push(`context:${preset}`);
-          models = { defaultContext: preset as typeof models.defaultContext };
+          models = { ...models, defaultContext: preset as ModelsState["defaultContext"] };
           return models;
+        },
+        "models.setAutoReviewModel": ({ modelId }: { modelId: string | null }) => {
+          calls.push(`auto-review:${modelId ?? "off"}`);
+          models = { ...models, autoReviewModel: modelId };
+          return models;
+        },
+        "webTools.snapshot": () => webTools,
+        "webTools.update": ({ patch }: { patch: WebToolsPatch }) => {
+          calls.push(`web-tools:${patch.searchMode}:${patch.fetchMode}:${patch.fetchProvider}`);
+          webTools = {
+            ...webTools,
+            searchMode: patch.searchMode,
+            searchParallel: patch.searchParallel,
+            searchMaxResults: patch.searchMaxResults,
+            fetchMode: patch.fetchMode,
+            fetchProvider: patch.fetchProvider,
+            searchProviders: webTools.searchProviders.map((existing) => {
+              const incoming = patch.searchProviders.find((item) => item.kind === existing.kind);
+              if (!incoming) return existing;
+              const nextHasKey = incoming.apiKey === ""
+                ? false
+                : incoming.apiKey
+                  ? true
+                  : existing.hasApiKey;
+              return {
+                ...existing,
+                enabled: incoming.enabled,
+                hasApiKey: nextHasKey,
+                maskedApiKey: incoming.apiKey ? maskTestSecret(incoming.apiKey) : nextHasKey ? existing.maskedApiKey : "",
+                baseUrl: incoming.baseUrl ?? null,
+                modelId: incoming.modelId ?? null,
+                grokProtocol: incoming.grokProtocol ?? existing.grokProtocol ?? null,
+                grokXSearch: incoming.grokXSearch ?? existing.grokXSearch,
+              };
+            }),
+            fetchAndiHasKey: patch.fetchAndiApiKey === ""
+              ? false
+              : patch.fetchAndiApiKey
+                ? true
+                : webTools.fetchAndiHasKey,
+            fetchAndiBaseUrl: patch.fetchAndiBaseUrl ?? null,
+            fetchJinaHasKey: patch.fetchJinaApiKey === ""
+              ? false
+              : patch.fetchJinaApiKey
+                ? true
+                : webTools.fetchJinaHasKey,
+            fetchFirecrawlHasKey: patch.fetchFirecrawlApiKey === ""
+              ? false
+              : patch.fetchFirecrawlApiKey
+                ? true
+                : webTools.fetchFirecrawlHasKey,
+            fetchFirecrawlBaseUrl: patch.fetchFirecrawlBaseUrl ?? null,
+          };
+          return webTools;
+        },
+        "imageGen.snapshot": () => imageGen,
+        "imageGen.update": ({ patch }: { patch: ImageGenPatch }) => {
+          calls.push(`image-gen:${patch.mode}:${patch.protocol}:${patch.credentialSource}`);
+          const nextHasKey = patch.apiKey === ""
+            ? false
+            : patch.apiKey
+              ? true
+              : imageGen.hasApiKey;
+          imageGen = {
+            mode: patch.mode,
+            protocol: patch.protocol,
+            credentialSource: patch.credentialSource,
+            providerId: patch.providerId ?? null,
+            model: patch.model ?? null,
+            baseUrl: patch.baseUrl ?? null,
+            hasApiKey: nextHasKey,
+            maskedApiKey: patch.apiKey
+              ? maskTestSecret(patch.apiKey)
+              : nextHasKey
+                ? imageGen.maskedApiKey
+                : "",
+          };
+          return imageGen;
         },
         "calls.snapshot": () => log,
         "calls.overview": () => sampleOverview,
@@ -761,6 +878,107 @@ test("默认上下文档位保存失败时显示错误并保留已确认值", as
   expect(app.texts()).toContain("200K");
 });
 
+test("系统设置页支持选择可用的 Auto-Review 模型并切回关闭", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "aihub",
+      name: "aihub",
+      kind: "custom",
+      baseUrl: "https://aihub.dog/v1",
+      host: "aihub.dog",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "gpt-4o-mini",
+          displayName: "GPT-4o Mini",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "disabled-model",
+          displayName: "Disabled Model",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: false,
+        },
+      ],
+    },
+    {
+      id: "nokey",
+      name: "nokey",
+      kind: "custom",
+      baseUrl: "https://nokey.test/v1",
+      host: "nokey.test",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k2", label: "停用密钥", maskedSecret: "sk-2...efgh", enabled: false }],
+      models: [
+        {
+          id: "orphan",
+          displayName: "Orphan Model",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  expect(app.texts()).toContain("Auto-Review");
+  expect(app.texts()).toContain("分类器模型");
+  expect(app.texts()).toContain("关闭（转发官方）");
+
+  await app.press("id:settings-auto-review-model");
+  expect(app.texts()).not.toContain("Disabled Model · aihub");
+  expect(app.texts()).not.toContain("Orphan Model · nokey");
+  await app.press("GPT-4o Mini · aihub");
+  expect(calls).toEqual(["auto-review:custom:aihub/gpt-4o-mini"]);
+  expect(app.texts()).toContain("GPT-4o Mini · aihub");
+
+  await app.press("id:settings-auto-review-model");
+  await app.press("关闭（转发官方）");
+  expect(calls).toEqual(["auto-review:custom:aihub/gpt-4o-mini", "auto-review:off"]);
+  expect(app.texts()).toContain("关闭（转发官方）");
+});
+
+test("已保存的 Auto-Review 模型不可用时在设置页展示警告", async () => {
+  const setup = options(ready);
+  setup.host.handlers["models.snapshot"] = () => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: "custom:removed/model",
+  });
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  expect(app.texts()).toContain("custom:removed/model (不可用)");
+  expect(app.texts()).toContain("当前保存的模型已禁用或缺少可用密钥，Auto-Review 将默认拒绝自动执行，请改选模型或设为关闭。");
+});
+
 test("系统设置页保存端口与清理存储都走真实边界", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(ready, calls, recordedCalls));
@@ -1244,6 +1462,52 @@ test("Windows 与 Linux 关闭窗口隐藏到托盘且可重新打开", async ()
     await app.window("main").pressClose();
     expect(app.window("main").state()?.visible).toBe(false);
     await app.host.send("tray.open", {});
+    expect(app.window("main").state()?.visible).toBe(true);
+  }
+});
+
+test("macOS 收到系统 reopen 时从隐藏或最小化恢复窗口且只同步一次 Dock 状态", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  expect(calls).toEqual([]);
+
+  await app.host.send("window.minimize", {});
+  expect(app.window("main").state()?.minimized).toBe(true);
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(app.window("main").state()?.minimized).toBe(false);
+  expect(calls).toEqual([]);
+
+  await app.window("main").pressClose();
+  expect(app.window("main").state()?.visible).toBe(false);
+  expect(calls).toEqual(["window:closed"]);
+
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(calls).toEqual(["window:closed", "window:open"]);
+});
+
+test("静默启动时收到系统 reopen 会显示主窗口并只同步一次 Dock 状态", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  setup.host.handlers["desktop.snapshot"] = () => ({ showDockIcon: true, silentStart: true });
+  const app = await open("./test-fixtures/App.tsx", setup);
+  expect(app.window("main").state()?.visible).toBe(false);
+  await app.reopen();
+  expect(app.window("main").state()?.visible).toBe(true);
+  expect(calls).toEqual(["window:open"]);
+});
+
+test("Windows 与 Linux 关闭窗口后收到系统 reopen 会重新显示窗口", async () => {
+  for (const os of ["windows", "linux"] as const) {
+    const app = await open("./test-fixtures/App.tsx", {
+      ...options({ ...ready, platform: os }),
+      platform: os,
+    });
+    expect(app.window("main").state()?.visible).toBe(true);
+    await app.window("main").pressClose();
+    expect(app.window("main").state()?.visible).toBe(false);
+    await app.reopen();
     expect(app.window("main").state()?.visible).toBe(true);
   }
 });
@@ -1861,4 +2125,298 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   await app.waitUntil(() => app.texts().includes("已同步"));
   await app.press("id:provider-switch-local-magpie");
   await app.waitUntil(() => app.texts().includes("已关闭的供应商 1"));
+});
+
+test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模型原生搜索）", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("联网工具"));
+  expect(app.texts()).toContain("本地执行 · DuckDuckGo · 最多 10 条结果");
+  expect(app.texts()).toContain("本地执行 · 内置抓取（HTML → Markdown）");
+
+  await app.press("id:settings-web-search-configure");
+  await app.waitUntil(() => app.texts().includes("配置联网工具"));
+
+  const searchTabNode = app.accessibility("id:web-tools-tab-search");
+  const fetchTabNode = app.accessibility("id:web-tools-tab-fetch");
+  expect(searchTabNode?.role).toBe("tab");
+  expect(searchTabNode?.selected).toBe(true);
+  expect(fetchTabNode?.role).toBe("tab");
+  expect(fetchTabNode?.selected).toBe(false);
+
+  const searchTabLayout = app.layout("id:web-tools-tab-search");
+  const fetchTabLayout = app.layout("id:web-tools-tab-fetch");
+  expect(searchTabLayout).not.toBeNull();
+  expect(fetchTabLayout).not.toBeNull();
+  if (searchTabLayout && fetchTabLayout) {
+    expect(Math.abs(searchTabLayout.width - fetchTabLayout.width)).toBeLessThanOrEqual(2);
+    expect(searchTabLayout.width).toBeGreaterThan(200);
+  }
+
+  await app.press("id:web-search-provider-byok-model");
+  await app.press("id:web-search-provider-andi");
+  expect(app.shows("id:web-search-key-andi")).toBe(true);
+  expect(app.shows("id:web-search-base-url-andi")).toBe(true);
+
+  await app.press("id:web-search-provider-grok");
+  expect(app.shows("id:web-search-key-grok")).toBe(true);
+  expect(app.shows("id:web-search-base-url-grok")).toBe(true);
+  expect(app.shows("id:web-search-grok-model")).toBe(true);
+  expect(app.shows("id:web-search-grok-x-search")).toBe(true);
+
+  await app.press("id:web-search-grok-protocol-chat-completions");
+  expect(app.shows("id:web-search-grok-x-search")).toBe(false);
+  await app.press("id:web-search-grok-protocol-responses");
+  expect(app.shows("id:web-search-grok-x-search")).toBe(true);
+
+  await app.press("id:web-search-parallel");
+  await app.press("id:web-tools-tab-fetch");
+  await app.waitUntil(() => app.texts().includes("Jina Reader"));
+
+  expect(app.accessibility("id:web-tools-tab-search")?.selected).toBe(false);
+  expect(app.accessibility("id:web-tools-tab-fetch")?.selected).toBe(true);
+  expect(app.count("role:alertdialog >> role:switch")).toBe(0);
+  expect(app.count("role:alertdialog >> role:radiogroup >> role:radio")).toBe(4);
+  expect(app.accessibility("id:web-fetch-provider-builtin")?.role).toBe("radio");
+  expect(app.accessibility("id:web-fetch-provider-builtin")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-andi")?.role).toBe("radio");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.role).toBe("radio");
+  expect(app.accessibility("id:web-fetch-provider-firecrawl")?.role).toBe("radio");
+
+  await app.press("id:web-fetch-provider-andi");
+  expect(app.accessibility("id:web-fetch-provider-andi")?.checked).toBe("true");
+  expect(app.shows("id:web-fetch-key-andi")).toBe(true);
+  expect(app.shows("id:web-fetch-base-url-andi")).toBe(true);
+
+  await app.press("id:web-fetch-provider-jina");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-builtin")?.checked).toBe("false");
+  expect(app.shows("id:web-fetch-key-andi")).toBe(false);
+  expect(app.shows("id:web-fetch-key-jina")).toBe(true);
+
+  await app.press("id:web-fetch-provider-jina");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("true");
+
+  await app.press("id:web-fetch-provider-firecrawl");
+  expect(app.accessibility("id:web-fetch-provider-firecrawl")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("false");
+  expect(app.shows("id:web-fetch-key-jina")).toBe(false);
+  expect(app.shows("id:web-fetch-key-firecrawl")).toBe(true);
+
+  await app.press("role:radio[Jina Reader]");
+  expect(app.accessibility("id:web-fetch-provider-jina")?.checked).toBe("true");
+  expect(app.accessibility("id:web-fetch-provider-firecrawl")?.checked).toBe("false");
+
+  await app.press("id:web-tools-save");
+
+  await app.waitUntil(() => app.texts().includes("联网工具配置已保存。"));
+  expect(calls).toContain("web-tools:local:local:jina");
+  expect(app.texts()).toContain("本地执行 · BYOK 模型原生搜索 + DuckDuckGo + Andi Search + Grok (并行) · 最多 10 条结果");
+  expect(app.texts()).toContain("本地执行 · Jina Reader");
+});
+
+test("System One 决策模型仅出现在 Auto-Review 选择器，不进入联网搜索模型列表", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      kind: "custom",
+      baseUrl: "https://openrouter.ai/api/v1",
+      host: "openrouter.ai",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-or-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "openai/gpt-5",
+          displayName: "GPT-5",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "perplexity/pplx-decider-flash-v1.3:free",
+          displayName: "Decider Flash v1.3",
+          protocol: "system-one",
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: 262144,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("Auto-Review"));
+
+  await app.press("id:settings-web-search-configure");
+  await app.waitUntil(() => app.texts().includes("配置联网工具"));
+  await app.press("id:web-search-provider-byok-model");
+  await app.press("id:web-search-byok-model");
+  expect(app.texts()).toContain("GPT-5 · OpenRouter");
+  expect(app.texts()).not.toContain("Decider Flash v1.3 · OpenRouter");
+  await app.press("取消");
+
+  await app.press("id:settings-auto-review-model");
+  expect(app.texts()).toContain("Decider Flash v1.3 · OpenRouter");
+  await app.press("Decider Flash v1.3 · OpenRouter");
+  expect(calls).toEqual([
+    "auto-review:custom:openrouter/perplexity/pplx-decider-flash-v1.3:free",
+  ]);
+});
+
+test("Auto-Review 下拉列表优先排列分类器模型与 Flash 模型", async () => {
+  const seed: CustomProviderView[] = [
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      kind: "custom",
+      baseUrl: "https://openrouter.ai/api/v1",
+      host: "openrouter.ai",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-or-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "openai/gpt-5",
+          displayName: "GPT-5",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "google/gemini-2.5-flash",
+          displayName: "Gemini 2.5 Flash",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "typesafe/jev-1.14",
+          displayName: "Jev 1.14",
+          protocol: "system-one",
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: 262144,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("Auto-Review"));
+
+  await app.press("id:settings-auto-review-model");
+  const texts = app.texts();
+  const offIndex = texts.indexOf("关闭（转发官方）");
+  const jevIndex = texts.indexOf("Jev 1.14 · OpenRouter");
+  const flashIndex = texts.indexOf("Gemini 2.5 Flash · OpenRouter");
+  const gptIndex = texts.indexOf("GPT-5 · OpenRouter");
+  expect(offIndex).toBeGreaterThanOrEqual(0);
+  expect(jevIndex).toBeGreaterThan(offIndex);
+  expect(flashIndex).toBeGreaterThan(jevIndex);
+  expect(gptIndex).toBeGreaterThan(flashIndex);
+});
+
+test("系统设置页可配置图片生成（切换模式、协议与凭证来源）", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "openai-main",
+      name: "OpenAI Main",
+      kind: "custom",
+      baseUrl: "https://api.openai.com/v1",
+      host: "api.openai.com",
+      protocol: "openai-responses",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-main...1234", enabled: true }],
+      models: [],
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("图片生成"));
+  expect(app.texts()).toContain("当前转发到 Cursor 官方服务。");
+
+  await app.press("id:settings-image-gen-mode");
+  await app.press("本地执行");
+  await app.waitUntil(() => app.texts().some((line) => line.includes("本地执行 · OpenAI Images · gpt-image-1")));
+  expect(calls).toContain("image-gen:local:openai-images:provider");
+
+  await app.press("id:settings-image-gen-configure");
+  await app.waitUntil(() => app.texts().includes("配置图片生成"));
+
+  expect(app.accessibility("id:image-gen-protocol-openai-images")?.checked).toBe("true");
+  expect(app.shows("id:image-gen-provider")).toBe(true);
+  expect(app.shows("id:image-gen-api-key")).toBe(false);
+
+  await app.press("id:image-gen-protocol-gemini");
+  expect(app.accessibility("id:image-gen-protocol-gemini")?.checked).toBe("true");
+
+  await app.press("id:image-gen-provider");
+  await app.press("OpenAI Main");
+
+  await app.type("id:image-gen-model", "gemini-3-pro-image-preview");
+
+  await app.press("id:image-gen-save");
+  await app.waitUntil(() => app.texts().includes("图片生成配置已保存。"));
+  expect(app.texts()).toContain(
+    "本地执行 · Gemini 原生（IMAGE 模态） · gemini-3-pro-image-preview · OpenAI Main",
+  );
+
+  await app.press("id:settings-image-gen-configure");
+  await app.waitUntil(() => app.texts().includes("配置图片生成"));
+  await app.press("id:image-gen-source-custom");
+  expect(app.shows("id:image-gen-api-key")).toBe(true);
+  expect(app.shows("id:image-gen-base-url")).toBe(true);
+  await app.type("id:image-gen-api-key", "AIzaTestKey123456");
+  await app.press("id:image-gen-save");
+  await app.waitUntil(() => app.texts().includes("图片生成配置已保存。"));
+
+  await app.press("id:settings-image-gen-configure");
+  await app.waitUntil(() => app.texts().includes("配置图片生成"));
+  expect(app.shows("id:image-gen-clear-key")).toBe(true);
+  await app.press("id:image-gen-clear-key");
+  await app.press("id:image-gen-save");
+  await app.waitUntil(() =>
+    app.texts().includes("使用默认官方端点需要填写 API Key，或填写自建代理 Base URL。"),
+  );
 });

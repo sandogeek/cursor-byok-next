@@ -10,6 +10,7 @@ use axum::{
 use parking_lot::RwLock;
 use prost::Message;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::{
     Result,
@@ -92,6 +93,9 @@ struct AvailableModel {
     vendor_name: Option<String>,
     #[prost(message, optional, tag = "42")]
     vendor: Option<AvailableModelVendor>,
+    /// Whether Cursor may show Auto-Review (Smart Auto) for this model.
+    #[prost(bool, optional, tag = "45")]
+    supports_smart_mode_classifier: Option<bool>,
     /// Declared so the wire schema matches upstream, but never populated:
     /// a per-row accent badge on every plugin model is noise, not a status.
     #[prost(message, repeated, tag = "48")]
@@ -236,15 +240,15 @@ struct DefaultModelNudgeDataResponse {
     conversion_model_override: String,
 }
 
-/// The catalog settings the picker publishes: the preset marked default.
-///
-/// The presets themselves are fixed; the user only chooses which one Cursor
-/// preselects, so a fresh chat starts at the context window they actually need.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+/// The catalog settings the picker publishes: the preset marked default and
+/// the optional BYOK model used for local Auto-Review classification.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogState {
     #[serde(default)]
     default_context: ContextPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_review_model: Option<String>,
 }
 
 /// The app's model picker settings, persisted next to the takeover state.
@@ -253,6 +257,13 @@ struct CatalogState {
 pub struct CatalogSettings {
     path: PathBuf,
     state: RwLock<CatalogState>,
+    auto_review_tx: watch::Sender<Option<String>>,
+}
+
+fn normalize_auto_review_model(model: Option<String>) -> Option<String> {
+    model
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
 }
 
 impl CatalogSettings {
@@ -270,7 +281,7 @@ impl CatalogSettings {
     /// never keep Cursor from getting a model list.
     #[must_use]
     pub fn at(path: PathBuf) -> Self {
-        let state = match fs::read_to_string(&path) {
+        let mut state = match fs::read_to_string(&path) {
             Ok(data) => match serde_json::from_str::<CatalogState>(&data) {
                 Ok(state) => state,
                 Err(error) => {
@@ -292,15 +303,29 @@ impl CatalogSettings {
                 CatalogState::default()
             }
         };
+        state.auto_review_model = normalize_auto_review_model(state.auto_review_model);
+        let (auto_review_tx, _) = watch::channel(state.auto_review_model.clone());
         Self {
             path,
             state: RwLock::new(state),
+            auto_review_tx,
         }
     }
 
     /// The preset the picker marks default.
     pub fn default_context(&self) -> ContextPreset {
         self.state.read().default_context
+    }
+
+    /// The configured BYOK model id (`custom:<provider>/<model>`) for local
+    /// Auto-Review classification, or `None` when disabled.
+    pub fn auto_review_model(&self) -> Option<String> {
+        self.state.read().auto_review_model.clone()
+    }
+
+    /// Live subscription to the selected Auto-Review model id.
+    pub fn subscribe_auto_review(&self) -> watch::Receiver<Option<String>> {
+        self.auto_review_tx.subscribe()
     }
 
     /// Remembers the preset, atomically, keeping it only once the write landed.
@@ -310,8 +335,26 @@ impl CatalogSettings {
     /// Fails when the directory cannot be created, the state cannot be
     /// serialized, or the file cannot be written.
     pub fn set_default_context(&self, preset: ContextPreset) -> Result<()> {
-        let mut state = *self.state.read();
-        state.default_context = preset;
+        self.update_state(|state| state.default_context = preset)
+    }
+
+    /// Saves the BYOK model used for Auto-Review classification, or `None` to
+    /// turn local Auto-Review off and forward upstream.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_auto_review_model(&self, model: Option<String>) -> Result<()> {
+        let normalized = normalize_auto_review_model(model);
+        self.update_state(|state| state.auto_review_model.clone_from(&normalized))?;
+        let _ = self.auto_review_tx.send(normalized);
+        Ok(())
+    }
+
+    fn update_state(&self, mutate: impl FnOnce(&mut CatalogState)) -> Result<()> {
+        let mut state = self.state.read().clone();
+        mutate(&mut state);
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -356,11 +399,20 @@ pub async fn available_models(
         "appending local models to Cursor AvailableModels"
     );
     let default_context = settings.default_context();
+    let smart_mode = if settings
+        .auto_review_model()
+        .as_deref()
+        .is_some_and(|id| providers.auto_review_model(id).is_some())
+    {
+        SmartModeClassifier::Supported
+    } else {
+        SmartModeClassifier::Off
+    };
     let local = AvailableModelsAddition {
         model_names: local_models.iter().map(|model| model.id.clone()).collect(),
         models: local_models
             .iter()
-            .map(|model| available_plugin_model(model, default_context))
+            .map(|model| available_plugin_model(model, default_context, smart_mode))
             .collect(),
     }
     .encode_to_vec();
@@ -478,7 +530,26 @@ impl FastMode {
     }
 }
 
-fn available_plugin_model(model: &CatalogModel, default_context: ContextPreset) -> AvailableModel {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmartModeClassifier {
+    Off,
+    Supported,
+}
+
+impl SmartModeClassifier {
+    const fn wire_value(self) -> Option<bool> {
+        match self {
+            Self::Off => None,
+            Self::Supported => Some(true),
+        }
+    }
+}
+
+fn available_plugin_model(
+    model: &CatalogModel,
+    default_context: ContextPreset,
+    smart_mode: SmartModeClassifier,
+) -> AvailableModel {
     let tooltip = TooltipData {
         markdown_content: model.description.clone(),
     };
@@ -514,6 +585,7 @@ fn available_plugin_model(model: &CatalogModel, default_context: ContextPreset) 
             id: VENDOR_ID_BYOK,
             display_name: model.provider_type.clone(),
         }),
+        supports_smart_mode_classifier: smart_mode.wire_value(),
         model_picker_badges: Vec::new(),
     }
 }
@@ -633,6 +705,8 @@ struct VariantLabels<'a> {
     context: &'a ContextChoice,
     /// The preset marked default; its variant carries the bare model name.
     default_context: ContextPreset,
+    /// The effort marked default (`"high"`, or the first offered level when excluded).
+    default_effort: &'a str,
 }
 
 /// The two axes a variant selects on: reasoning effort and the Fast tier.
@@ -649,6 +723,11 @@ fn model_variants(
 ) -> Vec<ModelVariant> {
     let contexts = allowed_contexts(model);
     let efforts = allowed_efforts(model);
+    let default_effort = if efforts.iter().any(|(value, _)| *value == "high") {
+        "high"
+    } else {
+        efforts.first().map_or("high", |(value, _)| *value)
+    };
     let fast_modes: Vec<FastMode> = if model.fast {
         FastMode::ALL.to_vec()
     } else {
@@ -661,6 +740,7 @@ fn model_variants(
             display_name: &model.display_name,
             context,
             default_context,
+            default_effort,
         };
         for effort in &efforts {
             for fast in &fast_modes {
@@ -688,6 +768,7 @@ fn model_variant(
         display_name,
         context,
         default_context,
+        default_effort,
     } = *labels;
     let VariantSelection { effort, fast } = selection;
     let (effort, effort_name) = effort;
@@ -710,7 +791,8 @@ fn model_variant(
             "{display_name} <span style=\"color: var(--cursor-text-tertiary);\">{suffix}</span>"
         )
     };
-    let is_default = preset.tokens() == default_context.tokens() && !fast && effort == "high";
+    let is_default =
+        preset.tokens() == default_context.tokens() && !fast && effort == default_effort;
     let parameter_values = vec![
         ModelParameterValue {
             id: "context".into(),
@@ -796,7 +878,8 @@ mod tests {
 
     #[test]
     fn every_preset_is_offered_whatever_the_default_is() {
-        let model = available_plugin_model(&descriptor(), ContextPreset::M1);
+        let model =
+            available_plugin_model(&descriptor(), ContextPreset::M1, SmartModeClassifier::Off);
         let context = model
             .parameter_definitions
             .iter()
@@ -853,7 +936,8 @@ mod tests {
         model.context_window = Some(356_000);
         model.efforts = Some(vec!["low".into(), "high".into()]);
         model.fast = false;
-        let available = available_plugin_model(&model, ContextPreset::K200);
+        let available =
+            available_plugin_model(&model, ContextPreset::K200, SmartModeClassifier::Off);
         assert_eq!(parameter_values(&available, "context"), ["200k", "356k"]);
         assert_eq!(parameter_values(&available, "reasoning"), ["low", "high"]);
         assert_eq!(parameter_values(&available, "fast"), ["false"]);
@@ -865,7 +949,8 @@ mod tests {
                 .all(|variant| !variant.display_name.contains("Fast"))
         );
 
-        let unlimited = available_plugin_model(&descriptor(), ContextPreset::K200);
+        let unlimited =
+            available_plugin_model(&descriptor(), ContextPreset::K200, SmartModeClassifier::Off);
         assert_eq!(unlimited.variants.len(), ContextPreset::ALL.len() * 5 * 2);
     }
 
@@ -890,7 +975,8 @@ mod tests {
     fn a_window_that_is_no_preset_is_offered_as_its_own_custom_choice() {
         let mut model = descriptor();
         model.context_window = Some(922_000);
-        let available = available_plugin_model(&model, ContextPreset::K200);
+        let available =
+            available_plugin_model(&model, ContextPreset::K200, SmartModeClassifier::Off);
         assert_eq!(
             parameter_values(&available, "context"),
             ["200k", "356k", "500k", "800k", "922000"]
@@ -922,7 +1008,8 @@ mod tests {
     fn a_window_below_every_preset_is_offered_alone() {
         let mut model = descriptor();
         model.context_window = Some(100_000);
-        let available = available_plugin_model(&model, ContextPreset::K200);
+        let available =
+            available_plugin_model(&model, ContextPreset::K200, SmartModeClassifier::Off);
         assert_eq!(parameter_values(&available, "context"), ["100000"]);
         assert_eq!(parameter_labels(&available, "context"), ["100K (Custom)"]);
     }
@@ -931,7 +1018,8 @@ mod tests {
     fn a_window_that_is_a_preset_is_not_offered_twice() {
         let mut model = descriptor();
         model.context_window = Some(800_000);
-        let available = available_plugin_model(&model, ContextPreset::K800);
+        let available =
+            available_plugin_model(&model, ContextPreset::K800, SmartModeClassifier::Off);
         assert_eq!(
             parameter_values(&available, "context"),
             ["200k", "356k", "500k", "800k"]
@@ -944,7 +1032,8 @@ mod tests {
 
     #[test]
     fn the_chosen_preset_is_the_preselected_variant_and_loses_its_suffix() {
-        let model = available_plugin_model(&descriptor(), ContextPreset::K500);
+        let model =
+            available_plugin_model(&descriptor(), ContextPreset::K500, SmartModeClassifier::Off);
         let default_variants: Vec<&ModelVariant> = model
             .variants
             .iter()
@@ -1036,5 +1125,129 @@ mod tests {
         assert!(combined.iter().any(
             |model| model.id == format!("custom:{pid}/gpt-5") && model.display_name == "GPT-5"
         ));
+    }
+
+    #[test]
+    fn auto_review_model_persists_normalizes_and_broadcasts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        let settings = CatalogSettings::at(path.clone());
+        let rx = settings.subscribe_auto_review();
+        assert_eq!(settings.auto_review_model(), None);
+        assert_eq!(*rx.borrow(), None);
+
+        settings
+            .set_auto_review_model(Some("  custom:aihub/gpt-4o-mini  ".into()))
+            .unwrap();
+        assert_eq!(
+            settings.auto_review_model().as_deref(),
+            Some("custom:aihub/gpt-4o-mini")
+        );
+        assert_eq!(rx.borrow().as_deref(), Some("custom:aihub/gpt-4o-mini"));
+        assert_eq!(
+            CatalogSettings::at(path).auto_review_model().as_deref(),
+            Some("custom:aihub/gpt-4o-mini")
+        );
+
+        settings.set_auto_review_model(Some("   ".into())).unwrap();
+        assert_eq!(settings.auto_review_model(), None);
+        assert_eq!(*rx.borrow(), None);
+    }
+
+    #[test]
+    fn available_model_advertises_smart_mode_classifier_only_when_supported() {
+        let off =
+            available_plugin_model(&descriptor(), ContextPreset::K200, SmartModeClassifier::Off);
+        assert_eq!(off.supports_smart_mode_classifier, None);
+
+        let supported = available_plugin_model(
+            &descriptor(),
+            ContextPreset::K200,
+            SmartModeClassifier::Supported,
+        );
+        assert_eq!(supported.supports_smart_mode_classifier, Some(true));
+    }
+
+    #[tokio::test]
+    async fn system_one_auto_review_model_enables_classifier_without_entering_catalog() {
+        use axum::{Router, body::to_bytes, routing::post};
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let (pid, _) = providers
+            .create_provider(
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                crate::providers::ProtocolKind::OpenAiChat,
+                Some("k1"),
+                Some("sk-custom-12345678"),
+            )
+            .unwrap();
+        providers
+            .add_models(
+                &pid,
+                vec![
+                    crate::providers::AddModelInput {
+                        id: "gpt-5".into(),
+                        display_name: "GPT-5".into(),
+                        ..Default::default()
+                    },
+                    crate::providers::AddModelInput {
+                        id: "perplexity/pplx-decider-flash-v1.3:free".into(),
+                        display_name: "Decider Flash".into(),
+                        protocol: Some(crate::providers::ProtocolKind::SystemOne),
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap();
+        let chat_id = format!("custom:{pid}/gpt-5");
+        let decider_id = format!("custom:{pid}/perplexity/pplx-decider-flash-v1.3:free");
+
+        let settings = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
+        settings.set_auto_review_model(Some(decider_id)).unwrap();
+
+        let app = Router::new()
+            .route("/catalog", post(available_models))
+            .layer(Extension(providers))
+            .layer(Extension(CursorProxy::default()))
+            .layer(Extension(settings));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/catalog")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let decoded = AvailableModelsAddition::decode(bytes).unwrap();
+        assert_eq!(decoded.model_names, vec![chat_id.clone()]);
+        assert_eq!(decoded.models.len(), 1);
+        assert_eq!(decoded.models[0].name, chat_id);
+        assert_eq!(decoded.models[0].supports_smart_mode_classifier, Some(true));
+    }
+
+    #[test]
+    fn default_variant_falls_back_when_high_effort_is_excluded() {
+        let mut model = descriptor();
+        model.efforts = Some(vec!["low".into(), "medium".into()]);
+        let available =
+            available_plugin_model(&model, ContextPreset::K200, SmartModeClassifier::Off);
+        let defaults: Vec<&ModelVariant> = available
+            .variants
+            .iter()
+            .filter(|variant| variant.is_default_non_max_config == Some(true))
+            .collect();
+        assert_eq!(defaults.len(), 1);
+        assert!(
+            defaults[0]
+                .parameter_values
+                .iter()
+                .any(|value| value.id == "reasoning" && value.value == "low")
+        );
     }
 }

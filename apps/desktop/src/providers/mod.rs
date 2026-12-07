@@ -21,6 +21,9 @@ use crate::{
 };
 
 pub use adapters::ProtocolKind;
+pub(crate) use adapters::system_one::{
+    DecisionAnswer, DecisionQuestion, DecisionRequest, DecisionResponse,
+};
 pub use bridge::{
     CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, LocalMagpieStatusView,
     ModelDetectionView, ProviderCreateResult, ProviderKeyView, ProviderModelView, Providers,
@@ -31,7 +34,7 @@ pub use store::ProviderKind;
 pub(crate) use store::{
     AddModelInput, CustomProviderSnapshot, LocalMagpieStatusSnapshot, ModelHeader, ModelPrice,
     ModelPriceTier, ModelUpdate, ProviderKeySnapshot, ProviderModelSnapshot, ProvidersSnapshotData,
-    Toggle,
+    ResolvedProviderEndpoint, Toggle,
 };
 
 use client::HttpClients;
@@ -134,14 +137,19 @@ impl ProviderStore {
         let mut models = self.store.configured_models();
         if let Some((name, true)) = self.store.local_magpie_meta() {
             let (gateway_url, magpie_models) = self.local_magpie.models();
-            models.extend(magpie_models.iter().map(|model| {
-                store::catalog_model_from_snapshot(
-                    store::LOCAL_MAGPIE_PROVIDER_ID,
-                    &name,
-                    &gateway_url,
-                    model,
-                )
-            }));
+            models.extend(
+                magpie_models
+                    .iter()
+                    .filter(|model| !model.protocol.is_some_and(ProtocolKind::is_decision))
+                    .map(|model| {
+                        store::catalog_model_from_snapshot(
+                            store::LOCAL_MAGPIE_PROVIDER_ID,
+                            &name,
+                            &gateway_url,
+                            model,
+                        )
+                    }),
+            );
         }
         models
     }
@@ -150,6 +158,18 @@ impl ProviderStore {
         if let Some(found) = self.store.model(id) {
             return Some(found);
         }
+        let (catalog, protocol) = self.local_magpie_auto_review_model(id)?;
+        (!protocol.is_decision()).then_some(catalog)
+    }
+
+    pub(crate) fn auto_review_model(&self, id: &str) -> Option<(CatalogModel, ProtocolKind)> {
+        if let Some(found) = self.store.auto_review_model(id) {
+            return Some(found);
+        }
+        self.local_magpie_auto_review_model(id)
+    }
+
+    fn local_magpie_auto_review_model(&self, id: &str) -> Option<(CatalogModel, ProtocolKind)> {
         let (provider_id, upstream_id) = store::parse_custom_model_id_parts(id)?;
         if provider_id != store::LOCAL_MAGPIE_PROVIDER_ID {
             return None;
@@ -158,11 +178,15 @@ impl ProviderStore {
             return None;
         };
         let (gateway_url, model) = self.local_magpie.model_snapshot(upstream_id)?;
-        Some(store::catalog_model_from_snapshot(
-            store::LOCAL_MAGPIE_PROVIDER_ID,
-            &name,
-            &gateway_url,
-            &model,
+        let protocol = model.protocol.unwrap_or(ProtocolKind::OpenAiChat);
+        Some((
+            store::catalog_model_from_snapshot(
+                store::LOCAL_MAGPIE_PROVIDER_ID,
+                &name,
+                &gateway_url,
+                &model,
+            ),
+            protocol,
         ))
     }
 
@@ -195,6 +219,28 @@ impl ProviderStore {
         self.store.resolve_call(custom_id)
     }
 
+    pub(crate) fn resolve_provider_endpoint(
+        &self,
+        provider_id: &str,
+    ) -> Result<ResolvedProviderEndpoint> {
+        if provider_id == store::LOCAL_MAGPIE_PROVIDER_ID {
+            let Some((name, enabled)) = self.store.local_magpie_meta() else {
+                return Err(Error::NotFound(format!(
+                    "custom provider '{}' not found",
+                    store::LOCAL_MAGPIE_PROVIDER_ID
+                )));
+            };
+            return self
+                .local_magpie
+                .resolve_provider_endpoint(&name, Toggle::from(enabled));
+        }
+        self.store.resolve_provider_endpoint(provider_id)
+    }
+
+    pub(crate) fn http_client_for(&self, url: &Url) -> Result<reqwest::Client> {
+        self.http.client_for(url)
+    }
+
     pub(crate) fn stream_model(
         &self,
         invocation: ModelInvocation,
@@ -209,6 +255,24 @@ impl ProviderStore {
             cancellation,
             recorder,
         )
+    }
+
+    pub(crate) async fn decide_model(
+        &self,
+        model_id: &str,
+        request: DecisionRequest,
+        cancellation: CancellationToken,
+        recorder: Option<CallRecorder>,
+    ) -> Result<DecisionResponse> {
+        let target = self.resolve_call(model_id);
+        client::decide_target(
+            Arc::clone(&self.http),
+            target,
+            request,
+            cancellation,
+            recorder,
+        )
+        .await
     }
 
     pub(crate) fn create_provider(

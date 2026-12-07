@@ -67,6 +67,11 @@ fn main() {
         "ERROR_PROVIDER_ERROR = 57;",
         "CustomErrorDetails details = 2;",
         "optional bool is_expected = 3;",
+        "message GenerateImageReferenceImage",
+        "message RunGenerateImageRequest",
+        "message RunGenerateImageResponse",
+        "message RunGenerateImageSuccess",
+        "message RunGenerateImageError",
     ] {
         assert!(
             aiserver_source.contains(required),

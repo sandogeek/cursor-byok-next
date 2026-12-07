@@ -19,13 +19,19 @@ use crate::{
 };
 
 use super::{
-    adapters::{self, ProtocolKind},
+    adapters::{
+        self, ProtocolKind,
+        system_one::{DecisionRequest, DecisionResponse},
+    },
     store::ResolvedCallTarget,
 };
 
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const STREAM_EVENT_BUFFER: usize = 4096;
+const DECISION_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_DECISION_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DECISION_ERROR_BYTES: usize = 64 * 1024;
 /// A probe that has no connection by then says so, as Magpie's
 /// `connectWait` does: a dead host costs one wait, not one per probe.
 const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -99,7 +105,7 @@ fn is_loopback_host(url: &Url) -> bool {
 
 pub(crate) fn auth_headers(protocol: ProtocolKind, secret: &str) -> HashMap<String, String> {
     match protocol {
-        ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses => {
+        ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses | ProtocolKind::SystemOne => {
             HashMap::from([("authorization".into(), format!("Bearer {secret}"))])
         }
         ProtocolKind::Anthropic => HashMap::from([("x-api-key".into(), secret.to_owned())]),
@@ -110,10 +116,16 @@ pub(crate) fn resolve_endpoint(base_url: &str, protocol: ProtocolKind) -> Result
     let trimmed = base_url.trim().trim_end_matches('/');
     let parsed = Url::parse(trimmed)
         .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+    if protocol == ProtocolKind::SystemOne
+        && (trimmed.ends_with("/systemone") || trimmed.ends_with("/decisions"))
+    {
+        return Ok(trimmed.to_owned());
+    }
     let suffix = match protocol {
         ProtocolKind::OpenAiChat => "/chat/completions",
         ProtocolKind::OpenAiResponses => "/responses",
         ProtocolKind::Anthropic => "/messages",
+        ProtocolKind::SystemOne => "/systemone",
     };
     if trimmed.ends_with(suffix) {
         return Ok(trimmed.to_owned());
@@ -133,7 +145,13 @@ pub(crate) fn resolve_models_url(base_url: &str) -> Result<String> {
     if trimmed.ends_with("/models") {
         return Ok(trimmed.to_owned());
     }
-    for suffix in ["/chat/completions", "/responses", "/messages"] {
+    for suffix in [
+        "/chat/completions",
+        "/responses",
+        "/messages",
+        "/systemone",
+        "/decisions",
+    ] {
         if let Some(prefix) = trimmed.strip_suffix(suffix) {
             return Ok(format!("{prefix}/models"));
         }
@@ -231,13 +249,125 @@ pub(super) fn stream_target(
     })
 }
 
+pub(super) async fn decide_target(
+    http: Arc<HttpClients>,
+    target: Result<ResolvedCallTarget>,
+    mut request: DecisionRequest,
+    cancellation: CancellationToken,
+    recorder: Option<CallRecorder>,
+) -> Result<DecisionResponse> {
+    let target = target?;
+    if target.protocol != ProtocolKind::SystemOne {
+        return Err(Error::Config(format!(
+            "model '{}' is not configured for System One protocol",
+            target.upstream_model_id
+        )));
+    }
+    let endpoint = resolve_endpoint(&target.base_url, target.protocol)?;
+    let url = Url::parse(&endpoint)
+        .map_err(|error| Error::Config(format!("invalid provider endpoint URL: {error}")))?;
+    let client = http.client_for(&url)?;
+    if let Some(prompt) = target.system_prompt.as_deref() {
+        adapters::system_one::prepend_instructions(&mut request, prompt);
+    }
+    let body = adapters::system_one::build_body(&target.upstream_model_id, &request);
+    let body_text = serde_json::to_string(&body)?;
+
+    let mut headers = HashMap::from([
+        ("accept".into(), "application/json".into()),
+        ("content-type".into(), "application/json".into()),
+    ]);
+    for (name, value) in auth_headers(target.protocol, &target.secret) {
+        headers.insert(name, value);
+    }
+    for header in &target.headers {
+        headers.insert(header.name.clone(), header.value.clone());
+    }
+
+    let mut builder = client.post(url);
+    let mut redacted_headers = serde_json::Map::new();
+    for (name, value) in &headers {
+        builder = builder.header(name, value);
+        if !is_sensitive_header(name) {
+            redacted_headers.insert(name.clone(), Value::String(value.clone()));
+        }
+    }
+    if let Some(recorder) = &recorder {
+        recorder
+            .request(Value::Object(redacted_headers), &body)
+            .await;
+    }
+
+    let mut response = tokio::select! {
+        () = cancellation.cancelled() => return Err(Error::Cancelled),
+        () = tokio::time::sleep(DECISION_REQUEST_TIMEOUT) => {
+            return Err(Error::Provider(format!(
+                "System One request timed out after {} seconds",
+                DECISION_REQUEST_TIMEOUT.as_secs()
+            )));
+        }
+        response = builder.body(body_text).send() => {
+            response.map_err(|error| Error::Provider(format!("System One network request failed: {error}")))?
+        }
+    };
+    let status = response.status().as_u16();
+    if let Some(recorder) = &recorder {
+        recorder.response_headers(status).await;
+    }
+    let bytes = read_decision_bytes(&mut response, &cancellation, recorder.as_ref()).await?;
+    if !(200..300).contains(&status) {
+        let end = bytes.len().min(MAX_DECISION_ERROR_BYTES);
+        return Err(Error::HttpStatus {
+            status,
+            body: String::from_utf8_lossy(&bytes[..end]).into_owned(),
+        });
+    }
+    let parsed = adapters::system_one::parse_response(&bytes)?;
+    if let Some(usage) = parsed.usage
+        && let Some(recorder) = &recorder
+    {
+        recorder.usage(usage).await;
+    }
+    Ok(parsed)
+}
+
+async fn read_decision_bytes(
+    response: &mut reqwest::Response,
+    cancellation: &CancellationToken,
+    recorder: Option<&CallRecorder>,
+) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let chunk = tokio::select! {
+            () = cancellation.cancelled() => return Err(Error::Cancelled),
+            () = tokio::time::sleep(DECISION_REQUEST_TIMEOUT) => {
+                return Err(Error::Provider("System One response timed out".into()));
+            }
+            chunk = response.chunk() => {
+                chunk.map_err(|error| Error::Provider(format!("cannot read System One response: {error}")))?
+            }
+        };
+        let Some(chunk) = chunk else { break };
+        if body.len().saturating_add(chunk.len()) > MAX_DECISION_BODY_BYTES {
+            return Err(Error::Provider(
+                "System One response body exceeds 2 MiB limit".into(),
+            ));
+        }
+        if let Some(recorder) = recorder {
+            recorder.response_chunk(&chunk).await;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         model::{
-            ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent,
-            ProjectedMessage, PromptSpec, Role,
+            ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch,
+            ProjectedContent, ProjectedMessage, PromptSpec, Role,
         },
         providers::{
             AddModelInput, ModelHeader, ProviderStore, adapters::ProtocolKind,
@@ -281,6 +411,30 @@ mod tests {
             resolve_models_url("https://api.anthropic.com/v1/messages").unwrap(),
             "https://api.anthropic.com/v1/models"
         );
+        assert_eq!(
+            resolve_endpoint("https://openrouter.ai/api/v1", ProtocolKind::SystemOne).unwrap(),
+            "https://openrouter.ai/api/v1/systemone"
+        );
+        assert_eq!(
+            resolve_endpoint(
+                "https://openrouter.ai/api/alpha/decisions",
+                ProtocolKind::SystemOne
+            )
+            .unwrap(),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
+        assert_eq!(
+            resolve_endpoint("https://api.typesafe.ai", ProtocolKind::SystemOne).unwrap(),
+            "https://api.typesafe.ai/v1/systemone"
+        );
+        assert_eq!(
+            resolve_models_url("https://openrouter.ai/api/v1/systemone").unwrap(),
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(
+            resolve_models_url("https://openrouter.ai/api/alpha/decisions").unwrap(),
+            "https://openrouter.ai/api/alpha/models"
+        );
     }
 
     async fn mock_sse_server(
@@ -321,6 +475,7 @@ mod tests {
                 prompt: PromptSpec {
                     instructions: "Be concise".into(),
                     tools: Vec::new(),
+                    web_search: NativeWebSearch::Disabled,
                 },
                 model: ModelSpec::new(full_model_id),
                 history: vec![ProjectedMessage {
@@ -437,6 +592,111 @@ mod tests {
         assert!(raw_req.contains("Extra rules"), "{raw_req}");
         assert!(
             raw_req.find("Extra rules").unwrap() < raw_req.find("Be concise").unwrap(),
+            "{raw_req}"
+        );
+    }
+
+    #[tokio::test]
+    async fn decides_system_one_request_with_headers_and_system_prompt() {
+        use std::collections::BTreeMap;
+
+        use crate::providers::adapters::system_one::{DecisionAnswer, DecisionQuestion};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0_u8; 16_384];
+            let read = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let _ = tx.send(req);
+            let body = r#"{
+                "model":"typesafe/jev-1.14",
+                "answers":{
+                    "verdict":{
+                        "type":"choice",
+                        "choice":"allow",
+                        "probabilities":{"allow":0.97,"block":0.03},
+                        "confidence":0.95
+                    }
+                },
+                "usage":{"prompt_tokens":64,"completion_tokens":0}
+            }"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let (pid, _) = store
+            .create_provider(
+                "openrouter",
+                &format!("http://{addr}"),
+                ProtocolKind::OpenAiChat,
+                Some("k1"),
+                Some("sk-or-secret"),
+            )
+            .unwrap();
+        store
+            .add_models(
+                &pid,
+                vec![AddModelInput {
+                    id: "typesafe/jev-1.14".into(),
+                    display_name: "Jev 1.14".into(),
+                    protocol: Some(ProtocolKind::SystemOne),
+                    system_prompt: Some("Follow policy".into()),
+                    headers: vec![ModelHeader {
+                        name: "x-title".into(),
+                        value: "Cursor-BYOK-Next".into(),
+                    }],
+                    ..AddModelInput::default()
+                }],
+            )
+            .unwrap();
+
+        let full_id = custom_model_id(&pid, "typesafe/jev-1.14");
+        let request = DecisionRequest {
+            state: serde_json::json!({"command":"git status"}),
+            questions: BTreeMap::from([(
+                "verdict".to_owned(),
+                DecisionQuestion::Choice {
+                    instructions: "Allow or block?".to_owned(),
+                    criteria: BTreeMap::from([
+                        ("allow".to_owned(), "Safe".to_owned()),
+                        ("block".to_owned(), "Unsafe".to_owned()),
+                    ]),
+                },
+            )]),
+        };
+        let response = store
+            .decide_model(&full_id, request, CancellationToken::new(), None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            response.answers.get("verdict"),
+            Some(DecisionAnswer::Choice { selected, .. }) if selected == "allow"
+        ));
+        assert_eq!(response.usage.and_then(|u| u.input_tokens), Some(64));
+        let raw_req = rx.await.unwrap();
+        assert!(raw_req.starts_with("POST /v1/systemone "), "{raw_req}");
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("authorization: bearer sk-or-secret"),
+            "{raw_req}"
+        );
+        assert!(
+            raw_req
+                .to_ascii_lowercase()
+                .contains("x-title: cursor-byok-next"),
+            "{raw_req}"
+        );
+        assert!(
+            raw_req.contains("Follow policy\\n\\nAllow or block?"),
             "{raw_req}"
         );
     }

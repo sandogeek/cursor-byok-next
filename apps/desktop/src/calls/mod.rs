@@ -22,7 +22,13 @@ pub use view::{
 pub fn is_sensitive_header(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "cookie" | "set-cookie"
+        "authorization"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "x-goog-api-key"
+            | "api-key"
+            | "cookie"
+            | "set-cookie"
     )
 }
 
@@ -59,7 +65,7 @@ pub fn provider_request_url(model_id: &str) -> ProviderRequestUrl {
 
 #[cfg(test)]
 mod tests {
-    use super::provider_request_url;
+    use super::{is_sensitive_header, provider_request_url};
 
     #[test]
     fn custom_request_url_uses_custom_scheme_and_provider() {
@@ -67,5 +73,12 @@ mod tests {
         assert_eq!(request.model, "openai/gpt-5");
         assert_eq!(request.provider, "custom");
         assert_eq!(request.url, "custom://prov-1");
+    }
+
+    #[test]
+    fn sensitive_headers_include_google_api_key() {
+        assert!(is_sensitive_header("x-goog-api-key"));
+        assert!(is_sensitive_header("X-Goog-Api-Key"));
+        assert!(!is_sensitive_header("content-type"));
     }
 }

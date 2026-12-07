@@ -1,6 +1,6 @@
 [package]
 name = "nsh-app-cursor-byok-next"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
 publish = false
@@ -27,7 +27,7 @@ nsh-core = "=0.7.2"
 # breaks `nsh run`/`nsh package` on every target.
 nsh-base = "=0.7.2"
 parking_lot = "0.13"
-pem = "3"
+pem = "4"
 prost = "0.14"
 prost-types = "0.14"
 rcgen = { version = "0.14", features = ["aws_lc_rs", "pem", "x509-parser"] }
@@ -67,4 +67,4 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAppearance", "NSApplication", "NSResponder", "NSRunningApplication"] }
 # Only `harness::ca`'s macOS trust check fingerprints the CA with SHA-1, which is
 # what `security find-certificate` prints.
-sha1 = "0.10"
+sha1 = "0.11"

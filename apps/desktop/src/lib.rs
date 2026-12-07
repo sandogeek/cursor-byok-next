@@ -29,6 +29,13 @@ use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use self::backend::Backend;
+pub use self::backend::image_gen::{
+    ImageGenCredentialSource, ImageGenMode, ImageGenPatch, ImageGenProtocol, ImageGenState,
+};
+pub use self::backend::web_tools::{
+    FetchProviderKind, GrokSearchProtocol, SearchProviderKind, SearchProviderPatch,
+    SearchProviderView, WebToolMode, WebToolsPatch, WebToolsState,
+};
 pub use self::calls::{
     CallChunkRecord, CallDetail, CallRecord, CallRequestRecord, CallStatusView, CallStorageInfo,
     CallsSnapshot, Overview, OverviewMetrics, TokenUsageBucket, TokenUsageGranularity,
@@ -53,14 +60,19 @@ fn native(registry: &mut Registry) {
         .class::<Providers>()
         .class::<Calls>()
         .class::<Desktop>()
-        .class::<Models>();
+        .class::<Models>()
+        .class::<WebTools>()
+        .class::<ImageGen>();
 }
 
 /// The model picker's own settings, as the settings screen shows them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
 pub struct ModelsState {
     /// The context-size preset Cursor preselects for local models.
     pub default_context: backend::ContextPreset,
+    /// The configured BYOK model id (`custom:<provider>/<model>`) used for
+    /// local Auto-Review classification, or `null` when disabled.
+    pub auto_review_model: Option<String>,
 }
 
 /// Model picker settings shared with the local loop.
@@ -72,10 +84,20 @@ pub struct Models {
     settings: Arc<backend::catalog::CatalogSettings>,
 }
 
+impl Models {
+    fn state_from(settings: &backend::catalog::CatalogSettings) -> ModelsState {
+        ModelsState {
+            default_context: settings.default_context(),
+            auto_review_model: settings.auto_review_model(),
+        }
+    }
+}
+
 impl std::fmt::Debug for Models {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Models")
             .field("default_context", &self.settings.default_context())
+            .field("auto_review_model", &self.settings.auto_review_model())
             .finish()
     }
 }
@@ -89,16 +111,14 @@ impl Models {
         })
     }
 
-    /// The saved preset.
+    /// The saved picker and Auto-Review model settings.
     #[expect(
         clippy::unused_async,
         clippy::unused_async_trait_impl,
         reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
     )]
     pub async fn snapshot(this: Instance<Self>) -> ModelsState {
-        this.with(|models| ModelsState {
-            default_context: models.settings.default_context(),
-        })
+        this.with(|models| Self::state_from(&models.settings))
     }
 
     /// Remembers the preset Cursor preselects. The catalog handlers read the
@@ -112,9 +132,107 @@ impl Models {
         blocking(move || worker.set_default_context(preset))
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
-        Ok(ModelsState {
-            default_context: settings.default_context(),
+        Ok(Self::state_from(&settings))
+    }
+
+    /// Sets the BYOK model used for local Auto-Review classification, or `null`
+    /// to disable local Auto-Review and forward upstream.
+    pub async fn set_auto_review_model(
+        this: Instance<Self>,
+        model_id: Option<String>,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_auto_review_model(model_id))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
+    }
+}
+
+/// Web Search & Web Fetch settings shared with the local HTTP backend.
+#[class]
+pub struct WebTools {
+    settings: Arc<backend::web_tools::WebToolsSettings>,
+}
+
+impl std::fmt::Debug for WebTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebTools").finish_non_exhaustive()
+    }
+}
+
+#[class]
+impl WebTools {
+    /// Opens the Web Tools settings the backend handlers already read.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            settings: backend::web_tools::shared_settings()?,
         })
+    }
+
+    /// The saved Web Search and Web Fetch configuration (redacted secrets).
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
+    )]
+    pub async fn snapshot(this: Instance<Self>) -> WebToolsState {
+        this.with(|web_tools| web_tools.settings.snapshot())
+    }
+
+    /// Saves Web Tools settings atomically, preserving secrets left as `None`.
+    pub async fn update(
+        this: Instance<Self>,
+        patch: WebToolsPatch,
+    ) -> Result<WebToolsState, Error> {
+        let settings = this.with(|web_tools| Arc::clone(&web_tools.settings));
+        blocking(move || settings.update(&patch))
+            .await
+            .map_err(|error| Error::Runtime(format!("web tools settings task failed: {error}")))?
+    }
+}
+
+/// Image Generation settings shared with the local HTTP backend.
+#[class]
+pub struct ImageGen {
+    settings: Arc<backend::image_gen::ImageGenSettings>,
+}
+
+impl std::fmt::Debug for ImageGen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageGen").finish_non_exhaustive()
+    }
+}
+
+#[class]
+impl ImageGen {
+    /// Opens the Image Generation settings the backend handler already reads.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            settings: backend::image_gen::shared_settings()?,
+        })
+    }
+
+    /// The saved Image Generation configuration (redacted secret).
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
+    )]
+    pub async fn snapshot(this: Instance<Self>) -> ImageGenState {
+        this.with(|image_gen| image_gen.settings.snapshot())
+    }
+
+    /// Saves Image Generation settings atomically, preserving secrets left as `None`.
+    pub async fn update(
+        this: Instance<Self>,
+        patch: ImageGenPatch,
+    ) -> Result<ImageGenState, Error> {
+        let settings = this.with(|image_gen| Arc::clone(&image_gen.settings));
+        blocking(move || settings.update(&patch))
+            .await
+            .map_err(|error| Error::Runtime(format!("image gen settings task failed: {error}")))?
     }
 }
 
@@ -139,9 +257,6 @@ impl From<&desktop::DesktopSettings> for DesktopState {
 struct DesktopInner {
     settings: parking_lot::Mutex<desktop::DesktopSettings>,
     window_presence: parking_lot::Mutex<WindowPresence>,
-    /// The Dock policy last applied to `AppKit` (or assumed at launch);
-    /// avoids redundant main-thread calls when the effective policy is unchanged.
-    dock_applied: parking_lot::Mutex<Option<desktop::DockIcon>>,
     /// Serializes `AppKit` Dock policy transitions across concurrent calls.
     dock_sync: tokio::sync::Mutex<()>,
     /// The appearance last handed to `AppKit`; `None` before any was. Asking
@@ -173,7 +288,6 @@ impl Desktop {
             inner: Arc::new(DesktopInner {
                 settings: parking_lot::Mutex::new(settings),
                 window_presence: parking_lot::Mutex::new(initial_presence),
-                dock_applied: parking_lot::Mutex::new(None),
                 dock_sync: tokio::sync::Mutex::new(()),
                 applied: parking_lot::Mutex::new(None),
             }),
@@ -200,13 +314,8 @@ impl Desktop {
         let preference = inner.settings.lock().dock_icon();
         let presence = *inner.window_presence.lock();
         let effective = presence.dock_icon(preference);
-        if effective == desktop::DockIcon::Hidden {
-            match desktop::set_dock_icon(effective).await {
-                Ok(()) => *inner.dock_applied.lock() = Some(effective),
-                Err(error) => tracing::warn!(%error, "could not restore the Dock icon setting"),
-            }
-        } else {
-            *inner.dock_applied.lock() = Some(effective);
+        if let Err(error) = desktop::set_dock_icon(effective, presence).await {
+            tracing::warn!(%error, "could not restore the Dock icon setting");
         }
     }
 
@@ -226,14 +335,9 @@ impl Desktop {
         };
         let inner = this.with(|desktop| Arc::clone(&desktop.inner));
         let _sync = inner.dock_sync.lock().await;
-        let previous = inner.settings.lock().dock_icon();
         let presence = *inner.window_presence.lock();
         let effective = presence.dock_icon(requested);
-        let previous_applied = *inner.dock_applied.lock();
-        let changed = previous_applied != Some(effective);
-        if changed {
-            desktop::set_dock_icon(effective).await?;
-        }
+        let transition = desktop::set_dock_icon(effective, presence).await?;
         let saved = {
             let mut settings = inner.settings.lock();
             settings
@@ -241,19 +345,14 @@ impl Desktop {
                 .map(|()| DesktopState::from(&*settings))
         };
         match saved {
-            Ok(state) => {
-                *inner.dock_applied.lock() = Some(effective);
-                Ok(state)
-            }
+            Ok(state) => Ok(state),
             Err(error) => {
-                // `AppKit` already accepted the change; put the previous state back
+                // `AppKit` already changed policy; put the previous state back
                 // rather than leaving the window out of sync with the file.
-                if changed {
-                    let rollback_target =
-                        previous_applied.unwrap_or_else(|| presence.dock_icon(previous));
-                    if let Err(rollback) = desktop::set_dock_icon(rollback_target).await {
-                        tracing::error!(%rollback, "could not roll back the Dock icon setting");
-                    }
+                if let desktop::DockPolicyTransition::Changed(previous) = transition
+                    && let Err(rollback) = desktop::set_dock_icon(previous, presence).await
+                {
+                    tracing::error!(%rollback, "could not roll back the Dock icon setting");
                 }
                 Err(error)
             }
@@ -296,11 +395,7 @@ impl Desktop {
         let latest = *inner.window_presence.lock();
         let preference = inner.settings.lock().dock_icon();
         let effective = latest.dock_icon(preference);
-        if *inner.dock_applied.lock() == Some(effective) {
-            return Ok(());
-        }
-        desktop::set_dock_icon(effective).await?;
-        *inner.dock_applied.lock() = Some(effective);
+        let _ = desktop::set_dock_icon(effective, latest).await?;
         Ok(())
     }
 

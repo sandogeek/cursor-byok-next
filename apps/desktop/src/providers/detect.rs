@@ -21,7 +21,7 @@ use url::Url;
 use crate::{Error, Result};
 
 use super::{
-    adapters::ProtocolKind,
+    adapters::{ProtocolKind, system_one},
     client::{auth_headers, resolve_endpoint},
 };
 
@@ -61,14 +61,22 @@ const PROTOCOLS: [ProtocolKind; 3] = [
     ProtocolKind::Anthropic,
 ];
 
-/// The Base URL as `protocol` stores it: Anthropic's root, `/v1` for chat and Responses.
+/// The Base URL as `protocol` stores it: Anthropic's root, `/v1` for chat,
+/// Responses, and System One (preserving an explicit `/decisions` endpoint).
 pub(super) fn detect_base(base: &str, protocol: ProtocolKind) -> Result<String> {
     let mut url = base.trim().trim_end_matches('/').to_owned();
+    if protocol == ProtocolKind::SystemOne && url.ends_with("/decisions") {
+        let _parsed = Url::parse(&url)
+            .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+        return Ok(url);
+    }
     for suffix in [
         "/chat/completions",
         "/responses",
         "/v1/messages",
         "/messages",
+        "/systemone",
+        "/decisions",
     ] {
         if let Some(stripped) = url.strip_suffix(suffix) {
             let trimmed = stripped.trim_end_matches('/').to_owned();
@@ -80,7 +88,7 @@ pub(super) fn detect_base(base: &str, protocol: ProtocolKind) -> Result<String> 
             let stripped = url.strip_suffix("/v1").map(str::to_owned);
             Ok(stripped.unwrap_or(url))
         }
-        ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses => {
+        ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses | ProtocolKind::SystemOne => {
             let parsed = Url::parse(&url)
                 .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
             if parsed.path().trim_end_matches('/').is_empty() {
@@ -119,8 +127,10 @@ fn tiny_body(protocol: ProtocolKind, model: &str, asked: Body) -> Value {
             "max_tokens": 1,
             "messages": [{"role": "user", "content": "hi"}]
         }),
+        ProtocolKind::SystemOne => system_one::probe_body(model),
     };
     if asked == Body::Streamed
+        && protocol != ProtocolKind::SystemOne
         && let Some(object) = value.as_object_mut()
     {
         object.insert("stream".to_owned(), Value::Bool(true));
@@ -243,6 +253,7 @@ fn pick_model(ids: &[String], protocol: ProtocolKind) -> String {
         ProtocolKind::Anthropic => is_claude(id),
         ProtocolKind::OpenAiResponses => is_openai_model(id),
         ProtocolKind::OpenAiChat => !is_claude(id),
+        ProtocolKind::SystemOne => false,
     };
     ids.iter()
         .find(|id| made(id) && is_chat_model(id))
@@ -327,6 +338,9 @@ impl<'a> Probe<'a> {
                 "no model to try: type one the vendor serves".into(),
             );
         }
+        if protocol == ProtocolKind::SystemOne {
+            return self.ask_system_one(&parsed, &host, model, &stored).await;
+        }
         if let Some(reason) = unaskable(model) {
             return failed(protocol, model, stored, reason);
         }
@@ -393,6 +407,60 @@ impl<'a> Probe<'a> {
         };
         Detection {
             protocol,
+            ok,
+            status: Some(status),
+            error,
+            ms: elapsed(started),
+            base: stored.to_owned(),
+            model: model.to_owned(),
+        }
+    }
+
+    async fn ask_system_one(
+        &self,
+        parsed: &Url,
+        host: &str,
+        model: &str,
+        stored: &str,
+    ) -> Detection {
+        let mut request = self
+            .client
+            .post(parsed.clone())
+            .timeout(DETECT_TIMEOUT)
+            .header("accept", "application/json")
+            .header("content-type", "application/json")
+            .body(system_one::probe_body(model).to_string());
+        for (name, value) in auth_headers(ProtocolKind::SystemOne, self.secret) {
+            request = request.header(name, value);
+        }
+        let started = Instant::now();
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                let reason = if error.is_connect() {
+                    let reason = format!("couldn't connect to {host}: {}", root_cause(&error));
+                    self.note_unreached(host, &reason);
+                    reason
+                } else if error.is_timeout() {
+                    format!("no answer in {}s", DETECT_TIMEOUT.as_secs())
+                } else {
+                    root_cause(&error)
+                };
+                return failed(ProtocolKind::SystemOne, model, stored.to_owned(), reason);
+            }
+        };
+        let status = u32::from(response.status().as_u16());
+        let body = read_bounded(response, MAX_PROBE_BODY_BYTES).await;
+        let (ok, error) = if (200..300).contains(&status) {
+            match system_one::validate_probe_response(&body) {
+                Ok(()) => (true, String::new()),
+                Err(reason) => (false, reason),
+            }
+        } else {
+            (false, snippet(&body))
+        };
+        Detection {
+            protocol: ProtocolKind::SystemOne,
             ok,
             status: Some(status),
             error,
@@ -691,6 +759,22 @@ mod tests {
             detect_base("https://relay.example/v1/messages", ProtocolKind::Anthropic).unwrap(),
             "https://relay.example"
         );
+        assert_eq!(
+            detect_base("https://openrouter.ai/api/v1", ProtocolKind::SystemOne).unwrap(),
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(
+            detect_base(
+                "https://openrouter.ai/api/alpha/decisions",
+                ProtocolKind::SystemOne
+            )
+            .unwrap(),
+            "https://openrouter.ai/api/alpha/decisions"
+        );
+        assert_eq!(
+            detect_base("https://api.typesafe.ai", ProtocolKind::SystemOne).unwrap(),
+            "https://api.typesafe.ai/v1"
+        );
     }
 
     #[test]
@@ -934,5 +1018,78 @@ mod tests {
             "{request}"
         );
         assert!(request.contains(r#""model":"only-model""#), "{request}");
+    }
+
+    #[tokio::test]
+    async fn test_model_supports_system_one_ok_invalid_and_error_responses() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sender, mut received) = tokio::sync::mpsc::channel::<String>(3);
+        tokio::spawn(async move {
+            for idx in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0_u8; 8192];
+                let read = socket.read(&mut buf).await.unwrap();
+                let _ = sender
+                    .send(String::from_utf8_lossy(&buf[..read]).to_string())
+                    .await;
+                let (status, body) = match idx {
+                    0 => (
+                        "200 OK",
+                        r#"{"answers":{"ok":{"type":"noul","noul":0.99}}}"#,
+                    ),
+                    1 => ("200 OK", r#"{"unexpected":true}"#),
+                    _ => ("401 Unauthorized", r#"{"error":"invalid api key"}"#),
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+
+        let client = probe_client();
+        let ok = test_model(
+            &client,
+            &format!("http://{addr}/api/v1"),
+            "sk-test",
+            ProtocolKind::SystemOne,
+            "typesafe/jev-1.14",
+        )
+        .await;
+        assert!(ok.ok, "{ok:?}");
+        assert_eq!(ok.status, Some(200));
+        let req = received.recv().await.unwrap();
+        assert!(req.starts_with("POST /api/v1/systemone "), "{req}");
+        assert!(req.contains(r#""type":"noul""#), "{req}");
+
+        let invalid = test_model(
+            &client,
+            &format!("http://{addr}/api/v1"),
+            "sk-test",
+            ProtocolKind::SystemOne,
+            "typesafe/jev-1.14",
+        )
+        .await;
+        assert!(!invalid.ok, "{invalid:?}");
+        assert_eq!(invalid.status, Some(200));
+        assert!(invalid.error.contains("missing 'answers'"), "{invalid:?}");
+        let _ = received.recv().await.unwrap();
+
+        let unauthorized = test_model(
+            &client,
+            &format!("http://{addr}/api/v1"),
+            "sk-test",
+            ProtocolKind::SystemOne,
+            "typesafe/jev-1.14",
+        )
+        .await;
+        assert!(!unauthorized.ok, "{unauthorized:?}");
+        assert_eq!(unauthorized.status, Some(401));
+        assert!(
+            unauthorized.error.contains("invalid api key"),
+            "{unauthorized:?}"
+        );
     }
 }

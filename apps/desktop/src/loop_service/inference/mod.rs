@@ -10,7 +10,7 @@ use futures_util::{StreamExt, future::Shared};
 use parking_lot::Mutex;
 use prost::Message;
 use tokio::{
-    sync::{Mutex as AsyncMutex, Notify, mpsc},
+    sync::{Mutex as AsyncMutex, Notify, mpsc, watch},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -71,6 +71,7 @@ pub(crate) struct InferenceService {
     providers: ProviderStore,
     knowledge: KnowledgeService,
     calls: CallStore,
+    auto_review_model: watch::Receiver<Option<String>>,
 }
 
 type RouteDecision = Shared<tokio::sync::oneshot::Receiver<Result<InferenceRoute, Arc<Error>>>>;
@@ -193,14 +194,29 @@ struct ServeContext {
     conversation_id: String,
     model_id: String,
     model: Option<LocalModel>,
+    auto_review_active: bool,
     knowledge: KnowledgeService,
     state: Arc<Mutex<HashMap<String, InferenceRoute>>>,
     run: Weak<Run>,
 }
 
 impl InferenceService {
-    /// The service over custom providers, the rule store and the call log.
+    /// The service over custom providers, the rule store and the call log,
+    /// with local Auto-Review classification disabled.
+    #[cfg(test)]
     pub fn new(providers: ProviderStore, knowledge: KnowledgeService, calls: CallStore) -> Self {
+        let (_, auto_review_model) = watch::channel(None);
+        Self::with_auto_review(providers, knowledge, calls, auto_review_model)
+    }
+
+    /// The service over custom providers, the rule store, the call log, and a
+    /// live subscription to the selected local Auto-Review model id.
+    pub fn with_auto_review(
+        providers: ProviderStore,
+        knowledge: KnowledgeService,
+        calls: CallStore,
+        auto_review_model: watch::Receiver<Option<String>>,
+    ) -> Self {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::default(),
@@ -208,6 +224,7 @@ impl InferenceService {
             providers,
             knowledge,
             calls,
+            auto_review_model,
         }
     }
 
@@ -358,9 +375,23 @@ impl InferenceService {
         let model_id = model_id.as_str();
         let local = configured.is_some() || model_id.starts_with(CUSTOM_MODEL_ID_PREFIX);
         let route = if local {
+            let configured_auto_review = self.auto_review_model.borrow().clone();
+            let auto_review_active = match configured_auto_review.as_deref() {
+                Some(id) if self.providers.auto_review_model(id).is_some() => true,
+                Some(id) => {
+                    tracing::warn!(
+                        request_id,
+                        auto_review_model = id,
+                        "configured Auto-Review model is unavailable; classifier disabled for this run"
+                    );
+                    false
+                }
+                None => false,
+            };
             tracing::info!(
                 request_id,
                 model_id,
+                auto_review_active,
                 "routing Cursor RunInference to BYOK provider"
             );
             let (sender, receiver) = mpsc::channel(RUN_INPUT_QUEUE_FRAMES);
@@ -378,6 +409,7 @@ impl InferenceService {
                         model_id: model.model_id,
                         provider_type: model.provider_type,
                     }),
+                    auto_review_active,
                     knowledge: self.knowledge.clone(),
                     state: Arc::clone(&self.state),
                     run: Arc::downgrade(&run),
@@ -646,6 +678,7 @@ async fn serve(
         conversation_id,
         model_id,
         model,
+        auto_review_active,
         knowledge,
         state,
         run,
@@ -659,6 +692,7 @@ async fn serve(
         model_id: &model_id,
         models: &models,
         model: model.as_ref(),
+        auto_review_active,
     };
     let mut loop_state = LoopState {
         output: Arc::clone(&output),
@@ -667,8 +701,9 @@ async fn serve(
         tasks: JoinSet::new(),
         exit: None,
         provider_call_index: 0,
-        // The run learns its context window from the client's requested model when available.
-        run_context_window: None,
+        // The run learns its requested model (context window, reasoning effort,
+        // fast tier, max_mode) from the client's `RunRequest` handshake.
+        run_requested_model: None,
     };
     let mut heartbeat = tokio::time::interval(SERVER_HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -736,7 +771,7 @@ impl RunExit {
 }
 
 /// Per-stream state owned by [`serve`]: the output hub, live invocations,
-/// spawned tasks, and the context window the client asked for.
+/// spawned tasks, and the requested model parameters from the run handshake.
 struct LoopState {
     output: Arc<OutputHub>,
     cancellation: CancellationToken,
@@ -744,7 +779,7 @@ struct LoopState {
     tasks: JoinSet<()>,
     exit: Option<RunExit>,
     provider_call_index: u64,
-    run_context_window: Option<u64>,
+    run_requested_model: Option<pb::InferenceRequestedModel>,
 }
 
 impl LoopState {
@@ -807,11 +842,12 @@ impl LoopState {
         request: &pb::RunInferenceRunRequest,
         rules: Vec<agent::CursorRule>,
     ) -> pb::run_inference_server_message::Message {
+        self.run_requested_model
+            .clone_from(&request.requested_model);
         let requested_window = project::requested_context_window(request.requested_model.as_ref())
             .ok()
             .flatten();
-        self.run_context_window = requested_window;
-        if self.run_context_window.is_none() {
+        if requested_window.is_none() {
             tracing::info!(
                 model_id = setup.model_id,
                 "inference_context_window_unknown"
@@ -821,11 +857,9 @@ impl LoopState {
         pb::run_inference_server_message::Message::RunReady(pb::RunInferenceRunReady {
             summarization: Some(run_ready::summarization_config(
                 defaults.resolved_model.as_ref(),
-                self.run_context_window,
+                requested_window,
             )),
-            prompt_model_metadata: Some(
-                setup.prompt_model_metadata(request, self.run_context_window),
-            ),
+            prompt_model_metadata: Some(setup.prompt_model_metadata(request, requested_window)),
             non_file_rules: rules,
             ..defaults
         })
@@ -862,14 +896,18 @@ impl LoopState {
             invocation_error(&self.output, id, "RunInference model request is missing");
             return;
         };
-        let request =
-            match project::project(&request, setup.model_id, self.run_context_window, models) {
-                Ok(request) => request,
-                Err(error) => {
-                    invocation_error(&self.output, id, &error.to_string());
-                    return;
-                }
-            };
+        let request = match project::project(
+            &request,
+            setup.model_id,
+            self.run_requested_model.as_ref(),
+            models,
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                invocation_error(&self.output, id, &error.to_string());
+                return;
+            }
+        };
         let context_window_tokens = request.model.context_window_tokens;
         let cancellation = self.cancellation.child_token();
         self.invocations
@@ -947,6 +985,7 @@ struct RunSetup<'a> {
     model_id: &'a str,
     models: &'a [CatalogModel],
     model: Option<&'a LocalModel>,
+    auto_review_active: bool,
 }
 
 impl RunSetup<'_> {
@@ -1083,6 +1122,9 @@ impl RunSetup<'_> {
                 request,
             )),
             feature_flags: run_ready::prompt_feature_flags(),
+            smart_mode_classifier_mode: self.auto_review_active.then_some(true),
+            smart_mode_classifier_shadow_mode: self.auto_review_active.then_some(false),
+            smart_mode_classifier_invoked_files: self.auto_review_active.then_some(true),
             // `is_composer_matterhorn` and the rest of the Composer family bits
             // are left to `Default` (false) on purpose; see the doc comment on
             // this method and `docs/protocol/cursor-prompt-model-metadata.md` §9.
@@ -1317,5 +1359,9 @@ async fn start_recorder(
     .await
 }
 
+#[cfg(test)]
+mod auto_review_tests;
+#[cfg(test)]
+mod provider_tests;
 #[cfg(test)]
 mod tests;

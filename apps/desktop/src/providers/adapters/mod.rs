@@ -3,6 +3,7 @@
 mod anthropic;
 mod chat;
 mod responses;
+pub(crate) mod system_one;
 mod tools;
 
 use std::{borrow::Cow, collections::HashMap, time::Duration};
@@ -42,6 +43,9 @@ pub enum ProtocolKind {
     #[prop(rename = "anthropic")]
     #[serde(rename = "anthropic")]
     Anthropic,
+    #[prop(rename = "system-one")]
+    #[serde(rename = "system-one")]
+    SystemOne,
 }
 
 impl ProtocolKind {
@@ -50,14 +54,20 @@ impl ProtocolKind {
             "openai-chat" => Ok(Self::OpenAiChat),
             "openai-responses" => Ok(Self::OpenAiResponses),
             "anthropic" => Ok(Self::Anthropic),
+            "system-one" => Ok(Self::SystemOne),
             other => Err(Error::Protocol(format!("unknown protocol: {other}"))),
         }
+    }
+
+    #[must_use]
+    pub const fn is_decision(self) -> bool {
+        matches!(self, Self::SystemOne)
     }
 
     fn extra_headers(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Anthropic => &[("anthropic-version", "2023-06-01")],
-            Self::OpenAiChat | Self::OpenAiResponses => &[],
+            Self::OpenAiChat | Self::OpenAiResponses | Self::SystemOne => &[],
         }
     }
 }
@@ -87,6 +97,11 @@ pub(crate) fn prepare_stream_request(
             responses::build_body(model_name, invocation, &tool_names)?
         }
         ProtocolKind::Anthropic => anthropic::build_body(model_name, invocation, &tool_names)?,
+        ProtocolKind::SystemOne => {
+            return Err(Error::Config(
+                "System One decision models cannot be used for streaming chat".into(),
+            ));
+        }
     };
     let body_text = serde_json::to_string(&body)?;
     let mut headers = HashMap::from([
@@ -128,6 +143,11 @@ pub(crate) async fn execute_stream(
         ProtocolKind::OpenAiChat => Box::new(chat::Parser::new(tool_names)),
         ProtocolKind::OpenAiResponses => Box::new(responses::Parser::new(tool_names)),
         ProtocolKind::Anthropic => Box::new(anthropic::Parser::new(tool_names)),
+        ProtocolKind::SystemOne => {
+            return Err(Error::Config(
+                "System One decision models cannot be used for streaming chat".into(),
+            ));
+        }
     };
     read_sse(response, cancellation, recorder, parser.as_mut(), &mut emit).await?;
     parser.finish(&mut emit)?;
@@ -658,8 +678,9 @@ fn collect_events(parser: &mut dyn ProtocolParser, payloads: &[&str]) -> Result<
 #[cfg(test)]
 mod tests {
     use crate::model::{
-        ContentPart, ModelInvocation, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
-        PromptSpec, ProviderReplayState, Role, ToolCallContent, ToolDefinition, ToolResultContent,
+        ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch, ProjectedContent,
+        ProjectedMessage, PromptSpec, ProviderReplayState, Role, ToolCallContent, ToolDefinition,
+        ToolResultContent,
     };
     use crate::provider::ModelEvent;
     use crate::providers::adapters::{ToolNames, collect_events};
@@ -680,6 +701,7 @@ mod tests {
                 prompt: PromptSpec {
                     instructions: "You are concise.".into(),
                     tools: Vec::new(),
+                    web_search: NativeWebSearch::Disabled,
                 },
                 model: ModelSpec::new("custom:p/m"),
                 history: vec![ProjectedMessage {

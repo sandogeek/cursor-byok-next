@@ -75,6 +75,8 @@ struct RawModelEntry {
     #[serde(default)]
     modalities: Option<Modalities>,
     #[serde(default)]
+    architecture: Option<RawArchitecture>,
+    #[serde(default)]
     pricing: Option<RawPricing>,
     #[serde(default)]
     reasoning_levels: Option<Vec<String>>,
@@ -128,6 +130,16 @@ pub(super) struct RawMagpiePriceTier {
 struct Modalities {
     #[serde(default)]
     input: Vec<String>,
+    #[serde(default)]
+    output: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawArchitecture {
+    #[serde(default)]
+    input_modalities: Vec<String>,
+    #[serde(default)]
+    output_modalities: Vec<String>,
 }
 
 /// Prices as OpenRouter-style per-token numbers, string or JSON number.
@@ -206,6 +218,22 @@ pub(super) async fn fetch_magpie_models(
     .await
 }
 
+fn resolve_fetch_models_url(base_url: &str, protocol: ProtocolKind) -> Result<Url> {
+    let endpoint = resolve_models_url(base_url)?;
+    let mut url = Url::parse(&endpoint)
+        .map_err(|error| Error::Config(format!("invalid models endpoint URL: {error}")))?;
+    if protocol == ProtocolKind::SystemOne
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("openrouter.ai"))
+        && url.query().is_none()
+    {
+        url.query_pairs_mut()
+            .append_pair("output_modalities", "decisions");
+    }
+    Ok(url)
+}
+
 async fn fetch_models_within(
     client: &reqwest::Client,
     base_url: &str,
@@ -215,9 +243,7 @@ async fn fetch_models_within(
     extra_headers: &[(&str, &str)],
     order: ModelOrder,
 ) -> Result<Vec<FetchedModel>> {
-    let endpoint = resolve_models_url(base_url)?;
-    let url = Url::parse(&endpoint)
-        .map_err(|error| Error::Config(format!("invalid models endpoint URL: {error}")))?;
+    let url = resolve_fetch_models_url(base_url, protocol)?;
     let mut request = client
         .get(url)
         .timeout(timeout)
@@ -307,8 +333,33 @@ fn is_non_chat_kind(kind: Option<&str>) -> bool {
     };
     matches!(
         kind.trim().to_ascii_lowercase().as_str(),
-        "image" | "video" | "decision" | "embedding" | "rerank"
+        "image" | "video" | "embedding" | "rerank"
     )
+}
+
+fn is_decision_modality(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "decision" | "decisions"
+    )
+}
+
+fn is_decision_model(entry: &RawModelEntry) -> bool {
+    if entry
+        .kind
+        .as_deref()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("decision"))
+    {
+        return true;
+    }
+    entry.architecture.as_ref().is_some_and(|arch| {
+        arch.output_modalities
+            .iter()
+            .any(|m| is_decision_modality(m))
+    }) || entry
+        .modalities
+        .as_ref()
+        .is_some_and(|mod_| mod_.output.iter().any(|m| is_decision_modality(m)))
 }
 
 fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
@@ -332,7 +383,7 @@ fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
             .or(entry.context_length)
             .filter(|tokens| *tokens > 0),
         max_output_tokens: entry.max_output_tokens.filter(|tokens| *tokens > 0),
-        images: accepts_images(entry.modalities.as_ref()),
+        images: accepts_images(entry.modalities.as_ref(), entry.architecture.as_ref()),
         efforts: entry
             .reasoning_levels
             .as_deref()
@@ -347,7 +398,8 @@ fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
             .magpie_prefers
             .as_deref()
             .and_then(endpoint_protocol)
-            .or_else(|| protocol_from_endpoints(&entry.native_endpoints)),
+            .or_else(|| protocol_from_endpoints(&entry.native_endpoints))
+            .or_else(|| is_decision_model(entry).then_some(ProtocolKind::SystemOne)),
         id,
         display_name,
     }
@@ -416,13 +468,15 @@ pub(super) fn parse_magpie_price(raw: &RawMagpiePrice, multiplier: f64) -> Optio
     })
 }
 
-fn accepts_images(modalities: Option<&Modalities>) -> bool {
-    modalities.is_some_and(|modalities| {
-        modalities.input.iter().any(|input| {
+fn accepts_images(modalities: Option<&Modalities>, architecture: Option<&RawArchitecture>) -> bool {
+    let matches_media = |values: &[String]| {
+        values.iter().any(|input| {
             let input = input.to_ascii_lowercase();
             input == "image" || input == "pdf"
         })
-    })
+    };
+    modalities.is_some_and(|m| matches_media(&m.input))
+        || architecture.is_some_and(|a| matches_media(&a.input_modalities))
 }
 
 pub(super) fn canonical_efforts(levels: &[String]) -> Option<Vec<String>> {
@@ -460,7 +514,11 @@ fn per_million(per_token: f64) -> f64 {
 fn price_from(pricing: Option<&RawPricing>) -> Option<ModelPrice> {
     let pricing = pricing?;
     let input = per_million(value_f64(pricing.prompt.as_ref()?)?);
-    let output = per_million(value_f64(pricing.completion.as_ref()?)?);
+    let output = pricing
+        .completion
+        .as_ref()
+        .and_then(value_f64)
+        .map_or(0.0, per_million);
     if !input.is_finite() || !output.is_finite() {
         return None;
     }
@@ -492,6 +550,8 @@ fn endpoint_protocol(endpoint: &str) -> Option<ProtocolKind> {
         Some(ProtocolKind::OpenAiResponses)
     } else if endpoint.ends_with("/chat/completions") {
         Some(ProtocolKind::OpenAiChat)
+    } else if endpoint.ends_with("/systemone") || endpoint.ends_with("/decisions") {
+        Some(ProtocolKind::SystemOne)
     } else {
         None
     }
@@ -657,5 +717,52 @@ mod tests {
         assert_eq!(models[1].display_name, "Magpie Label");
         assert_eq!(models[1].max_output_tokens, Some(8192));
         assert_eq!(models[1].protocol, Some(ProtocolKind::Anthropic));
+    }
+
+    #[test]
+    fn parses_openrouter_and_magpie_decision_models_and_appends_openrouter_filter() {
+        let openrouter_payload = br#"{"data":[
+            {
+                "id":"perplexity/pplx-decider-flash-v1.3:free",
+                "name":"Perplexity: Decider Flash v1.3 (free)",
+                "context_length":262144,
+                "architecture":{"input_modalities":["text","image"],"output_modalities":["decisions"]},
+                "pricing":{"prompt":"0.00000001"}
+            },
+            {
+                "id":"local-decider",
+                "kind":"decision",
+                "native_endpoints":["/v1/systemone"]
+            }
+        ]}"#;
+        let included = parse_models_payload(openrouter_payload).unwrap();
+        assert_eq!(included.len(), 2);
+        let local = &included[0];
+        assert_eq!(local.id, "local-decider");
+        assert_eq!(local.protocol, Some(ProtocolKind::SystemOne));
+        let pplx = &included[1];
+        assert_eq!(pplx.id, "perplexity/pplx-decider-flash-v1.3:free");
+        assert_eq!(pplx.context_window, Some(262_144));
+        assert!(pplx.images);
+        assert_eq!(pplx.protocol, Some(ProtocolKind::SystemOne));
+        let price = pplx.price.as_ref().expect("prompt-only price");
+        assert!((price.input - 0.01).abs() < 1e-9);
+        assert!((price.output - 0.0).abs() < 1e-9);
+
+        let preserved =
+            parse_models_payload_with_order(openrouter_payload, ModelOrder::Preserve).unwrap();
+        assert_eq!(preserved.len(), 2);
+        assert_eq!(preserved[0].id, "perplexity/pplx-decider-flash-v1.3:free");
+        assert_eq!(preserved[0].protocol, Some(ProtocolKind::SystemOne));
+        assert_eq!(preserved[1].id, "local-decider");
+        assert_eq!(preserved[1].protocol, Some(ProtocolKind::SystemOne));
+
+        let openrouter_url =
+            resolve_fetch_models_url("https://openrouter.ai/api/v1", ProtocolKind::SystemOne)
+                .unwrap();
+        assert_eq!(
+            openrouter_url.as_str(),
+            "https://openrouter.ai/api/v1/models?output_modalities=decisions"
+        );
     }
 }

@@ -8,9 +8,9 @@ use serde_json::{Map, Value};
 use crate::{
     Error, Result,
     model::{
-        CatalogModel, ContentPart, ModelRequest, ModelSpec, ProjectedContent, ProjectedMessage,
-        PromptSpec, ProviderReplayState, Reasoning, Role, ToolCallContent, ToolDefinition,
-        ToolResultContent, joined_text, parse_token_count,
+        CatalogModel, ContentPart, ModelLatency, ModelRequest, ModelSpec, NativeWebSearch,
+        ProjectedContent, ProjectedMessage, PromptSpec, ProviderReplayState, Reasoning, Role,
+        ToolCallContent, ToolDefinition, ToolResultContent, joined_text, parse_token_count,
     },
     protocol::{prost_json, prost_struct, proto::inference::v1 as pb, try_json_struct_from_str},
 };
@@ -28,15 +28,16 @@ const ROLE_SYSTEM_MESSAGE: i32 = 4;
 pub(crate) fn project(
     input: &pb::InferenceStreamRequest,
     model_id: &str,
-    configured_context_window_tokens: Option<u64>,
+    run_requested_model: Option<&pb::InferenceRequestedModel>,
     models: &[CatalogModel],
 ) -> Result<ModelRequest> {
-    let model = project_model(input, model_id, configured_context_window_tokens)?;
+    let model = project_model(input, model_id, run_requested_model)?;
     let instructions = Instructions::collect(&input.messages)?;
     Ok(ModelRequest {
         prompt: PromptSpec {
             instructions: instructions.text,
             tools: project_tools(input, models),
+            web_search: NativeWebSearch::Disabled,
         },
         model,
         history: project_history(
@@ -46,12 +47,13 @@ pub(crate) fn project(
     })
 }
 
-/// Builds the model spec: context window, output limit, sampling params and
-/// reasoning effort, all taken from the client's requested model.
+/// Builds the model spec: context window, output limit, sampling params,
+/// latency tier and reasoning effort, inheriting run-level handshake
+/// parameters when the invocation itself omits `requested_model`.
 fn project_model(
     input: &pb::InferenceStreamRequest,
     model_id: &str,
-    configured_context_window_tokens: Option<u64>,
+    run_requested_model: Option<&pb::InferenceRequestedModel>,
 ) -> Result<ModelSpec> {
     let mut model = ModelSpec::new(model_id);
     if let Some(config) = &input.model_config {
@@ -68,26 +70,50 @@ fn project_model(
         }
         model.extra_params = Value::Object(extra);
     }
-    if let Some(requested) = &input.requested_model {
-        if requested.max_mode {
-            model.reasoning = Reasoning::Adaptive;
-        }
-        for parameter in &requested.parameters {
-            match parameter.id.as_str() {
-                "effort" | "reasoning" => {
-                    model.reasoning = Reasoning::Effort(parameter.value.clone());
-                }
-                "context" => {
-                    model.context_window_tokens = Some(parse_context_tokens(&parameter.value)?);
-                }
-                _ => {}
-            }
-        }
+    if let Some(requested) = run_requested_model {
+        apply_requested_model(&mut model, requested)?;
     }
-    if model.context_window_tokens.is_none() {
-        model.context_window_tokens = configured_context_window_tokens;
+    if let Some(requested) = &input.requested_model {
+        apply_requested_model(&mut model, requested)?;
     }
     Ok(model)
+}
+
+fn apply_requested_model(
+    model: &mut ModelSpec,
+    requested: &pb::InferenceRequestedModel,
+) -> Result<()> {
+    if requested.max_mode && !model.reasoning.is_enabled() {
+        model.reasoning = Reasoning::Adaptive;
+    }
+    for parameter in &requested.parameters {
+        match parameter.id.as_str() {
+            "effort" | "reasoning" => {
+                let effort = parameter.value.trim();
+                if !effort.is_empty() {
+                    model.reasoning = if effort.eq_ignore_ascii_case("none")
+                        || effort.eq_ignore_ascii_case("off")
+                    {
+                        Reasoning::Off
+                    } else {
+                        Reasoning::Effort(effort.to_owned())
+                    };
+                }
+            }
+            "fast" => {
+                model.latency = if parameter.value.trim().eq_ignore_ascii_case("true") {
+                    ModelLatency::Fast
+                } else {
+                    ModelLatency::Standard
+                };
+            }
+            "context" => {
+                model.context_window_tokens = Some(parse_context_tokens(&parameter.value)?);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn project_tools(
@@ -584,6 +610,110 @@ mod tests {
         };
         assert_eq!(calls[0].arguments, serde_json::json!({}));
         assert_eq!(calls[1].arguments, serde_json::json!({}));
+    }
+
+    #[test]
+    fn run_requested_model_supplies_reasoning_fast_and_context_when_invoke_omits_it() {
+        let run_requested = pb::InferenceRequestedModel {
+            model_id: "custom:p/gpt-5".into(),
+            max_mode: false,
+            parameters: vec![
+                pb::InferenceModelParameterValue {
+                    id: "context".into(),
+                    value: "356k".into(),
+                },
+                pb::InferenceModelParameterValue {
+                    id: "reasoning".into(),
+                    value: "xhigh".into(),
+                },
+                pb::InferenceModelParameterValue {
+                    id: "fast".into(),
+                    value: "true".into(),
+                },
+            ],
+            built_in_model: false,
+        };
+        let invoke = pb::InferenceStreamRequest {
+            messages: vec![text(1, "hello")],
+            ..Default::default()
+        };
+
+        let projected = project(&invoke, "custom:p/gpt-5", Some(&run_requested), &[]).unwrap();
+        assert_eq!(projected.model.reasoning, Reasoning::Effort("xhigh".into()));
+        assert_eq!(projected.model.latency, ModelLatency::Fast);
+        assert_eq!(projected.model.context_window_tokens, Some(356_000));
+    }
+
+    #[test]
+    fn invoke_requested_model_overrides_run_parameters() {
+        let run_requested = pb::InferenceRequestedModel {
+            model_id: "custom:p/gpt-5".into(),
+            max_mode: false,
+            parameters: vec![
+                pb::InferenceModelParameterValue {
+                    id: "context".into(),
+                    value: "356k".into(),
+                },
+                pb::InferenceModelParameterValue {
+                    id: "reasoning".into(),
+                    value: "high".into(),
+                },
+                pb::InferenceModelParameterValue {
+                    id: "fast".into(),
+                    value: "true".into(),
+                },
+            ],
+            built_in_model: false,
+        };
+        let invoke = pb::InferenceStreamRequest {
+            messages: vec![text(1, "hello")],
+            requested_model: Some(pb::InferenceRequestedModel {
+                parameters: vec![
+                    pb::InferenceModelParameterValue {
+                        id: "reasoning".into(),
+                        value: "low".into(),
+                    },
+                    pb::InferenceModelParameterValue {
+                        id: "fast".into(),
+                        value: "false".into(),
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let projected = project(&invoke, "custom:p/gpt-5", Some(&run_requested), &[]).unwrap();
+        assert_eq!(projected.model.reasoning, Reasoning::Effort("low".into()));
+        assert_eq!(projected.model.latency, ModelLatency::Standard);
+        assert_eq!(projected.model.context_window_tokens, Some(356_000));
+    }
+
+    #[test]
+    fn max_mode_enables_adaptive_reasoning_and_none_or_off_disables_it() {
+        let max_only = pb::InferenceRequestedModel {
+            max_mode: true,
+            ..Default::default()
+        };
+        let invoke = pb::InferenceStreamRequest {
+            messages: vec![text(1, "hello")],
+            ..Default::default()
+        };
+        let adaptive = project(&invoke, "custom:p/gpt-5", Some(&max_only), &[]).unwrap();
+        assert_eq!(adaptive.model.reasoning, Reasoning::Adaptive);
+
+        for disabled in ["none", "off"] {
+            let run_requested = pb::InferenceRequestedModel {
+                max_mode: true,
+                parameters: vec![pb::InferenceModelParameterValue {
+                    id: "reasoning".into(),
+                    value: disabled.into(),
+                }],
+                ..Default::default()
+            };
+            let off = project(&invoke, "custom:p/gpt-5", Some(&run_requested), &[]).unwrap();
+            assert_eq!(off.model.reasoning, Reasoning::Off);
+        }
     }
 
     fn text(role: i32, content: &str) -> pb::InferenceCoreMessage {

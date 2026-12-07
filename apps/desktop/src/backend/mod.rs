@@ -2,12 +2,15 @@
 
 mod account;
 mod analytics;
+mod auto_review;
 pub(crate) mod catalog;
 mod compatibility;
 mod context;
+pub(crate) mod image_gen;
 mod knowledge;
 mod proxy;
 mod server_config;
+pub(crate) mod web_tools;
 
 pub use context::{ContextChoice, ContextPreset};
 
@@ -87,17 +90,29 @@ impl Backend {
         #[cfg(feature = "cursor-capture")] exchange_store: Option<cursor_capture::ExchangeStore>,
     ) -> Result<Self> {
         let knowledge = KnowledgeService::with_root(rules_dir)?;
-        let inference = InferenceService::new(providers.clone(), knowledge.clone(), calls);
+        let web_tools_settings = web_tools::shared_settings()?;
+        let web_tools_runtime = web_tools::WebToolsRuntime::new()?;
+        let image_gen_settings = image_gen::shared_settings()?;
+        let inference = InferenceService::with_auto_review(
+            providers.clone(),
+            knowledge.clone(),
+            calls.clone(),
+            catalog.subscribe_auto_review(),
+        );
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let app = router(
             RouterServices {
                 providers,
+                calls,
                 inference,
                 proxy,
                 knowledge,
                 catalog,
+                web_tools_settings,
+                web_tools_runtime,
+                image_gen_settings,
             },
             addr,
             #[cfg(feature = "cursor-capture")]
@@ -221,11 +236,14 @@ pub(crate) const MISC_PATHS: [&str; 9] = [
 /// Each path lives in the group constant next to the handler that serves it, so
 /// the route table and this list cannot drift apart.
 pub(crate) fn provided_paths() -> impl Iterator<Item = &'static str> {
-    const GROUPS: [&[&str]; 5] = [
+    const GROUPS: [&[&str]; 8] = [
         &INFERENCE_PATHS,
         &ACCOUNT_PATHS,
         &CATALOG_PATHS,
         &KNOWLEDGE_PATHS,
+        &auto_review::AUTO_REVIEW_PATHS,
+        &web_tools::WEB_TOOLS_PATHS,
+        &image_gen::IMAGE_GEN_PATHS,
         &MISC_PATHS,
     ];
     GROUPS.into_iter().flatten().copied()
@@ -239,10 +257,14 @@ pub(crate) fn provides(path: &str) -> bool {
 
 struct RouterServices {
     providers: ProviderStore,
+    calls: CallStore,
     inference: InferenceService,
     proxy: proxy::CursorProxy,
     knowledge: KnowledgeService,
     catalog: Arc<catalog::CatalogSettings>,
+    web_tools_settings: Arc<web_tools::WebToolsSettings>,
+    web_tools_runtime: web_tools::WebToolsRuntime,
+    image_gen_settings: Arc<image_gen::ImageGenSettings>,
 }
 
 fn router(
@@ -252,15 +274,22 @@ fn router(
 ) -> Router {
     let RouterServices {
         providers,
+        calls,
         inference,
         proxy,
         knowledge,
         catalog,
+        web_tools_settings,
+        web_tools_runtime,
+        image_gen_settings,
     } = services;
     let router = inference_routes(Router::new())
         .merge(account_routes())
         .merge(catalog_routes())
         .merge(knowledge_routes())
+        .merge(auto_review_routes())
+        .merge(web_tools_routes())
+        .merge(image_gen_routes())
         .merge(misc_routes());
     #[cfg(feature = "cursor-capture")]
     let router = {
@@ -280,7 +309,11 @@ fn router(
         .layer(Extension(knowledge))
         .layer(Extension(inference))
         .layer(Extension(providers))
+        .layer(Extension(calls))
         .layer(Extension(catalog))
+        .layer(Extension(web_tools_settings))
+        .layer(Extension(web_tools_runtime))
+        .layer(Extension(image_gen_settings))
 }
 
 fn inference_routes(router: Router) -> Router {
@@ -319,6 +352,32 @@ fn knowledge_routes() -> Router {
         .route(KNOWLEDGE_PATHS[1], post(knowledge::list))
         .route(KNOWLEDGE_PATHS[2], post(knowledge::update))
         .route(KNOWLEDGE_PATHS[3], post(knowledge::remove))
+}
+
+fn auto_review_routes() -> Router {
+    Router::new().route(
+        auto_review::AUTO_REVIEW_PATHS[0],
+        post(auto_review::classify),
+    )
+}
+
+fn web_tools_routes() -> Router {
+    Router::new()
+        .route(
+            web_tools::WEB_TOOLS_PATHS[0],
+            post(web_tools::run_web_search),
+        )
+        .route(
+            web_tools::WEB_TOOLS_PATHS[1],
+            post(web_tools::run_web_fetch),
+        )
+}
+
+fn image_gen_routes() -> Router {
+    Router::new().route(
+        image_gen::IMAGE_GEN_PATHS[0],
+        post(image_gen::run_generate_image),
+    )
 }
 
 fn misc_routes() -> Router {
@@ -506,19 +565,28 @@ pub(crate) fn router_for_test(knowledge: KnowledgeService, proxy: proxy::CursorP
     let directory = tempfile::tempdir().expect("temporary call store").keep();
     let providers =
         ProviderStore::at(directory.join("providers.json")).expect("temporary provider store");
-    let inference = InferenceService::new(
+    let calls = CallStore::at(directory.join("calls.db"));
+    let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
+    let web_tools_settings = web_tools::WebToolsSettings::at(directory.join("web-tools.json"));
+    let web_tools_runtime = web_tools::WebToolsRuntime::new().expect("temporary web tools runtime");
+    let image_gen_settings = image_gen::ImageGenSettings::at(directory.join("image-gen.json"));
+    let inference = InferenceService::with_auto_review(
         providers.clone(),
         knowledge.clone(),
-        CallStore::at(directory.join("calls.db")),
+        calls.clone(),
+        catalog.subscribe_auto_review(),
     );
-    let catalog = catalog::CatalogSettings::at(directory.join("catalog.json"));
     router(
         RouterServices {
             providers,
+            calls,
             inference,
             proxy,
             knowledge,
             catalog: Arc::new(catalog),
+            web_tools_settings: Arc::new(web_tools_settings),
+            web_tools_runtime,
+            image_gen_settings: Arc::new(image_gen_settings),
         },
         "127.0.0.1:0".parse().expect("loopback test address"),
         #[cfg(feature = "cursor-capture")]
@@ -545,7 +613,11 @@ mod tests {
     #[test]
     fn every_provided_path_has_a_route_and_no_path_is_listed_twice() {
         let owned: Vec<&str> = provided_paths().collect();
-        assert_eq!(owned.len(), 2 + 9 + 7 + 4 + 9, "route count changed");
+        assert_eq!(
+            owned.len(),
+            2 + 9 + 7 + 4 + 1 + 2 + 1 + 9,
+            "route count changed"
+        );
         for (index, path) in owned.iter().enumerate() {
             assert!(
                 path.starts_with('/') && !path.contains("//"),

@@ -309,7 +309,7 @@ export function ProviderAddDialog(props: {
       const result = await props.catalog.testPreviewModel(
         url,
         keySecret().trim(),
-        protocol(),
+        candidateModel(id).protocol ?? protocol(),
         id,
       );
       candidateTests.update((prev) => ({

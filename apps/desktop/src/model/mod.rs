@@ -27,7 +27,8 @@ pub struct CatalogModel {
 }
 
 pub use inference::{
-    ModelInvocation, ModelLatency, ModelRequest, ModelSpec, PromptSpec, Reasoning, Usage,
+    ModelInvocation, ModelLatency, ModelRequest, ModelSpec, NativeWebSearch, PromptSpec, Reasoning,
+    Usage,
 };
 pub use message::{
     ContentPart, ProviderReplayState, Role, ToolCallContent, ToolResultContent, joined_text,

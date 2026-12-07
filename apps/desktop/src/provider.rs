@@ -65,6 +65,12 @@ pub enum ModelEvent {
     ToolCallEnd {
         index: usize,
     },
+    /// A web citation surfaced by a provider's native web-search tool.
+    Citation {
+        url: String,
+        title: String,
+        text: String,
+    },
     /// Provider-native state to hand back on the next turn.
     ProviderReplayState(ProviderReplayState),
     Usage(Usage),

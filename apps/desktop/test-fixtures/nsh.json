@@ -124,7 +124,7 @@
   "capabilities": {
     "application": true,
     "clipboard": true,
-    "host": ["cursor.*", "calls.*", "desktop.*", "models.*", "providers.*"],
+    "host": ["cursor.*", "calls.*", "desktop.*", "models.*", "providers.*", "webTools.*", "imageGen.*"],
     "statusBar": true,
     "openUrl": { "schemes": ["http", "https"] }
   }

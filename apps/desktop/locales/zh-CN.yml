@@ -78,6 +78,7 @@ providers:
     openaiChat: OpenAI 兼容
     openaiResponses: OpenAI Responses
     anthropic: Anthropic 兼容
+    systemOne: System One 决策
     inherit: 跟随供应商默认
   fields:
     name: 名称
@@ -494,6 +495,140 @@ settings:
     title: 模型选择器
     defaultContext: 默认上下文大小
     defaultContextHint: Cursor 的模型选择器为本地模型预选的上下文档位；新会话从这一档开始，仍可在选择器里临时更改。
+  autoReview:
+    title: Auto-Review
+    model: 分类器模型
+    modelHint: 当 Cursor 使用 Auto-Review 模式时，由指定自定义模型执行本地工具风险分类；设为关闭则原样转发官方。支持轻量对话模型与 System One 决策模型（如 Jev、pplx-decider）。
+    off: 关闭（转发官方）
+    unavailable: 不可用
+    missingNotice: 当前保存的模型已禁用或缺少可用密钥，Auto-Review 将默认拒绝自动执行，请改选模型或设为关闭。
+    emptyHint: 暂无可用模型，请先在「供应商」页启用供应商、密钥和模型。
+  webTools:
+    title: 联网工具
+    configure: 配置后端…
+    dialogTitle: 配置联网工具
+    save: 保存
+    saved: 联网工具配置已保存。
+    clearKey: 清除密钥
+    keyCleared: 将在保存后清除密钥
+    mode:
+      local: 本地执行
+      upstream: 转发官方
+    tabs:
+      search: 搜索（WebSearch）
+      fetch: 抓取（WebFetch）
+    search:
+      title: 联网搜索（WebSearch）
+      summaryUpstream: 当前转发到 Cursor 官方服务。
+      summaryLocal: "本地执行 · %{providers}"
+      parallelTag: 并行
+      maxResults: 最多 %{count} 条结果
+      byokFollowTurn: 跟随当前对话模型
+      byokModelLabel: 使用的 BYOK 模型
+      parallel: 并行搜索
+      parallelHint: 同时请求所有已启用的搜索后端，合并去重后返回。
+      maxResultsLabel: 最大结果数
+      apiKeyLabel: API Key
+      apiKeyPlaceholder: 输入 API Key
+      apiKeySavedPlaceholder: "已保存（%{masked}），留空则保持不变"
+      baseUrlLabel: Base URL（可选）
+      baseUrlPlaceholder: https://api.firecrawl.dev
+      andiBaseUrlPlaceholder: https://api.andiai.com
+      grokBaseUrlPlaceholder: https://api.x.ai
+      grokProtocolLabel: 接口协议
+      grokProtocolResponses: xAI Responses
+      grokProtocolChat: 兼容 Chat
+      grokModelLabel: 模型名（可选）
+      grokModelPlaceholder: grok-4-1-fast
+      grokXSearchLabel: 同时搜索 X（Twitter）
+      grokXSearchHint: 在 xAI Responses 请求中一并启用 x_search 工具
+      providers:
+        byokModel:
+          name: BYOK 模型原生搜索
+          hint: 调用带内置搜索能力的 BYOK 模型执行检索（Responses / Anthropic / 兼容端）
+        duckduckgo:
+          name: DuckDuckGo
+          hint: 免费，无需 API Key；默认启用且作为兜底
+        andi:
+          name: Andi Search
+          hint: AI 语义搜索（andisearch.com / api.andiai.com）· 需 API Key，支持自定义 Base URL
+        grok:
+          name: Grok
+          hint: 支持 xAI Responses（web_search / x_search）与兼容 Chat 接口（适配 grok2api）
+        exa:
+          name: Exa
+          hint: 语义搜索 · 需 API Key
+        tavily:
+          name: Tavily
+          hint: 面向 LLM 的搜索 · 需 API Key
+        brave:
+          name: Brave Search
+          hint: 独立网页索引 · 需 API Key
+        jina:
+          name: Jina Search
+          hint: 摘要与全文提取 · API Key 可选
+        firecrawl:
+          name: Firecrawl
+          hint: 抓取与搜索 · 支持自建 Base URL
+    fetch:
+      title: 网页抓取（WebFetch）
+      summaryUpstream: 当前转发到 Cursor 官方服务。
+      summaryLocal: "本地执行 · %{provider}"
+      providerLabel: 抓取后端
+      providers:
+        builtin:
+          name: 内置抓取（HTML → Markdown）
+          hint: 本地直接请求并转为 Markdown，自动屏蔽 localhost 与私网地址，5 分钟缓存
+        andi:
+          name: Andi Fetch
+          hint: 调用 Andi /api/v1/fetch 提取 Markdown，需 API Key，支持自定义 Base URL
+        jina:
+          name: Jina Reader
+          hint: 经 r.jina.ai 抓取并渲染动态页面，API Key 可选
+        firecrawl:
+          name: Firecrawl Scrape
+          hint: 调用 Firecrawl /v1/scrape 接口，支持自建 Base URL
+  imageGen:
+    title: 图片生成
+    rowTitle: 图片生成（GenerateImage）
+    configure: 配置后端…
+    dialogTitle: 配置图片生成
+    save: 保存
+    saved: 图片生成配置已保存。
+    clearKey: 清除密钥
+    keyCleared: 将在保存后清除密钥
+    mode:
+      upstream: 转发官方
+      local: 本地执行
+    summaryUpstream: 当前转发到 Cursor 官方服务。
+    summaryLocal: "本地执行 · %{protocol} · %{model} · %{source}"
+    protocolLabel: 生成协议
+    protocols:
+      openaiImages:
+        name: OpenAI Images
+        hint: 调用 /images/generations 与 /images/edits（支持 gpt-image-1、dall-e-3、grok-imagine-image 及兼容代理）
+      gemini:
+        name: Gemini 原生（IMAGE 模态）
+        hint: 调用 :generateContent（支持 gemini-2.5-flash-image、Nano Banana、参考图与宽高比）
+    sourceLabel: 凭证来源
+    source:
+      provider: 复用已有供应商
+      custom: 自定义端点与密钥
+      providerUnset: 未选择供应商
+      customOfficial: 默认官方端点
+    providerLabel: 选择供应商
+    providerPlaceholder: 请选择已启用的供应商…
+    apiKeyLabel: API Key
+    apiKeyPlaceholder: 输入 API Key
+    apiKeySavedPlaceholder: "已保存密钥（%{masked}），留空保留"
+    baseUrlLabel: Base URL（可选）
+    openaiBaseUrlPlaceholder: https://api.openai.com
+    geminiBaseUrlPlaceholder: https://generativelanguage.googleapis.com
+    modelLabel: 模型名（可选）
+    warnings:
+      noProvider: 尚未选择供应商，请点击「配置后端…」选择一个已启用的供应商或改用自定义端点。
+      providerUnavailable: 当前所选供应商已禁用、缺少可用密钥或已删除，请重新配置。
+      noApiKey: 使用默认官方端点需要填写 API Key，或填写自建代理 Base URL。
   startup:
     title: 启动与窗口
   interface:

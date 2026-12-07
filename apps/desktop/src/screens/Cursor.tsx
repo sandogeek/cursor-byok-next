@@ -1,5 +1,5 @@
-import { effect, platform, Scroll, signal, Text, View } from "nsh";
-import { Tray, currentWindow, titleBar } from "nsh/desktop";
+import { cleanup, effect, platform, Scroll, signal, Text, View } from "nsh";
+import { Application, Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
 import type { ImageAsset } from "nsh";
@@ -13,6 +13,8 @@ import { Calls, type CallLog } from "./Calls";
 import { Overview } from "./Overview";
 import { Providers, type CustomProvidersCatalog } from "./Providers";
 import { SystemSettings } from "./SystemSettings";
+import type { ImageGenPreferences } from "./ImageGenSettings";
+import type { WebToolsPreferences } from "./WebToolsSettings";
 import {
   createTakeoverController,
   TakeoverBanner,
@@ -37,9 +39,12 @@ export interface DesktopPreferences {
 export interface ModelPreferences {
   snapshot(): Promise<ModelsState>;
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
+  setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
 }
 
-export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
+export type { ImageGenPreferences, WebToolsPreferences };
+
+export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; imageGen?: ImageGenPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
   const isDev = Boolean(props.development);
@@ -48,11 +53,16 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
     props.desktop.setWindowPresence(presence).catch((cause: unknown) => {
       console.warn("the Dock icon state did not follow the window", cause);
     });
+  let wasOpen: boolean | undefined = silentStart ? false : undefined;
+  const setPresence = (open: boolean) => {
+    wasOpen = open;
+    return syncWindowPresence(open ? "open" : "closed");
+  };
   const reopen = () => {
-    if (platform.os === "macos") {
+    if (platform.os === "macos" && wasOpen !== true) {
       // Restore Regular activation policy before focusing when Dock is enabled
       // so the menu bar and Dock icon appear with the window.
-      void syncWindowPresence("open").finally(() => window.focus());
+      void setPresence(true).finally(() => window.focus());
       return;
     }
     window.focus();
@@ -60,6 +70,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   if (isDev) {
     if (platform.desktop) {
       window.set({ title: "Cursor-BYOK-Next (Dev)" });
+      cleanup(Application.on("reopen", () => window.focus()));
     }
   } else {
     Tray.set({
@@ -75,19 +86,25 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
     if (platform.desktop) {
       window.set({ closeOnPress: false });
       window.on("closePress", () => window.hide());
+      cleanup(Application.on("reopen", reopen));
     }
     // NSH opens the first window with the first frame (`window.defaultVisible`
     // has no effect), so a silent launch hides it while it renders: the request
     // goes to the window before that frame is on the screen.
     if (platform.desktop && silentStart) window.hide();
     if (platform.os === "macos") {
-      let wasOpen = !silentStart;
       effect(() => {
         const state = window.state();
         if (!state) return;
         const open = state.visible || state.minimized;
-        if (open !== wasOpen) {
-          void syncWindowPresence(open ? "open" : "closed");
+        if (wasOpen === undefined && !open && !silentStart) {
+          // NSH 0.7 reports `visible: false` when creating the implicit main
+          // window before its first frame; wait for that initial show before
+          // tracking open/closed transitions.
+          return;
+        }
+        if (wasOpen !== undefined && open !== wasOpen) {
+          void setPresence(open);
         }
         wasOpen = open;
       });
@@ -195,6 +212,9 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             calls={props.calls}
             desktop={props.desktop}
             models={props.models}
+            providers={props.providers}
+            webTools={props.webTools}
+            imageGen={props.imageGen}
           />
         </If>
         <If when={page() === "calls" && selectedCall() === null}>

@@ -87,12 +87,26 @@ impl ModelSpec {
     }
 }
 
+/// Whether the provider should attach its built-in web-search tool to this
+/// turn (used by the local `RunWebSearch` bridge when backed by a BYOK model).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeWebSearch {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PromptSpec {
     /// The system prompt: rules, agent instructions and the model catalog.
     pub instructions: String,
     /// Tools the provider may call for this turn.
     pub tools: Vec<ToolDefinition>,
+    /// Attaches the provider's native web-search tool (e.g. `OpenAI` Responses
+    /// `web_search` or Anthropic `web_search_20250305`).
+    #[serde(default)]
+    pub web_search: NativeWebSearch,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

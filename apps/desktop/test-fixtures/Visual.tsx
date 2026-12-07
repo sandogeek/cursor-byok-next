@@ -1,7 +1,8 @@
 import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, Overview, ProvidersSnapshot } from "cursor-byok-next/native";
+import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, Overview, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
+import { defaultWebToolsState } from "../src/screens/WebToolsSettings";
 import { restoreLocale } from "../src/screens/Language";
 import trayIcon from "./tray.svg";
 
@@ -165,8 +166,12 @@ const desktop = {
 };
 
 const models = {
-  snapshot: async () => ({ defaultContext: "200k" as const }),
-  setDefaultContext: async () => ({ defaultContext: "200k" as const }),
+  snapshot: async () => ({ defaultContext: "200k" as const, autoReviewModel: null }),
+  setDefaultContext: async () => ({ defaultContext: "200k" as const, autoReviewModel: null }),
+  setAutoReviewModel: async (modelId: string | null) => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: modelId,
+  }),
 };
 
 const sampleProviders: ProvidersSnapshot = {
@@ -336,9 +341,14 @@ const providers = {
   detectModels: async () => ({ models: [], results: [] }),
 };
 
+const webTools = {
+  snapshot: async (): Promise<WebToolsState> => defaultWebToolsState,
+  update: async (_patch: WebToolsPatch): Promise<WebToolsState> => defaultWebToolsState,
+};
+
 void restoreLocale().then(() => {
   let window: WindowRef | undefined;
-  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} webTools={webTools} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
   window?.focus();
   host.on("tray.open", () => window?.focus());
 });

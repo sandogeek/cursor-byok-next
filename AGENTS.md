@@ -122,6 +122,7 @@ nsh package --target macos
 仓库根 `Cargo.toml` 的 `[workspace.lints]` 与 `clippy.toml` 是 BeautifulRust 的 lint 表，每个成员用 `[lints] workspace = true` 继承。
 
 - 目标形态已经达成：`cargo clippy --workspace --all-targets --all-features -- -D warnings` 全绿，改动后必须保持全绿。
+- 本地与 CI 用同一个 Rust：根 `rust-toolchain.toml` 的 `channel` 与 workflow 的 `RUST_TOOLCHAIN` 都是 `1.100.0`（`.github/workflows/{ci,release}.yml`）。新 stable 会新增 lint，改版本要连同它要求修复一起提；否则同一个提交本地绿、CI 红。
 - 关掉一条要写原因：`#[expect(clippy::unwrap_used, reason = "…")]`；`#[allow]` 会被 `allow_attributes` 拦下。`#[expect]` 只在真正还会触发时写，多余的 expectation 本身也是一条告警。
 - 生成代码（prost 输出）在 `src/protocol/proto.rs` 的 `include!` 外层统一豁免，不在 crate 根放宽。产物落在 `src/protocol/.generated/`（git 忽略的构建输出），不写 `OUT_DIR`：hash 目录会随重建失效，编辑器标签页跟着变成“文件不存在”。
 - 三个成员都是应用（桌面 app + 两个 CLI），所以 BeautifulRust 标注 `[lib]` 的 lint（`missing_docs`、`missing_errors_doc`、`missing_panics_doc`、`unreachable_pub`、`exhaustive_enums`）已按表内说明去掉；哪天真出库 crate 再加回来。

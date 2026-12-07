@@ -142,6 +142,7 @@ impl ResponseEncoder {
                 self.flush_pending_tools();
                 self.finished = true;
             }
+            ModelEvent::Citation { .. } => {}
         }
     }
 

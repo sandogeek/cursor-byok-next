@@ -8,8 +8,8 @@
 |---|---|---|
 | Magpie 配置与缓存源 | `~/.config/magpie/`（`providers.json`、`settings.json`、`plugin-providers.json`、`plugins.json`、`logins.json`、`gateway.json`）与 `~/.cache/magpie/`（`providers-state.json`、`models/*.json`） | Magpie 原子写出的模型解析快照与网关端口信息（支持 `$XDG_CONFIG_HOME` / `$XDG_CACHE_HOME` 与目录覆盖） |
 | 持久化与只读守卫 | [`src/providers/store.rs`](../src/providers/store.rs) | `ProviderKind::LocalMagpie`、`providers.json` 仅存开关/名称/目录覆盖；拦截 `add_models` / `update_models` / `set_model_enabled` / `remove_model` / 密钥 CRUD 等修改操作 |
-| 文件监控与转换 | [`src/providers/local_magpie.rs`](../src/providers/local_magpie.rs) | `notify` 目录监听（250ms 防抖）、新鲜度判定（优先解析 `providers-state.json`，缺失或滞后时回退 `GET /v1/models`）、网关地址发现、内存模型转换 |
-| HTTP 兜底拉取 | [`src/providers/fetch.rs`](../src/providers/fetch.rs) | `fetch_magpie_models` 请求本地网关 `/v1/models`（携带 `X-Magpie-Prices: 1`），解析 `magpie_prefers` 与 `magpie_price` |
+| 文件监控与转换 | [`src/providers/local_magpie/mod.rs`](../src/providers/local_magpie/mod.rs) | `notify` 目录监听（250ms 防抖）、新鲜度判定（优先解析 `providers-state.json`，缺失或滞后时回退 `GET /v1/models`）、网关地址发现、内存模型转换 |
+| HTTP 兜底拉取 | [`src/providers/fetch.rs`](../src/providers/fetch.rs) | `fetch_magpie_models` 请求本地网关 `/v1/models`（携带 `X-Magpie-Prices: 1`），解析 `magpie_prefers`、`magpie_price` 并保留 `SystemOne` 决策模型 |
 | 门面与流式调用 | [`src/providers/mod.rs`](../src/providers/mod.rs)、[`src/providers/client.rs`](../src/providers/client.rs) | `ProviderStore` 叠加内存模型到 `snapshot()` / `configured_models()` / `model()` / `price()`，以本地环回令牌 `"magpie"` 路由 `stream_model` 与 `test_model` |
 | 原生桥与 UI | [`src/providers/bridge.rs`](../src/providers/bridge.rs)、[`src/screens/Providers.tsx`](../src/screens/Providers.tsx)、[`src/screens/ProviderDetail.tsx`](../src/screens/ProviderDetail.tsx) | `updateLocalMagpie` / `syncLocalMagpie`、仅在启用时列表页 2s 轻量刷新、详情页只读视图 |
 
@@ -26,7 +26,7 @@
 3. **监听原子写**：Magpie 通过临时文件 + `rename` 写盘，因此启用后 `notify::RecommendedWatcher` 监听父目录（`config_dir`、`cache_dir`、`cache_dir/models`）而非单文件 inode，并按目标文件名过滤事件。
 4. **主/备数据源**：
    - 当 `providers-state.json` 存在且修改时间不早于 `providers.json` / `settings.json` / `plugin-providers.json` / `plugins.json` / `logins.json` 时，**直接解析 `providers-state.json`**（零网络请求，Magpie 未启动也能预览模型）。
-   - 当 `providers-state.json` 缺失或早于配置文件时，请求本机 Magpie 网关 `GET http://127.0.0.1:<port>/v1/models`（端口优先取 `gateway.json` → `settings.json` → `providers-state.json` → `3425`）。若网关未启动且旧 `providers-state.json` 存在，回退使用旧文件；若读取失败，保留上一次成功快照并记录 `error` 状态而不抛错。
+   - 当 `providers-state.json` 缺失或早于配置文件时，请求本机 Magpie 网关 `GET http://127.0.0.1:<port>/v1/models`（端口优先取 `gateway.json` → `settings.json` → `providers-state.json` → `3425`），并将 `providers-state.json` 中已解析的 `SystemOne` 决策模型合并进内存目录（`configured_models()` 与 `model()` 仍会按 `SystemOne` 协议将其与 Cursor 聊天模型选择器隔离）。若网关未启动且旧 `providers-state.json` 存在，回退使用旧文件；若读取失败，保留上一次成功快照并记录 `error` 状态而不抛错。
 
 ## 必须保持的不变量
 

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    model::{ContentPart, ModelInvocation, ModelLatency, Usage},
+    model::{ContentPart, ModelInvocation, ModelLatency, NativeWebSearch, Usage},
     provider::{FinishReason, ModelEvent},
 };
 
@@ -131,10 +131,11 @@ impl Parser {
             }
             Some("message") => {
                 self.completion = Completion::ItemsCompleted;
-                if let Some(item) = item
-                    && let Some(final_text) = item_text(item)
-                {
-                    self.reconcile_text(&final_text, emit);
+                if let Some(item) = item {
+                    if let Some(final_text) = item_text(item) {
+                        self.reconcile_text(&final_text, emit);
+                    }
+                    emit_item_citations(item, emit);
                 }
                 self.close_text(emit);
             }
@@ -432,24 +433,25 @@ fn apply_responses_options(
     tool_names: &ToolNames,
 ) -> Result<()> {
     let object = object_mut(body)?;
-    if !request.prompt.tools.is_empty() {
-        object.insert(
-            "tools".into(),
-            request
-                .prompt
-                .tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "type": "function",
-                        "name": tool_names.alias(&tool.name),
-                        "description": tool.description,
-                        "parameters": tool.parameters,
-                        "strict": false,
-                    })
-                })
-                .collect::<Value>(),
-        );
+    let mut tools: Vec<Value> = request
+        .prompt
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "name": tool_names.alias(&tool.name),
+                "description": tool.description,
+                "parameters": tool.parameters,
+                "strict": false,
+            })
+        })
+        .collect();
+    if request.prompt.web_search == NativeWebSearch::Enabled {
+        tools.push(json!({ "type": "web_search" }));
+    }
+    if !tools.is_empty() {
+        object.insert("tools".into(), Value::Array(tools));
     }
     if let Some(tokens) = request.model.max_output_tokens {
         object.insert("max_output_tokens".into(), tokens.into());
@@ -555,6 +557,29 @@ fn item_text(item: &serde_json::Map<String, Value>) -> Option<String> {
             .map(|part| map_text_field(Some(part), "text").unwrap_or(""))
             .collect(),
     )
+}
+
+fn emit_item_citations(item: &serde_json::Map<String, Value>, emit: &mut dyn FnMut(ModelEvent)) {
+    let Some(content) = item.get("content").and_then(Value::as_array) else {
+        return;
+    };
+    for part in content.iter().filter_map(Value::as_object) {
+        let Some(annotations) = part.get("annotations").and_then(Value::as_array) else {
+            continue;
+        };
+        for annotation in annotations.iter().filter_map(Value::as_object) {
+            let Some(url) = map_text_field(Some(annotation), "url").filter(|u| !u.is_empty())
+            else {
+                continue;
+            };
+            let title = map_text_field(Some(annotation), "title").unwrap_or("");
+            emit(ModelEvent::Citation {
+                url: url.to_owned(),
+                title: title.to_owned(),
+                text: String::new(),
+            });
+        }
+    }
 }
 
 fn required_index(value: &Value) -> Result<usize> {
@@ -860,5 +885,27 @@ mod tests {
                 ModelEvent::Done(FinishReason::Stop),
             ]
         );
+    }
+
+    #[test]
+    fn includes_native_web_search_tool_and_extracts_url_citations() {
+        let mut req = invocation();
+        req.request.prompt.web_search = NativeWebSearch::Enabled;
+        let body = build_body("gpt-5", &req, &names(&req)).unwrap();
+        assert_eq!(body["tools"], json!([{ "type": "web_search" }]));
+
+        let events = collect_events(
+            &mut Parser::new(ToolNames::default()),
+            &[
+                r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":[{"type":"output_text","text":"Result","annotations":[{"type":"url_citation","url":"https://example.com","title":"Example"}]}]}}"#,
+                r#"{"type":"response.completed","response":{}}"#,
+            ],
+        )
+        .unwrap();
+        assert!(events.contains(&ModelEvent::Citation {
+            url: "https://example.com".into(),
+            title: "Example".into(),
+            text: String::new(),
+        }));
     }
 }
