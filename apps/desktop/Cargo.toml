@@ -67,4 +67,4 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAppearance", "NSApplication", "NSResponder", "NSRunningApplication"] }
 # Only `harness::ca`'s macOS trust check fingerprints the CA with SHA-1, which is
 # what `security find-certificate` prints.
-sha1 = "0.10"
+sha1 = "0.11"
