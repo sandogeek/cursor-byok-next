@@ -8,6 +8,8 @@ import type {
   DetectionView,
   FetchedModelView,
   HarnessState,
+  ImageGenPatch,
+  ImageGenState,
   ModelsState,
   ProtocolKind,
   ProviderModelView,
@@ -175,6 +177,16 @@ function options(
     fetchFirecrawlHasKey: false,
     fetchFirecrawlMaskedKey: "",
   };
+  let imageGen: ImageGenState = {
+    mode: "upstream",
+    protocol: "openai-images",
+    credentialSource: "provider",
+    providerId: null,
+    model: null,
+    baseUrl: null,
+    hasApiKey: false,
+    maskedApiKey: "",
+  };
   let providerList: CustomProviderView[] = initialProviders.map((p) => ({
     ...p,
     keys: p.keys.map((k) => ({ ...k })),
@@ -283,6 +295,30 @@ function options(
             fetchFirecrawlBaseUrl: patch.fetchFirecrawlBaseUrl ?? null,
           };
           return webTools;
+        },
+        "imageGen.snapshot": () => imageGen,
+        "imageGen.update": ({ patch }: { patch: ImageGenPatch }) => {
+          calls.push(`image-gen:${patch.mode}:${patch.protocol}:${patch.credentialSource}`);
+          const nextHasKey = patch.apiKey === ""
+            ? false
+            : patch.apiKey
+              ? true
+              : imageGen.hasApiKey;
+          imageGen = {
+            mode: patch.mode,
+            protocol: patch.protocol,
+            credentialSource: patch.credentialSource,
+            providerId: patch.providerId ?? null,
+            model: patch.model ?? null,
+            baseUrl: patch.baseUrl ?? null,
+            hasApiKey: nextHasKey,
+            maskedApiKey: patch.apiKey
+              ? maskTestSecret(patch.apiKey)
+              : nextHasKey
+                ? imageGen.maskedApiKey
+                : "",
+          };
+          return imageGen;
         },
         "calls.snapshot": () => log,
         "calls.overview": () => sampleOverview,
@@ -2317,4 +2353,70 @@ test("Auto-Review 下拉列表优先排列分类器模型与 Flash 模型", asyn
   expect(jevIndex).toBeGreaterThan(offIndex);
   expect(flashIndex).toBeGreaterThan(jevIndex);
   expect(gptIndex).toBeGreaterThan(flashIndex);
+});
+
+test("系统设置页可配置图片生成（切换模式、协议与凭证来源）", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "openai-main",
+      name: "OpenAI Main",
+      kind: "custom",
+      baseUrl: "https://api.openai.com/v1",
+      host: "api.openai.com",
+      protocol: "openai-responses",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-main...1234", enabled: true }],
+      models: [],
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("图片生成"));
+  expect(app.texts()).toContain("当前转发到 Cursor 官方服务。");
+
+  await app.press("id:settings-image-gen-mode");
+  await app.press("本地执行");
+  await app.waitUntil(() => app.texts().some((line) => line.includes("本地执行 · OpenAI Images · gpt-image-1")));
+  expect(calls).toContain("image-gen:local:openai-images:provider");
+
+  await app.press("id:settings-image-gen-configure");
+  await app.waitUntil(() => app.texts().includes("配置图片生成"));
+
+  expect(app.accessibility("id:image-gen-protocol-openai-images")?.checked).toBe("true");
+  expect(app.shows("id:image-gen-provider")).toBe(true);
+  expect(app.shows("id:image-gen-api-key")).toBe(false);
+
+  await app.press("id:image-gen-protocol-gemini");
+  expect(app.accessibility("id:image-gen-protocol-gemini")?.checked).toBe("true");
+
+  await app.press("id:image-gen-provider");
+  await app.press("OpenAI Main");
+
+  await app.type("id:image-gen-model", "gemini-3-pro-image-preview");
+
+  await app.press("id:image-gen-save");
+  await app.waitUntil(() => app.texts().includes("图片生成配置已保存。"));
+  expect(app.texts()).toContain(
+    "本地执行 · Gemini 原生（IMAGE 模态） · gemini-3-pro-image-preview · OpenAI Main",
+  );
+
+  await app.press("id:settings-image-gen-configure");
+  await app.waitUntil(() => app.texts().includes("配置图片生成"));
+  await app.press("id:image-gen-source-custom");
+  expect(app.shows("id:image-gen-api-key")).toBe(true);
+  expect(app.shows("id:image-gen-base-url")).toBe(true);
+  await app.type("id:image-gen-api-key", "AIzaTestKey123456");
+  await app.press("id:image-gen-save");
+  await app.waitUntil(() => app.texts().includes("图片生成配置已保存。"));
+
+  await app.press("id:settings-image-gen-configure");
+  await app.waitUntil(() => app.texts().includes("配置图片生成"));
+  expect(app.shows("id:image-gen-clear-key")).toBe(true);
+  await app.press("id:image-gen-clear-key");
+  await app.press("id:image-gen-save");
+  await app.waitUntil(() =>
+    app.texts().includes("使用默认官方端点需要填写 API Key，或填写自建代理 Base URL。"),
+  );
 });

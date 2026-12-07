@@ -2,9 +2,10 @@ import { appInfo, openUrl, createMotion, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { CallsSnapshot, CustomProviderView, HarnessState, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
-import type { CursorTakeover, DesktopPreferences, ModelPreferences, WebToolsPreferences } from "./Cursor";
+import type { CallsSnapshot, CustomProviderView, HarnessState, ImageGenPatch, ImageGenState, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
+import type { CursorTakeover, DesktopPreferences, ImageGenPreferences, ModelPreferences, WebToolsPreferences } from "./Cursor";
 import type { CustomProvidersCatalog } from "./Providers";
+import { defaultImageGenState, ImageGenSettings } from "./ImageGenSettings";
 import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
 import { chooseAppearance, readAppearance, type Appearance } from "../ui/appearance";
 import { Button } from "../ui/Button";
@@ -93,6 +94,7 @@ export function SystemSettings(props: {
   models: ModelPreferences;
   providers: Pick<CustomProvidersCatalog, "snapshot">;
   webTools?: WebToolsPreferences;
+  imageGen?: ImageGenPreferences;
 }) {
   const calls = resource(() => props.calls.snapshot(), { initialValue: emptyCalls });
   const models = resource(() => props.models.snapshot(), { initialValue: initialModels });
@@ -100,6 +102,10 @@ export function SystemSettings(props: {
   const webTools = resource(
     () => (props.webTools ? props.webTools.snapshot() : Promise.resolve(defaultWebToolsState)),
     { initialValue: defaultWebToolsState },
+  );
+  const imageGen = resource(
+    () => (props.imageGen ? props.imageGen.snapshot() : Promise.resolve(defaultImageGenState)),
+    { initialValue: defaultImageGenState },
   );
   const isDev = () => appInfo().development;
   const autostart = resource(
@@ -243,6 +249,14 @@ export function SystemSettings(props: {
     });
   };
 
+  const saveImageGen = (patch: ImageGenPatch) => {
+    if (!props.imageGen) return Promise.resolve();
+    const client = props.imageGen;
+    return perform(async () => {
+      imageGen.mutate(await client.update(patch));
+    });
+  };
+
   const toggleDock = (visible: boolean) => {
     void perform(async () => {
       desktop.mutate(await props.desktop.setDockIconVisible(visible));
@@ -331,6 +345,15 @@ export function SystemSettings(props: {
 
   const callableChatModels = () =>
     callableProviderModels(false).map(({ value, title }) => ({ value, title }));
+
+  const callableProviders = () =>
+    (providers() ?? emptyProviders).providers
+      .filter(
+        (provider) =>
+          provider.enabled &&
+          (provider.kind === "local-magpie" || provider.keys.some((key) => key.enabled)),
+      )
+      .map((provider) => ({ value: provider.id, title: provider.name }));
 
   const savedAutoReviewModel = () => modelSettings().autoReviewModel ?? null;
   const selectedAutoReviewValue = () => savedAutoReviewModel() ?? AUTO_REVIEW_OFF;
@@ -500,6 +523,17 @@ export function SystemSettings(props: {
             busy={busy}
             callableModels={callableChatModels}
             onSave={saveWebTools}
+          />
+        </If>
+
+        <If when={props.imageGen !== undefined}>
+          <ImageGenSettings
+            state={() => imageGen() ?? defaultImageGenState}
+            loading={() => imageGen.loading()}
+            busy={busy}
+            callableProviders={callableProviders}
+            providersLoaded={() => !providers.loading()}
+            onSave={saveImageGen}
           />
         </If>
 

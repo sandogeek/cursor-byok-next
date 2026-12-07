@@ -38,8 +38,8 @@ use super::{
     },
     store::{
         LOCAL_MAGPIE_DEFAULT_URL, LOCAL_MAGPIE_PROVIDER_ID, LocalMagpieConfig,
-        LocalMagpieStatusSnapshot, ResolvedCallTarget, ResolvedTestTarget, Toggle,
-        normalize_base_url,
+        LocalMagpieStatusSnapshot, ResolvedCallTarget, ResolvedProviderEndpoint,
+        ResolvedTestTarget, Toggle, normalize_base_url,
     },
 };
 
@@ -343,6 +343,30 @@ impl LocalMagpie {
             context_window: model.context_window,
             system_prompt: None,
             headers: Vec::new(),
+            secret: LOCAL_MAGPIE_TOKEN.to_owned(),
+        })
+    }
+
+    pub(super) fn resolve_provider_endpoint(
+        &self,
+        provider_name: &str,
+        state: Toggle,
+    ) -> Result<ResolvedProviderEndpoint> {
+        if !state.is_enabled() {
+            return Err(Error::Config(format!(
+                "custom provider '{provider_name}' is disabled"
+            )));
+        }
+        let guard = self.state.read();
+        let base_url = if guard.gateway_url.is_empty() {
+            LOCAL_MAGPIE_DEFAULT_URL.to_owned()
+        } else {
+            guard.gateway_url.clone()
+        };
+        Ok(ResolvedProviderEndpoint {
+            provider_id: LOCAL_MAGPIE_PROVIDER_ID.to_owned(),
+            provider_name: provider_name.to_owned(),
+            base_url,
             secret: LOCAL_MAGPIE_TOKEN.to_owned(),
         })
     }

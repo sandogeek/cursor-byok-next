@@ -588,6 +588,47 @@ settings:
         firecrawl:
           name: Firecrawl Scrape
           hint: 调用 Firecrawl /v1/scrape 接口，支持自建 Base URL
+  imageGen:
+    title: 图片生成
+    rowTitle: 图片生成（GenerateImage）
+    configure: 配置后端…
+    dialogTitle: 配置图片生成
+    save: 保存
+    saved: 图片生成配置已保存。
+    clearKey: 清除密钥
+    keyCleared: 将在保存后清除密钥
+    mode:
+      upstream: 转发官方
+      local: 本地执行
+    summaryUpstream: 当前转发到 Cursor 官方服务。
+    summaryLocal: "本地执行 · %{protocol} · %{model} · %{source}"
+    protocolLabel: 生成协议
+    protocols:
+      openaiImages:
+        name: OpenAI Images
+        hint: 调用 /images/generations 与 /images/edits（支持 gpt-image-1、dall-e-3、grok-imagine-image 及兼容代理）
+      gemini:
+        name: Gemini 原生（IMAGE 模态）
+        hint: 调用 :generateContent（支持 gemini-2.5-flash-image、Nano Banana、参考图与宽高比）
+    sourceLabel: 凭证来源
+    source:
+      provider: 复用已有供应商
+      custom: 自定义端点与密钥
+      providerUnset: 未选择供应商
+      customOfficial: 默认官方端点
+    providerLabel: 选择供应商
+    providerPlaceholder: 请选择已启用的供应商…
+    apiKeyLabel: API Key
+    apiKeyPlaceholder: 输入 API Key
+    apiKeySavedPlaceholder: "已保存密钥（%{masked}），留空保留"
+    baseUrlLabel: Base URL（可选）
+    openaiBaseUrlPlaceholder: https://api.openai.com
+    geminiBaseUrlPlaceholder: https://generativelanguage.googleapis.com
+    modelLabel: 模型名（可选）
+    warnings:
+      noProvider: 尚未选择供应商，请点击「配置后端…」选择一个已启用的供应商或改用自定义端点。
+      providerUnavailable: 当前所选供应商已禁用、缺少可用密钥或已删除，请重新配置。
+      noApiKey: 使用默认官方端点需要填写 API Key，或填写自建代理 Base URL。
   startup:
     title: 启动与窗口
   interface:

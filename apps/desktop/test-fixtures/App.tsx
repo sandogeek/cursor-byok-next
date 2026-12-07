@@ -9,6 +9,8 @@ import type {
   DetectionView,
   FetchedModelView,
   HarnessState,
+  ImageGenPatch,
+  ImageGenState,
   ModelsState,
   Overview,
   ProtocolKind,
@@ -181,6 +183,11 @@ const webTools = {
   update: (patch: WebToolsPatch) => host.call<WebToolsState>("webTools.update", { patch }),
 };
 
+const imageGen = {
+  snapshot: () => host.call<ImageGenState>("imageGen.snapshot"),
+  update: (patch: ImageGenPatch) => host.call<ImageGenState>("imageGen.update", { patch }),
+};
+
 void Promise.all([
   restoreAppearance().then(async (appearance) => {
     if (appearance) await desktop.setAppearance(appearance);
@@ -192,7 +199,7 @@ void Promise.all([
   const silentStart = !development && desktopState.silentStart;
   let window: WindowRef | undefined;
   installScrollbarTheme();
-  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} webTools={webTools} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} webTools={webTools} imageGen={imageGen} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
   if (!silentStart) window?.focus();
   host.on("tray.open", () => window?.focus());
   host.on("window.minimize", () => window?.minimize());

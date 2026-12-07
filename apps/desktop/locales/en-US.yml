@@ -588,6 +588,47 @@ settings:
         firecrawl:
           name: Firecrawl Scrape
           hint: Uses Firecrawl /v1/scrape; supports custom Base URL
+  imageGen:
+    title: Image generation
+    rowTitle: Image generation (GenerateImage)
+    configure: Configure…
+    dialogTitle: Configure Image Generation
+    save: Save
+    saved: Image generation settings saved.
+    clearKey: Clear key
+    keyCleared: Saved key will be cleared on save
+    mode:
+      upstream: Forward upstream
+      local: Local
+    summaryUpstream: Forwarded upstream to Cursor.
+    summaryLocal: "Local · %{protocol} · %{model} · %{source}"
+    protocolLabel: Protocol
+    protocols:
+      openaiImages:
+        name: OpenAI Images
+        hint: Calls /images/generations and /images/edits (gpt-image-1, dall-e-3, grok-imagine-image, compatible proxies)
+      gemini:
+        name: Gemini Native (IMAGE modality)
+        hint: Calls :generateContent (gemini-2.5-flash-image, Nano Banana, reference images & aspect ratio)
+    sourceLabel: Credentials
+    source:
+      provider: Reuse existing provider
+      custom: Custom endpoint & key
+      providerUnset: No provider selected
+      customOfficial: Default official endpoint
+    providerLabel: Provider
+    providerPlaceholder: Choose an enabled provider…
+    apiKeyLabel: API Key
+    apiKeyPlaceholder: Enter API key
+    apiKeySavedPlaceholder: "Saved (%{masked}), leave blank to keep"
+    baseUrlLabel: Base URL (optional)
+    openaiBaseUrlPlaceholder: https://api.openai.com
+    geminiBaseUrlPlaceholder: https://generativelanguage.googleapis.com
+    modelLabel: Model (optional)
+    warnings:
+      noProvider: No provider selected. Open Configure to pick an enabled provider or switch to a custom endpoint.
+      providerUnavailable: The selected provider is disabled, missing enabled keys, or no longer exists.
+      noApiKey: An API key is required for the default official endpoint unless a custom Base URL is set.
   startup:
     title: Startup & window
   interface:

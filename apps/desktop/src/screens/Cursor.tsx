@@ -13,6 +13,7 @@ import { Calls, type CallLog } from "./Calls";
 import { Overview } from "./Overview";
 import { Providers, type CustomProvidersCatalog } from "./Providers";
 import { SystemSettings } from "./SystemSettings";
+import type { ImageGenPreferences } from "./ImageGenSettings";
 import type { WebToolsPreferences } from "./WebToolsSettings";
 import {
   createTakeoverController,
@@ -41,9 +42,9 @@ export interface ModelPreferences {
   setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
 }
 
-export type { WebToolsPreferences };
+export type { ImageGenPreferences, WebToolsPreferences };
 
-export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
+export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; imageGen?: ImageGenPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
   const isDev = Boolean(props.development);
@@ -213,6 +214,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             models={props.models}
             providers={props.providers}
             webTools={props.webTools}
+            imageGen={props.imageGen}
           />
         </If>
         <If when={page() === "calls" && selectedCall() === null}>

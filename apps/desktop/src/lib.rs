@@ -29,6 +29,9 @@ use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use self::backend::Backend;
+pub use self::backend::image_gen::{
+    ImageGenCredentialSource, ImageGenMode, ImageGenPatch, ImageGenProtocol, ImageGenState,
+};
 pub use self::backend::web_tools::{
     FetchProviderKind, GrokSearchProtocol, SearchProviderKind, SearchProviderPatch,
     SearchProviderView, WebToolMode, WebToolsPatch, WebToolsState,
@@ -58,7 +61,8 @@ fn native(registry: &mut Registry) {
         .class::<Calls>()
         .class::<Desktop>()
         .class::<Models>()
-        .class::<WebTools>();
+        .class::<WebTools>()
+        .class::<ImageGen>();
 }
 
 /// The model picker's own settings, as the settings screen shows them.
@@ -186,6 +190,49 @@ impl WebTools {
         blocking(move || settings.update(&patch))
             .await
             .map_err(|error| Error::Runtime(format!("web tools settings task failed: {error}")))?
+    }
+}
+
+/// Image Generation settings shared with the local HTTP backend.
+#[class]
+pub struct ImageGen {
+    settings: Arc<backend::image_gen::ImageGenSettings>,
+}
+
+impl std::fmt::Debug for ImageGen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageGen").finish_non_exhaustive()
+    }
+}
+
+#[class]
+impl ImageGen {
+    /// Opens the Image Generation settings the backend handler already reads.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            settings: backend::image_gen::shared_settings()?,
+        })
+    }
+
+    /// The saved Image Generation configuration (redacted secret).
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
+    )]
+    pub async fn snapshot(this: Instance<Self>) -> ImageGenState {
+        this.with(|image_gen| image_gen.settings.snapshot())
+    }
+
+    /// Saves Image Generation settings atomically, preserving secrets left as `None`.
+    pub async fn update(
+        this: Instance<Self>,
+        patch: ImageGenPatch,
+    ) -> Result<ImageGenState, Error> {
+        let settings = this.with(|image_gen| Arc::clone(&image_gen.settings));
+        blocking(move || settings.update(&patch))
+            .await
+            .map_err(|error| Error::Runtime(format!("image gen settings task failed: {error}")))?
     }
 }
 

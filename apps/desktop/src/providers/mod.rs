@@ -34,7 +34,7 @@ pub use store::ProviderKind;
 pub(crate) use store::{
     AddModelInput, CustomProviderSnapshot, LocalMagpieStatusSnapshot, ModelHeader, ModelPrice,
     ModelPriceTier, ModelUpdate, ProviderKeySnapshot, ProviderModelSnapshot, ProvidersSnapshotData,
-    Toggle,
+    ResolvedProviderEndpoint, Toggle,
 };
 
 use client::HttpClients;
@@ -217,6 +217,28 @@ impl ProviderStore {
                 .resolve_call(&name, Toggle::from(enabled), upstream_id);
         }
         self.store.resolve_call(custom_id)
+    }
+
+    pub(crate) fn resolve_provider_endpoint(
+        &self,
+        provider_id: &str,
+    ) -> Result<ResolvedProviderEndpoint> {
+        if provider_id == store::LOCAL_MAGPIE_PROVIDER_ID {
+            let Some((name, enabled)) = self.store.local_magpie_meta() else {
+                return Err(Error::NotFound(format!(
+                    "custom provider '{}' not found",
+                    store::LOCAL_MAGPIE_PROVIDER_ID
+                )));
+            };
+            return self
+                .local_magpie
+                .resolve_provider_endpoint(&name, Toggle::from(enabled));
+        }
+        self.store.resolve_provider_endpoint(provider_id)
+    }
+
+    pub(crate) fn http_client_for(&self, url: &Url) -> Result<reqwest::Client> {
+        self.http.client_for(url)
     }
 
     pub(crate) fn stream_model(

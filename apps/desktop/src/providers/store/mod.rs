@@ -666,6 +666,25 @@ impl fmt::Debug for ResolvedFetchTarget {
     }
 }
 
+/// Resolved provider endpoint and rotated API key for auxiliary calls (e.g. image generation).
+pub(crate) struct ResolvedProviderEndpoint {
+    pub provider_id: String,
+    pub provider_name: String,
+    pub base_url: String,
+    pub secret: String,
+}
+
+impl fmt::Debug for ResolvedProviderEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResolvedProviderEndpoint")
+            .field("provider_id", &self.provider_id)
+            .field("provider_name", &self.provider_name)
+            .field("base_url", &self.base_url)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
 pub(super) struct Store {
     path: PathBuf,
     file: RwLock<ProvidersFile>,
@@ -854,6 +873,31 @@ impl Store {
         Ok(ResolvedFetchTarget {
             base_url: provider.base_url.clone(),
             protocol: provider.protocol,
+            secret: key.secret.clone(),
+        })
+    }
+
+    pub(super) fn resolve_provider_endpoint(
+        &self,
+        provider_id: &str,
+    ) -> Result<ResolvedProviderEndpoint> {
+        let guard = self.file.read();
+        let provider = guard
+            .providers
+            .iter()
+            .find(|item| item.id == provider_id && item.kind == ProviderKind::Custom)
+            .ok_or_else(|| Error::NotFound(format!("custom provider '{provider_id}' not found")))?;
+        if !provider.enabled {
+            return Err(Error::Config(format!(
+                "custom provider '{}' is disabled",
+                provider.name
+            )));
+        }
+        let key = self.pick_enabled_key(provider)?;
+        Ok(ResolvedProviderEndpoint {
+            provider_id: provider.id.clone(),
+            provider_name: provider.name.clone(),
+            base_url: provider.base_url.clone(),
             secret: key.secret.clone(),
         })
     }
