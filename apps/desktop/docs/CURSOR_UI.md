@@ -23,8 +23,15 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
                                                │   └── motion.ts         动效令牌
                                                ├── assets/icons/          lucide.json 清单与 custom/*.svg 源文件
                                                ├── test-fixtures/         测试清单、隔离接管与纯视觉夹具
-                                               └── nsh.json               语义颜色 / 圆角 / 缓动令牌
+                                               ├── theme.json             语义颜色 / 圆角（应用与视觉夹具共用）
+                                               └── nsh.json               应用标识、窗口、能力、缓动令牌（指向 theme.json）
 ```
+
+## 主题只有一份
+
+`nsh.json` 不支持 `extends` 或局部覆盖，能把整块内容放到别处的键只有 `theme`。所以明暗两套语义色与圆角放在 `apps/desktop/theme.json`：应用写 `"theme": "theme.json"`，`test-fixtures/nsh.json` 写 `"theme": "../theme.json"`（路径相对各自的 `nsh.json`，可以指向上级目录）。`nsh check` 从它生成 `.nsh/types/nsh/tokens.d.ts`，Token 类型与内联时一致。
+
+两份清单剩下的差异只有三处，各自保留：`name`（`Visual.test.tsx` 用它判断是否在真实渲染后端上运行）、`rust`（夹具在上一级）、`capabilities.host` 白名单（夹具把宿主导入列为能力）。`window` 与 `tailwind` 只有几行，留在两边。
 
 ## 本步边界
 
