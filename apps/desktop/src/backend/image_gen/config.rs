@@ -230,4 +230,3 @@ fn view_from_config(config: &ImageGenConfig) -> ImageGenState {
         masked_api_key: mask_secret(&config.api_key),
     }
 }
-

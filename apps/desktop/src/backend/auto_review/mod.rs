@@ -467,8 +467,9 @@ pub(super) fn bound_invoked_files(
     messages: &[SmartModeClassifierConversationMessage],
     char_budget: usize,
 ) -> Vec<Vec<BoundedInvokedFile<'_>>> {
-    let mut per_message: Vec<Vec<BoundedInvokedFile<'_>>> =
-        std::iter::repeat_with(Vec::new).take(messages.len()).collect();
+    let mut per_message: Vec<Vec<BoundedInvokedFile<'_>>> = std::iter::repeat_with(Vec::new)
+        .take(messages.len())
+        .collect();
     let mut remaining = char_budget;
     let mut truncated = 0_usize;
     let mut dropped = 0_usize;
