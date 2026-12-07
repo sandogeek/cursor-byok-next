@@ -79,6 +79,7 @@ crates/cursor-capture/
 | 30 | 调试页耗时 | 收尾时 `now - startedAt` | 转发完成 / 失败 / 取消时用 `Instant` 钉死 `duration_ms`，再随记录入队 | 积压时后台解码和队列等待会把上游很快的请求显示成高延迟 |
 | 31 | 摘要列表 | 无 LIMIT，全表 `ORDER BY` 后整表返回 | 默认 LIMIT 500、上限 2000；`GET /api/exchanges?limit=&offset=` 返回 `{items,total,limit,offset}`；调试页「加载更多」扩大窗口。不给 `state` / `route` / `path` / `method` / `requestKind` 建索引（前端内存过滤，选择性极低） | 行数一多，慢的是全表排序再吐给前端，不是缺过滤索引；会话筛选仍走 `conversation_id` |
 | 32 | 列表索引 | `(conversation_id, started_at_ms DESC)` | 补 `exchanges_started_idx(started_at_ms DESC, id DESC)`；同名替换会话索引为覆盖 `(conversation_id, started_at_ms DESC, request_bytes, response_bytes)`，不增加索引数量 | `ORDER BY started_at_ms` 的 LIMIT 走 started 索引；`conversations()` 聚合可只扫覆盖索引。旧库按 `pragma_index_info` 列数重建一次，启动不每次 DROP |
+| 33 | TLS 提供者 | Go 直接用 `crypto/tls` 默认配置 | `rustls` 显式安装 `aws-lc-rs` 作为进程默认提供者（`ring` 仍被 `rcgen` / `hyper-rustls` 传递进依赖图） | rustls 0.23.48 把 `crypto::ring::default_provider` 标为废弃：ring 不支持后量子密钥交换；且两个提供者同时在图里时 rustls 不会自己选。显式选 `aws-lc-rs`，与 `apps/desktop/src/harness/proxy.rs` 的 MITM 代理同一个提供者 |
 
 启动后的正文收尾与流式帧都在 `cursor-capture-store` 线程上完成；转发路径只做有界入队。2 MiB 限制的是每方向原始正文副本，不是解码后帧的总内存；`max_exchanges` 也仅限制内存窗口，不限制磁盘保留量。
 
