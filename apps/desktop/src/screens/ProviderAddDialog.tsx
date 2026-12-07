@@ -24,7 +24,7 @@ import { StatusBadge } from "../ui/Surface";
 import { colorMotion } from "../ui/motion";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { protocolOptions, protocolTitle, type CustomProvidersCatalog } from "./ProviderDetail";
-import { groupModels } from "./providerModelGroups";
+import { groupModels, modelLabel, prefixOf } from "./providerModelGroups";
 import { respellUrl, typedIds, urlHint } from "./providerForm";
 
 const errorText = (cause: unknown): string =>
@@ -363,7 +363,7 @@ export function ProviderAddDialog(props: {
   };
 
   const chipLabel = (item: FetchedModelView) => {
-    const name = item.displayName || item.id;
+    const name = modelLabel(item, prefixOf(item));
     const context = contextLabel(item.contextWindow);
     return context ? `${name} · ${context}` : name;
   };

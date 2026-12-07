@@ -2138,6 +2138,8 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   await app.waitUntil(() => !app.texts().includes("已关闭的供应商 1"));
   await app.press("id:provider-row-local-magpie");
   await app.waitUntil(() => app.texts().includes("模型由本地 Magpie 实时同步到内存，不支持修改、开关或删除。"));
+  expect(app.texts()).toContain("GPT-6 Astra");
+  expect(app.texts()).not.toContain("GPT-6 Astra · aihub-openai");
   expect(app.texts()).not.toContain("删除供应商");
   expect(app.texts()).not.toContain("API 密钥");
   expect(app.texts()).not.toContain("拉取模型");

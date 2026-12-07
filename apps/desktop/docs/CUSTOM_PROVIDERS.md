@@ -199,6 +199,16 @@ Cursor 的模型选择器已经按 vendor（`CatalogModel::provider_type`，即�
 
 验证：`providers::` 的目录断言改为 `GPT-5`，`backend::catalog` 的 `available_models_includes_enabled_custom_provider_models` 同步为 `GPT-5`。Cursor 侧读取的是现算的 `AvailableModels`，重启应用（重新接管）后选择器即显示新标签。
 
+## 分组芯片不再重复组标题里的供应商（2026-12-07）
+
+供应商详情页的「模型目录」与添加弹窗的 `/models` 候选，都以模型 id 的前缀（`aihub-openai/gpt-6-astra` → `aihub-openai`）分组，组标题已经写着供应商。上游显示名自带 ` · <provider>` 后缀时，芯片会写成 `✓ GPT-6 Astra · aihub-openai`，与组标题重复。
+
+现在 `screens/providerModelGroups.ts::modelLabel` 是分组芯片显示名的唯一取法：取 `displayName`（空则 `id`），去掉最后一个 `/` 之前的路径段，再去掉末尾与组标题指向同一供应商的 ` · <suffix>`。比较前把两边压成小写字母与数字，所以 `runToken` / `runtoken`、`CodeArts` / `codearts` 视为同一供应商；后缀是该供应商标签的前缀时也算同一家（`AIHub` 对 `aihub-openai`）。组标题为空（`Other`）或后缀指别的名字时原样保留，避免误删模型自身名字里的 ` · `。
+
+`ProviderDetail.tsx` 把组前缀传给 `ModelChip`，`ProviderAddDialog.tsx` 由 `prefixOf(item)` 取得同一前缀；两处都走 `modelLabel`，芯片上只留模型自己的名字（添加弹窗仍拼 ` · 上下文`）。不改 Rust：`displayName` 仍是上游原样的显示名，其他按供应商平铺的列表（Auto-Review、图片生成）继续保留后缀。
+
+验证：`providerModelGroups.test.ts` 新增「组内芯片去掉组标题已写过的供应商」「组标题没写到的后缀保留」；`App.test.tsx` 的 Local Magpie 只读模型用例断言芯片为 `GPT-6 Astra`，不再出现 `GPT-6 Astra · aihub-openai`。
+
 ## 关键不变量
 
 1. **凭据原子持久化与 `0o600` 权限**：自定义供应商配置落盘到 `~/.cursor-byok-next/providers.json`，经 `storage::write_with_mode(..., 0o600)` 临时文件写入后原子替换；文件大小上限 16 MiB。

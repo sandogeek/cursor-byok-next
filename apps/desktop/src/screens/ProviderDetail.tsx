@@ -26,7 +26,7 @@ import { SelectField } from "../ui/Select";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
-import { groupModels } from "./providerModelGroups";
+import { groupModels, modelLabel } from "./providerModelGroups";
 
 export interface CustomProvidersCatalog {
   snapshot(): Promise<ProvidersSnapshot>;
@@ -181,6 +181,7 @@ function KeyRow(props: {
 
 function ModelChip(props: {
   model: () => ProviderModelView;
+  groupPrefix: () => string;
   draft: () => boolean;
   readOnly?: () => boolean;
   busy: () => boolean;
@@ -195,10 +196,7 @@ function ModelChip(props: {
 }) {
   const m = () => props.model();
   const readOnly = () => Boolean(props.readOnly?.());
-  const label = () => {
-    const name = m().displayName || m().id;
-    return name.includes("/") ? name.slice(name.lastIndexOf("/") + 1) : name;
-  };
+  const label = () => modelLabel(m(), props.groupPrefix());
   const context = () => formatContext(m().contextWindow);
   const testLabel = () => {
     const result = props.testResult();
@@ -1090,6 +1088,7 @@ export function ProviderDetail(props: {
                         {(m) => (
                           <ModelChip
                             model={() => effectiveModel(m())}
+                            groupPrefix={() => group().prefix}
                             draft={() => draftModels()[m().id] !== undefined}
                             readOnly={isLocalMagpie}
                             busy={busy}
