@@ -61,14 +61,15 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   │   ├── Application.launchAtLogin()       读取系统真实登录项（页面加载 / 窗口聚焦刷新）
 │   │   └── Application.setLaunchAtLogin      切换后回读，若仍为 false 显示待批准引导
 │   ├── 静默启动
-│   │   ├── Desktop.snapshot().silentStart    读 desktop.json，启动决定是否 window.focus()
+│   │   ├── Desktop.snapshot().silentStart    读 desktop.json，启动决定是否 window.hide() / focus()
+│   │   ├── Cursor 渲染期 window.hide()       隐式主窗口随 app 根首帧打开；hide 先暂存，OpenWindow 后立刻下发，不闪窗
 │   │   └── Desktop.setSilentStart            原子写 desktop.json（保留 dockIcon）
 │   └── Dock（仅 macOS）
 │       ├── Desktop.snapshot()                读 desktop.json，无副作用
 │       ├── Desktop.setDockIconVisible        AppKit 主线程查询当前 activationPolicy() 幂等切换 → 原子保存 → 仅实际变更时回滚
 │       └── App.tsx 启动先 Desktop.restore()（静默启动时初始 WindowPresence::Closed 隐藏 Dock），再按 silentStart 决定是否 focus()
 ├── 托盘、Dock Reopen 与单实例（macOS / Windows / Linux 统一关闭隐藏到托盘）
-│   ├── nsh.json singleInstance + defaultVisible: false
+│   ├── nsh.json singleInstance（窗口模型 v2 的 window.defaultVisible 无效：宿主永不显示，窗口由 app 根 / <Window> 打开）
 │   ├── Cursor 根组件 Tray.set + Application.on("reopen")
 │   ├── 关闭按钮 → closeOnPress: false → WindowRef.hide()
 │   └── 托盘点击 / 菜单「打开」/ macOS Dock reopen / Windows·Linux 二次启动 → currentWindow().focus()
@@ -110,7 +111,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 | 5 | TAB / commit 模型 | 可配置公益服务地址与 commit 模型 | 不做 | `LOCAL_LOOP.md` 刻意不做清单：没有 commit settings / TAB 直连需求 |
 | 6 | 外部 API | 本地 OpenAI/Anthropic 端点开关 + 密钥 | 不做 | 本仓库不对外提供模型 API，模型只经 Cursor 的 local loop |
 | 7 | Token 定价 | 四个单价字段，前端换算首页用量 | 不做 | 没有首页用量概览（`MODEL_CALLS.md` 刻意不做） |
-| 8 | 应用生命周期 | 开机启动 / 静默启动 / Dock 图标 / 托盘 | 接入全部四项：开机自启走 NSH 原生 `Application.launchAtLogin` / `setLaunchAtLogin`；静默启动走 `nsh.json` `window.defaultVisible: false` + `desktop.json` `silentStart`；Dock 通过 `objc2-app-kit` 在 NSH 主线程切换；托盘与关闭进托盘扩展到全桌面平台并开启 `singleInstance: true` | NSH 原生登录项（`SMAppService.mainApp` / `Run` / XDG `.desktop`）不注入自定义 `--autostart` 参数，因此不再自建 LaunchAgent/注册表并行实现，静默启动改为控制所有启动是否直接进入托盘 |
+| 8 | 应用生命周期 | 开机启动 / 静默启动 / Dock 图标 / 托盘 | 接入全部四项：开机自启走 NSH 原生 `Application.launchAtLogin` / `setLaunchAtLogin`；静默启动走 `desktop.json` `silentStart` + `Cursor` 渲染期 `WindowRef.hide()`（窗口模型 v2 里 `nsh.json` `window.defaultVisible` 无效）；Dock 通过 `objc2-app-kit` 在 NSH 主线程切换；托盘与关闭进托盘扩展到全桌面平台并开启 `singleInstance: true` | NSH 原生登录项（`SMAppService.mainApp` / `Run` / XDG `.desktop`）不注入自定义 `--autostart` 参数，因此不再自建 LaunchAgent/注册表并行实现，静默启动改为控制所有启动是否直接进入托盘 |
 | 8a | 桌面壳设置载体 | SQLite `desktop_settings`（`show_dock_icon` / `silent_start`） | 独立 `desktop.json`（`dockIcon` + `silentStart`），由 `Desktop` 独占；开机自启不写本地配置 | 不混进 `harness.json` 的 Cursor 接管状态机；开机自启由系统登录项作为唯一所有者，避免应用内缓存与系统设置脱节 |
 | 8b | Dock 窗口联动 | 无窗口时先 `app.hide()` 再切 Accessory；托盘可重开窗口 | `WindowPresence::dock_icon(preference)` 与 `WindowPresence::at_launch(silent_start)` 统一决定当前有效策略；`Desktop` 不再维护 `dock_applied` 内存影子缓存，而是直接以 `NSApplication.activationPolicy()` 为唯一真实来源（策略已一致时视为 `DockPolicyTransition::Unchanged`，避免 macOS `setActivationPolicy` 对空操作返回 `false` 误判为失败）；关闭最后窗口（`Closed`）前若仍处于前台则先 `deactivate()` 再切 `Accessory`（不调用 `app.hide()`，避免触发 NSH 的 `isHidden` 判定），有窗口打开时若处于前台则 `activate()` 保持窗口置前。`Cursor.tsx` 注册 `Application.on("reopen", reopen)` 与托盘共用重开路径，最小化保留 Dock 图标；重开前先置 `wasOpen = true` 并同步 `Regular`，避免 `window.state()` `effect` 重复同步；普通启动等待首帧后再以 `wasOpen` 追踪开闭切换 | NSH 0.7.2 的 `applicationShouldHandleReopen:` 不再自动恢复主窗口而只派发 `Application.on("reopen")`；NSH 的 `WindowRef.focus()` 已负责取消最小化、显示和激活，监听 `window.state()`（`visible \|\| minimized`）也自然覆盖全屏退出后再隐藏与静默启动后首次打开的时序；保留同一引擎，不复制上游的窗口销毁与重建逻辑 |
 | 8c | 生命周期失败与开发态语义 | AppKit 切换后保存，失败尝试回滚；开机启动绑定自启折叠静默开关 | Dock 与静默启动保持独立原子保存；开机自启与静默启动独立显示；`appInfo().development` 下禁用开机自启并提示，打包版开启后回读仍为 `false` 时提示待系统批准 | 静默启动对手动启动同样有效，无需强制依赖开机自启；`SMAppService.mainApp` 在 macOS 登录项未批准或 `nsh run` 开发模式下不可直接置为 `true`，需向用户明确状态 |

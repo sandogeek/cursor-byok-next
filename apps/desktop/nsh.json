@@ -10,7 +10,6 @@
   "icon": "assets/icon.png",
   "singleInstance": true,
   "window": {
-    "defaultVisible": false,
     "titleBar": { "style": "hidden" }
   },
   "rust": ".",

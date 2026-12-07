@@ -89,8 +89,9 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       window.on("closePress", () => window.hide());
       cleanup(Application.on("reopen", reopen));
     }
-    // NSH opens the first window with the first frame (`window.defaultVisible`
-    // has no effect), so a silent launch hides it while it renders: the request
+    // NSH never shows the app host and opens the implicit main window with the
+    // app root's first frame (`window.defaultVisible` has no effect in window
+    // model v2), so a silent launch hides it while it renders: the request
     // goes to the window before that frame is on the screen.
     if (platform.desktop && silentStart) window.hide();
     if (platform.os === "macos") {

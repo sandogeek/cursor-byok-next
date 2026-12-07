@@ -45,6 +45,7 @@ nsh --version
 | `Share` 移到 `nsh-extra` | 未使用 | 不受影响 |
 | Rust 元素改名：`element::Stack` → `NavStack`，`Screen` → `NavPage`，`Modal` → `Dialog`；`ops::Dialog` → `AlertDialogRequest` | 只使用 `nsh_core::element::PropEnum` 与 `run_on_main_thread` | 不受影响 |
 | 没有 `<Window>` 的应用在窗口关闭时退出，macOS 也一样，除非设置 `application.quitMode` | 主窗口 `closeOnPress: false`，`closePress` 只 `hide()`；托盘退出走 `{ role: "quit" }`，不真正关闭窗口 | 代码不变；关闭 / 最小化 / `reopen` / 静默启动回归测试全部通过 |
+| `window.defaultVisible` 从窗口模型 v2（0.7）起被解析但无任何效果：宿主永不显示，窗口由 app 根 / `<Window>` 在首帧打开 | 0.7 已改为 `Cursor` 渲染期 `window.hide()`；本次删掉 `nsh.json` 与 `test-fixtures/nsh.json` 里的死键 | 配置与文档不再暗示它控制静默启动 |
 | 构建检查更严格：未解析 import、无 assets 目录的 `assets!`、无 build path 的 UI set 会失败 | 不写 `assets!`，当前没有 Magpie 插件目录；`nsh check` / `nsh build` 通过 | 不受影响 |
 | `WebSocket` 需要 `websocket` feature | 未使用原生全局 `WebSocket` | 不受影响 |
 | Rust-only build 不再编译 `nsh-updater` | 打包 runner 仍带 updater，`nsh/updater` 正常 | 不受影响 |
