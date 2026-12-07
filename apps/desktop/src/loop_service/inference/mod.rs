@@ -701,8 +701,9 @@ async fn serve(
         tasks: JoinSet::new(),
         exit: None,
         provider_call_index: 0,
-        // The run learns its context window from the client's requested model when available.
-        run_context_window: None,
+        // The run learns its requested model (context window, reasoning effort,
+        // fast tier, max_mode) from the client's `RunRequest` handshake.
+        run_requested_model: None,
     };
     let mut heartbeat = tokio::time::interval(SERVER_HEARTBEAT_INTERVAL);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -770,7 +771,7 @@ impl RunExit {
 }
 
 /// Per-stream state owned by [`serve`]: the output hub, live invocations,
-/// spawned tasks, and the context window the client asked for.
+/// spawned tasks, and the requested model parameters from the run handshake.
 struct LoopState {
     output: Arc<OutputHub>,
     cancellation: CancellationToken,
@@ -778,7 +779,7 @@ struct LoopState {
     tasks: JoinSet<()>,
     exit: Option<RunExit>,
     provider_call_index: u64,
-    run_context_window: Option<u64>,
+    run_requested_model: Option<pb::InferenceRequestedModel>,
 }
 
 impl LoopState {
@@ -841,11 +842,12 @@ impl LoopState {
         request: &pb::RunInferenceRunRequest,
         rules: Vec<agent::CursorRule>,
     ) -> pb::run_inference_server_message::Message {
+        self.run_requested_model
+            .clone_from(&request.requested_model);
         let requested_window = project::requested_context_window(request.requested_model.as_ref())
             .ok()
             .flatten();
-        self.run_context_window = requested_window;
-        if self.run_context_window.is_none() {
+        if requested_window.is_none() {
             tracing::info!(
                 model_id = setup.model_id,
                 "inference_context_window_unknown"
@@ -855,11 +857,9 @@ impl LoopState {
         pb::run_inference_server_message::Message::RunReady(pb::RunInferenceRunReady {
             summarization: Some(run_ready::summarization_config(
                 defaults.resolved_model.as_ref(),
-                self.run_context_window,
+                requested_window,
             )),
-            prompt_model_metadata: Some(
-                setup.prompt_model_metadata(request, self.run_context_window),
-            ),
+            prompt_model_metadata: Some(setup.prompt_model_metadata(request, requested_window)),
             non_file_rules: rules,
             ..defaults
         })
@@ -896,14 +896,18 @@ impl LoopState {
             invocation_error(&self.output, id, "RunInference model request is missing");
             return;
         };
-        let request =
-            match project::project(&request, setup.model_id, self.run_context_window, models) {
-                Ok(request) => request,
-                Err(error) => {
-                    invocation_error(&self.output, id, &error.to_string());
-                    return;
-                }
-            };
+        let request = match project::project(
+            &request,
+            setup.model_id,
+            self.run_requested_model.as_ref(),
+            models,
+        ) {
+            Ok(request) => request,
+            Err(error) => {
+                invocation_error(&self.output, id, &error.to_string());
+                return;
+            }
+        };
         let context_window_tokens = request.model.context_window_tokens;
         let cancellation = self.cancellation.child_token();
         self.invocations
@@ -1357,5 +1361,7 @@ async fn start_recorder(
 
 #[cfg(test)]
 mod auto_review_tests;
+#[cfg(test)]
+mod provider_tests;
 #[cfg(test)]
 mod tests;

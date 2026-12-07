@@ -705,6 +705,8 @@ struct VariantLabels<'a> {
     context: &'a ContextChoice,
     /// The preset marked default; its variant carries the bare model name.
     default_context: ContextPreset,
+    /// The effort marked default (`"high"`, or the first offered level when excluded).
+    default_effort: &'a str,
 }
 
 /// The two axes a variant selects on: reasoning effort and the Fast tier.
@@ -721,6 +723,11 @@ fn model_variants(
 ) -> Vec<ModelVariant> {
     let contexts = allowed_contexts(model);
     let efforts = allowed_efforts(model);
+    let default_effort = if efforts.iter().any(|(value, _)| *value == "high") {
+        "high"
+    } else {
+        efforts.first().map_or("high", |(value, _)| *value)
+    };
     let fast_modes: Vec<FastMode> = if model.fast {
         FastMode::ALL.to_vec()
     } else {
@@ -733,6 +740,7 @@ fn model_variants(
             display_name: &model.display_name,
             context,
             default_context,
+            default_effort,
         };
         for effort in &efforts {
             for fast in &fast_modes {
@@ -760,6 +768,7 @@ fn model_variant(
         display_name,
         context,
         default_context,
+        default_effort,
     } = *labels;
     let VariantSelection { effort, fast } = selection;
     let (effort, effort_name) = effort;
@@ -782,7 +791,8 @@ fn model_variant(
             "{display_name} <span style=\"color: var(--cursor-text-tertiary);\">{suffix}</span>"
         )
     };
-    let is_default = preset.tokens() == default_context.tokens() && !fast && effort == "high";
+    let is_default =
+        preset.tokens() == default_context.tokens() && !fast && effort == default_effort;
     let parameter_values = vec![
         ModelParameterValue {
             id: "context".into(),
@@ -1219,5 +1229,25 @@ mod tests {
         assert_eq!(decoded.models.len(), 1);
         assert_eq!(decoded.models[0].name, chat_id);
         assert_eq!(decoded.models[0].supports_smart_mode_classifier, Some(true));
+    }
+
+    #[test]
+    fn default_variant_falls_back_when_high_effort_is_excluded() {
+        let mut model = descriptor();
+        model.efforts = Some(vec!["low".into(), "medium".into()]);
+        let available =
+            available_plugin_model(&model, ContextPreset::K200, SmartModeClassifier::Off);
+        let defaults: Vec<&ModelVariant> = available
+            .variants
+            .iter()
+            .filter(|variant| variant.is_default_non_max_config == Some(true))
+            .collect();
+        assert_eq!(defaults.len(), 1);
+        assert!(
+            defaults[0]
+                .parameter_values
+                .iter()
+                .any(|value| value.id == "reasoning" && value.value == "low")
+        );
     }
 }
