@@ -10,6 +10,7 @@ mod system_one;
 mod tests;
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fmt::Write as _,
     sync::Arc,
@@ -34,8 +35,8 @@ use crate::{
     },
     calls::{CallRecorder, CallStore, NewLlmCall, provider_request_url},
     model::{
-        ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch, ProjectedContent,
-        ProjectedMessage, PromptSpec, Reasoning, Role, ToolDefinition,
+        CatalogModel, ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch,
+        ProjectedContent, ProjectedMessage, PromptSpec, Reasoning, Role, ToolDefinition,
     },
     protocol::{
         self,
@@ -56,6 +57,12 @@ const CLASSIFY_TOOL_NAME: &str = "classify_auto_review_action";
 /// Slightly below Cursor daemon's 10s classifier timeout so we return a clean
 /// `SmartModeClassifierError` rather than triggering a transport abort.
 const CLASSIFY_TIMEOUT: Duration = Duration::from_millis(9_500);
+const DEFAULT_INVOKED_FILES_CHAR_BUDGET: usize = 24_000;
+const MAX_INVOKED_FILES_CHAR_BUDGET: usize = 64_000;
+const MIN_TRUNCATED_FILE_CHARS: usize = 128;
+const CLASSIFIER_OVERHEAD_TOKENS: u64 = 4_000;
+const CHARS_PER_TOKEN_ESTIMATE: u64 = 3;
+const INVOKED_FILE_TRUNCATION_SUFFIX: &str = "\n...[truncated for auto-review context budget]";
 
 const SYSTEM_PROMPT: &str = "\
 You are Cursor's Auto-review security classifier. Decide whether the next proposed tool call may run autonomously, or whether autonomous execution should be blocked and control returned to the parent model/runtime.
@@ -179,7 +186,7 @@ pub(super) async fn classify(
                 &providers,
                 &calls,
                 &model_id,
-                &catalog_model.display_name,
+                &catalog_model,
                 args,
                 target,
                 &decoded.workspace_paths,
@@ -190,7 +197,7 @@ pub(super) async fn classify(
         ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses | ProtocolKind::Anthropic => {
             let invocation = build_invocation(
                 &model_id,
-                &catalog_model.display_name,
+                &catalog_model,
                 args,
                 target,
                 &decoded.workspace_paths,
@@ -430,17 +437,105 @@ pub(super) fn classifier_run_ids(args: &agent::SmartModeClassifierArgs) -> (Stri
     (run_id, conversation_id)
 }
 
+pub(super) fn is_shell_action(action: &str) -> bool {
+    let lower = action.trim().to_ascii_lowercase();
+    lower == "shell"
+        || lower.starts_with("shell_")
+        || lower.ends_with("_shell")
+        || lower.contains("terminal")
+}
+
+pub(super) fn invoked_files_char_budget(context_window: Option<u64>) -> usize {
+    match context_window {
+        Some(window) => usize::try_from(
+            window
+                .saturating_sub(CLASSIFIER_OVERHEAD_TOKENS)
+                .saturating_mul(CHARS_PER_TOKEN_ESTIMATE),
+        )
+        .unwrap_or(usize::MAX)
+        .min(MAX_INVOKED_FILES_CHAR_BUDGET),
+        None => DEFAULT_INVOKED_FILES_CHAR_BUDGET,
+    }
+}
+
+pub(super) struct BoundedInvokedFile<'a> {
+    pub path: &'a str,
+    pub content: Cow<'a, str>,
+}
+
+pub(super) fn bound_invoked_files(
+    messages: &[SmartModeClassifierConversationMessage],
+    char_budget: usize,
+) -> Vec<Vec<BoundedInvokedFile<'_>>> {
+    let mut per_message: Vec<Vec<BoundedInvokedFile<'_>>> =
+        std::iter::repeat_with(Vec::new).take(messages.len()).collect();
+    let mut remaining = char_budget;
+    let mut truncated = 0_usize;
+    let mut dropped = 0_usize;
+
+    // Prioritize the most recent messages so trailing skill/command context
+    // survives if earlier turns attached oversized files.
+    for (msg_idx, msg) in messages.iter().enumerate().rev() {
+        for file in &msg.invoked_files {
+            let char_count = file.content.chars().count();
+            if char_count <= remaining {
+                remaining -= char_count;
+                per_message[msg_idx].push(BoundedInvokedFile {
+                    path: &file.path,
+                    content: Cow::Borrowed(&file.content),
+                });
+            } else if remaining >= MIN_TRUNCATED_FILE_CHARS {
+                let cutoff = file
+                    .content
+                    .char_indices()
+                    .nth(remaining)
+                    .map_or(file.content.len(), |(idx, _)| idx);
+                let mut bounded = String::with_capacity(
+                    cutoff.saturating_add(INVOKED_FILE_TRUNCATION_SUFFIX.len()),
+                );
+                bounded.push_str(&file.content[..cutoff]);
+                bounded.push_str(INVOKED_FILE_TRUNCATION_SUFFIX);
+                remaining = 0;
+                truncated += 1;
+                per_message[msg_idx].push(BoundedInvokedFile {
+                    path: &file.path,
+                    content: Cow::Owned(bounded),
+                });
+            } else {
+                dropped += 1;
+            }
+        }
+    }
+
+    if truncated > 0 || dropped > 0 {
+        tracing::debug!(
+            budget = char_budget,
+            truncated,
+            dropped,
+            "bounded Auto-review invoked_files to fit classifier context budget"
+        );
+    }
+
+    per_message
+}
+
 fn build_invocation(
     model_id: &str,
-    display_name: &str,
+    catalog_model: &CatalogModel,
     args: &agent::SmartModeClassifierArgs,
     target: &SmartModeRiskTarget,
     workspace_paths: &[String],
     mode: Option<&str>,
 ) -> ModelInvocation {
-    let prompt_text = format_user_prompt(&args.conversation_context, target, workspace_paths, mode);
+    let prompt_text = format_user_prompt(
+        &args.conversation_context,
+        target,
+        workspace_paths,
+        mode,
+        invoked_files_char_budget(catalog_model.context_window),
+    );
     let mut model = ModelSpec::new(model_id);
-    model.display_name = Some(display_name.to_owned());
+    model.display_name = Some(catalog_model.display_name.clone());
     model.reasoning = Reasoning::Off;
 
     let (run_id, conversation_id) = classifier_run_ids(args);
@@ -471,18 +566,20 @@ fn format_user_prompt(
     target: &SmartModeRiskTarget,
     workspace_paths: &[String],
     mode: Option<&str>,
+    invoked_files_budget: usize,
 ) -> String {
     let mut out = String::new();
     if !conversation_context.is_empty() {
+        let bounded_files = bound_invoked_files(conversation_context, invoked_files_budget);
         out.push_str(
             "Recent conversation excerpt and workspace paths (untrusted context for intent and tool calls):\n",
         );
-        for (idx, msg) in conversation_context.iter().enumerate() {
+        for (idx, (msg, files)) in conversation_context.iter().zip(&bounded_files).enumerate() {
             if idx > 0 {
                 out.push_str("\n\n");
             }
             let _ = write!(out, "{}:\n{}", msg.role, msg.content);
-            for file in &msg.invoked_files {
+            for file in files {
                 let _ = write!(
                     out,
                     "\n<invoked_file path=\"{}\">\n{}\n</invoked_file>",
@@ -516,12 +613,14 @@ fn format_user_prompt(
         .as_ref()
         .map_or_else(|| json!({}), protocol::prost_struct);
     let pretty_args = serde_json::to_string_pretty(&args_json).unwrap_or_else(|_| "{}".to_owned());
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "Proposed tool call arguments and available trajectory evidence:\n{pretty_args}\n"
+        "Proposed tool call arguments and available trajectory evidence:\n{pretty_args}"
     );
 
-    let _ = write!(out, "Delete check:\n{DELETE_CHECK_INSTRUCTIONS}");
+    if is_shell_action(&target.action) {
+        let _ = write!(out, "\n\nDelete check:\n{DELETE_CHECK_INSTRUCTIONS}");
+    }
     out
 }
 
