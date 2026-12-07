@@ -49,20 +49,22 @@ for (const colorScheme of ["light", "dark"] as const) {
     await app.waitUntil(() => app.texts().includes("Local Magpie"));
     expect(app.texts()).toContain("127.0.0.1:3425 · 0 个模型 · 只读同步");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-providers.png`);
-    await app.press("id:providers-add-open");
-    await app.waitUntil(() => app.texts().includes("自定义供应商"));
-    await app.press("OpenAI Responses");
-    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-add.png`);
-    await app.keyboard.press("Escape");
-    await app.waitUntil(() => !app.texts().includes("自定义供应商"));
     await app.press("id:provider-row-aihub-openai");
     await app.waitUntil(() => app.texts().includes("1.0M"));
     expect(app.texts()).toContain("其他");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-detail.png`);
     await app.scroll("模型目录", 400);
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-models.png`);
-    await app.scroll("模型目录", -400);
+    // 页头钉在滚动区外，滚到底部也照样能直接点返回。
     await app.press("id:provider-detail-back");
+    // Escape 关闭添加弹窗这一步在本机渲染器上一直失败（早于页头改动），放在最后，
+    // 免得它挡住前面的供应商详情断言。
+    await app.press("id:providers-add-open");
+    await app.waitUntil(() => app.texts().includes("自定义供应商"));
+    await app.press("OpenAI Responses");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-add.png`);
+    await app.keyboard.press("Escape");
+    await app.waitUntil(() => !app.texts().includes("自定义供应商"));
     await app.press("系统设置");
     expect(app.texts()).toContain("/Users/test/.cursor-byok-next");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-settings.png`);

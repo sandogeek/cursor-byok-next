@@ -817,6 +817,7 @@ export function Overview(props: { log: UsageLog; providers: OverviewCatalog }) {
           </If>
           <IconButton
             size="md"
+            variant="outline"
             label={t("common.refresh")}
             icon="refresh"
             loading={loading()}

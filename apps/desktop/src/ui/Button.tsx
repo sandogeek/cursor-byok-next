@@ -38,15 +38,20 @@ export function IconButton(props: {
   label: string;
   icon: IconName;
   size?: "sm" | "md";
+  variant?: "ghost" | "outline";
   disabled?: boolean;
   loading?: boolean;
   testID?: string;
   onPress?: () => void;
 }) {
-  const sizeClass = () =>
-    props.size === "md"
-      ? "size-8 border border-border bg-card hover:bg-muted active:bg-secondary"
-      : "size-6 hover:bg-muted active:bg-accent";
+  // Size is the hit target, variant is the look: an icon in a page header wants
+  // the same 32pt frame as its neighbours without drawing its own border.
+  const sizeClass = () => (props.size === "md" ? "size-8" : "size-6");
+  const variantClass = () =>
+    (props.variant ?? "ghost") === "outline"
+      ? "border border-border bg-card hover:bg-muted active:bg-secondary"
+      : "hover:bg-muted active:bg-accent";
+  const glyphSize = () => (props.size === "md" ? "lg" : "sm");
   return (
     <BaseButton
       accessibilityLabel={props.label}
@@ -58,9 +63,9 @@ export function IconButton(props: {
       }
       disabled={props.disabled || props.loading}
       onPress={props.onPress}
-      class={`items-center justify-center rounded-(--radius) text-muted-foreground ${controlMotion} hover:text-foreground active:scale-95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100 ${sizeClass()}`}
+      class={`items-center justify-center rounded-(--radius) text-muted-foreground ${controlMotion} hover:text-foreground active:scale-95 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100 ${sizeClass()} ${variantClass()}`}
     >
-      <Icon name={props.loading ? "ellipsis" : props.icon} size="sm" tone="muted" />
+      <Icon name={props.loading ? "ellipsis" : props.icon} size={glyphSize()} tone="muted" />
     </BaseButton>
   );
 }

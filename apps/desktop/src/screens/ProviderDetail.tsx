@@ -12,7 +12,7 @@ import type {
   ProviderModelView,
   ProvidersSnapshot,
 } from "cursor-byok-next/native";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { GroupHeading } from "../ui/GroupHeading";
 import { Dialog } from "../ui/Dialog";
@@ -762,12 +762,14 @@ export function ProviderDetail(props: {
 
   return (
     <View class="min-h-0 flex-1">
-      <PageScroll contentClass="grow gap-4">
+      {/* The page header stays outside the scroll view so Back, the enable
+          switch and Delete remain reachable at any scroll offset. */}
+      <View class="gap-2 border-b border-border/60 px-4 pb-3 pt-4">
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-            <Button
-              variant="ghost"
-              size="sm"
+            <IconButton
+              size="md"
+              icon="arrowLeft"
               label={t("common.back")}
               testID="provider-detail-back"
               onPress={requestBack}
@@ -813,7 +815,9 @@ export function ProviderDetail(props: {
         <If when={actionError()}>
           <Text role="alert" class="text-sm text-warning">{actionError()}</Text>
         </If>
+      </View>
 
+      <PageScroll contentClass="grow gap-4 pt-4">
         <Surface class="gap-3 p-4">
           <View class="flex-row items-center justify-between gap-2">
             <Text role="header" class="text-sm font-semibold text-foreground">

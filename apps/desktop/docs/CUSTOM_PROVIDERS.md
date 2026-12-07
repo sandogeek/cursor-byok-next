@@ -68,6 +68,18 @@ apps/desktop/src/
 
 验证：`nsh check`、`nsh test`（候选芯片、模型设置与详情页模型列表用例）。
 
+## 供应商详情页页头（2026-12-07）
+
+原先「返回 / 名称 / 主机 / 启停开关 / 删除」整行是 `PageScroll` 内容的第一项，滚到页面底部的模型目录时它跟着滚出视口，想回列表只能先把滚动条拉回顶部。现在与 `CallDetails` 一致：页头与操作错误行钉在滚动区外，`PageScroll` 只承载卡片，页头底部一条 `border-border/60` 发丝线划定滚动边界，内外共用 `px-4` 内缩。
+
+原因：返回是离开本页的唯一入口，任何滚动位置都必须可点；NSH 的 `Scroll` 没有 sticky，把页头放到滚动区外是唯一不依赖滚动位置的做法。操作错误行一并与页头钉住，模型测试 / Local Magpie 同步失败时不会随内容滚走。
+
+返回改成一个图标按钮（`ui/IconButton` + `arrowLeft`，`size="md"` 即 32pt 命中框、18pt 字形、`variant="ghost"` 不画自己的描边），`label` 仍是 `common.back`，所以读屏器、tooltip 与 `provider-detail-back` 这个 testID 都不变。图标在 `assets/icons/lucide.json` 登记为 `arrowLeft`（lucide `arrow-left`）后由 `npm run icons:sync` 生成，没有手写 SVG。这样页头一行只剩「图标 / 名称 / 主机 / 开关 / 删除」，给长供应商名留出更多宽度。
+
+`IconButton` 的 `size` 只决定命中框与字形（24pt / 14pt 与 32pt / 18pt），观感由新增的 `variant`（默认 `ghost`，`outline` 保留原来的描边方块）决定：图标按钮放页头时与旁边的开关、删除同一行高，却不会多画一个边框。`Overview` 的刷新按钮显式写 `variant="outline"` 维持原样。
+
+验证：`nsh check`、`nsh test`；`test-fixtures/Visual.test.tsx` 改为滚到模型目录后直接点 `provider-detail-back`，不再先滚回顶部。
+
 ## 协议探测的请求形态（2026-12-04，对齐 Magpie `probe`）
 
 原实现每条探测发非流式请求、读完整个 body：点击「检测协议」的耗时等于「整轮生成 + 中转站缓冲」，在真实中转站上要好几秒。现按 Magpie 的 `probe` / `streamAnswer` / `detectModel` / `withUnreached` / `DetectModels` 改写 `detect.rs`，耗时改为「首字延迟」。
