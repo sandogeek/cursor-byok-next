@@ -144,12 +144,13 @@ impl Server {
 }
 
 fn https_client() -> HttpsClient {
-    // The workspace build links both `ring` and `aws-lc-rs`, so rustls can no
-    // longer pick a process-wide provider on its own. This crate only enables
-    // `ring` (through hyper-rustls), so make that the explicit choice.
+    // The workspace links both `ring` and `aws-lc-rs` (rcgen and rustls
+    // features), so rustls cannot pick a process-wide provider on its own.
+    // The app's MITM proxy runs on `aws-lc-rs`; match it here so a build never
+    // has two providers fighting over the default.
     static PROVIDER: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     PROVIDER.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
     let mut http = HttpConnector::new();
     http.enforce_http(false);
