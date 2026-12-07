@@ -2112,6 +2112,7 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
       gatewayUrl: "http://127.0.0.1:3425",
       syncedAtMs: 1_700_000_000_000,
       error: null,
+      imageModels: [],
     },
   }]);
   setup.modules = {
@@ -2457,4 +2458,99 @@ test("系统设置页可配置图片生成（切换模式、协议与凭证来�
   await app.waitUntil(() =>
     app.texts().includes("使用默认官方端点需要填写 API Key，或填写自建代理 Base URL。"),
   );
+});
+
+test("系统设置页支持快捷选择 Local Magpie 图像模型并在弹窗中一键填充", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "local-magpie",
+      name: "Local Magpie",
+      kind: "local-magpie",
+      baseUrl: "http://127.0.0.1:3425",
+      host: "127.0.0.1:3425",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [],
+      models: [{
+        id: "grok/grok-4.7",
+        displayName: "Grok 4.7 · Grok",
+        protocol: "openai-responses",
+        images: true,
+        maxOutputTokens: null,
+        contextWindow: null,
+        price: null,
+        efforts: null,
+        fast: false,
+        systemPrompt: null,
+        headers: [],
+        enabled: true,
+      }],
+      localMagpie: {
+        configDir: "/Users/test/.config/magpie",
+        cacheDir: "/Users/test/.cache/magpie",
+        gatewayUrl: "http://127.0.0.1:3425",
+        syncedAtMs: 1_700_000_000_000,
+        error: null,
+        imageModels: [
+          { id: "grok/grok-imagine-image", displayName: "Grok Imagine · Grok" },
+          { id: "grok/grok-imagine-image-pro", displayName: "Grok Imagine Quality · Grok" },
+        ],
+      },
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-image-gen-magpie-model"));
+
+  // Quick-selecting a Magpie image model immediately enables local OpenAI Images via Local Magpie.
+  await app.press("id:settings-image-gen-magpie-model");
+  await app.press("Grok Imagine · Grok");
+  await app.waitUntil(() =>
+    app.texts().includes("本地执行 · OpenAI Images · Grok Imagine · Grok · Local Magpie"),
+  );
+  expect(calls).toContain("image-gen:local:openai-images:provider");
+
+  // Also works from the Configure dialog via quick-pick chips (auto-switches protocol to OpenAI Images).
+  await app.press("id:settings-image-gen-configure");
+  await app.waitUntil(() => app.shows("id:image-gen-magpie-model-grok/grok-imagine-image-pro"));
+  await app.press("id:image-gen-protocol-gemini");
+  expect(app.accessibility("id:image-gen-protocol-gemini")?.checked).toBe("true");
+  await app.press("id:image-gen-magpie-model-grok/grok-imagine-image-pro");
+  expect(app.accessibility("id:image-gen-protocol-openai-images")?.checked).toBe("true");
+  await app.press("id:image-gen-save");
+  await app.waitUntil(() =>
+    app.texts().includes("本地执行 · OpenAI Images · Grok Imagine Quality · Grok · Local Magpie"),
+  );
+});
+
+test("Local Magpie 未启用或无图像模型时不显示快捷生图选择器", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "local-magpie",
+      name: "Local Magpie",
+      kind: "local-magpie",
+      baseUrl: "http://127.0.0.1:3425",
+      host: "127.0.0.1:3425",
+      protocol: "openai-chat",
+      enabled: false,
+      keys: [],
+      models: [],
+      localMagpie: {
+        configDir: "/Users/test/.config/magpie",
+        cacheDir: "/Users/test/.cache/magpie",
+        gatewayUrl: "http://127.0.0.1:3425",
+        syncedAtMs: 1_700_000_000_000,
+        error: null,
+        imageModels: [{ id: "grok/grok-imagine-image", displayName: "Grok Imagine · Grok" }],
+      },
+    },
+  ];
+
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("图片生成"));
+  expect(app.shows("id:settings-image-gen-magpie-model")).toBe(false);
 });

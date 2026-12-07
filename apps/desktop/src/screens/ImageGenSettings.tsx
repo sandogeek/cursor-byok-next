@@ -6,8 +6,10 @@ import type {
   ImageGenPatch,
   ImageGenProtocol,
   ImageGenState,
+  ProviderImageModelView,
 } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
+import { Chip } from "../ui/Chip";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
 import { Field, SecretInput } from "../ui/Field";
@@ -21,6 +23,13 @@ export interface ImageGenPreferences {
 }
 
 const NO_PROVIDER_SELECTED = "__none__";
+const MAGPIE_QUICK_UNSET = "__unset__";
+
+export interface MagpieImageSource {
+  providerId: string;
+  providerName: string;
+  models: ProviderImageModelView[];
+}
 
 export const defaultImageGenState: ImageGenState = {
   mode: "upstream",
@@ -60,10 +69,12 @@ export function ImageGenSettings(props: {
   busy: () => boolean;
   callableProviders: () => { value: string; title: string }[];
   providersLoaded: () => boolean;
+  magpieImages?: () => MagpieImageSource | null;
   onSave: (patch: ImageGenPatch) => Promise<void>;
 }) {
   const dialogOpen = signal(false);
   const notice = signal("");
+  const quickNotice = signal("");
 
   const protocolDraft = signal<ImageGenProtocol>("openai-images");
   const sourceDraft = signal<ImageGenCredentialSource>("provider");
@@ -90,6 +101,7 @@ export function ImageGenSettings(props: {
 
   const openDialog = () => {
     notice.set("");
+    quickNotice.set("");
     syncDraftsFromState(props.state());
     dialogOpen.set(true);
   };
@@ -104,7 +116,69 @@ export function ImageGenSettings(props: {
     const current = props.state();
     if (next === current.mode) return;
     notice.set("");
+    quickNotice.set("");
     void props.onSave({ ...patchFromState(current), mode: next });
+  };
+
+  const magpieSource = () => props.magpieImages?.() ?? null;
+
+  const activeMagpieModel = (): ProviderImageModelView | null => {
+    const source = magpieSource();
+    if (!source) return null;
+    const current = props.state();
+    if (
+      current.mode !== "local" ||
+      current.protocol !== "openai-images" ||
+      current.credentialSource !== "provider" ||
+      current.providerId !== source.providerId
+    ) {
+      return null;
+    }
+    const modelId = current.model?.trim() ?? "";
+    if (!modelId) return null;
+    return source.models.find((item) => item.id === modelId) ?? null;
+  };
+
+  const magpieQuickValue = () => activeMagpieModel()?.id ?? MAGPIE_QUICK_UNSET;
+
+  const magpieQuickItems = () => {
+    const source = magpieSource();
+    if (!source) return [];
+    const models = source.models.map((item) => ({ value: item.id, title: item.displayName }));
+    if (activeMagpieModel()) return models;
+    const placeholder =
+      props.state().mode === "local"
+        ? t("settings.imageGen.magpieQuickCustom")
+        : t("settings.imageGen.magpieQuickPlaceholder");
+    return [{ value: MAGPIE_QUICK_UNSET, title: placeholder }, ...models];
+  };
+
+  const chooseMagpieImageModel = (value: string) => {
+    const source = magpieSource();
+    if (!source || value === MAGPIE_QUICK_UNSET || value === activeMagpieModel()?.id) return;
+    notice.set("");
+    quickNotice.set("");
+    const current = props.state();
+    void props
+      .onSave({
+        ...patchFromState(current),
+        mode: "local",
+        protocol: "openai-images",
+        credentialSource: "provider",
+        providerId: source.providerId,
+        model: value,
+      })
+      .then(() => {
+        quickNotice.set(t("settings.imageGen.saved"));
+      });
+  };
+
+  const magpieDialogModels = () => {
+    const source = magpieSource();
+    if (!source || sourceDraft() !== "provider" || providerDraft() !== source.providerId) {
+      return [];
+    }
+    return source.models;
   };
 
   const selectedProviderName = (providerId: string | null | undefined) => {
@@ -119,7 +193,8 @@ export function ImageGenSettings(props: {
       return t("settings.imageGen.summaryUpstream");
     }
     const protocolName = protocolDisplayName(current.protocol);
-    const modelName = current.model?.trim() || defaultModelFor(current.protocol);
+    const modelName =
+      activeMagpieModel()?.displayName || current.model?.trim() || defaultModelFor(current.protocol);
     const sourceLabel =
       current.credentialSource === "provider"
         ? selectedProviderName(current.providerId) ?? t("settings.imageGen.source.providerUnset")
@@ -217,6 +292,25 @@ export function ImageGenSettings(props: {
             onPress={openDialog}
           />
         </SettingRow>
+        <If when={magpieSource() !== null}>
+          <SettingRow
+            title={t("settings.imageGen.magpieQuickTitle")}
+            description={t("settings.imageGen.magpieQuickHint")}
+            status={quickNotice()}
+            statusTone="muted"
+          >
+            <View class="w-56">
+              <SelectField
+                accessibilityLabel={t("settings.imageGen.magpieQuickTitle")}
+                testID="settings-image-gen-magpie-model"
+                value={magpieQuickValue()}
+                items={magpieQuickItems()}
+                disabled={props.busy() || props.loading()}
+                onChange={chooseMagpieImageModel}
+              />
+            </View>
+          </SettingRow>
+        </If>
       </SettingGroup>
 
       <Dialog
@@ -324,6 +418,29 @@ export function ImageGenSettings(props: {
                   keyboardType="url"
                   onChange={baseUrlDraft.set}
                 />
+              </View>
+            </If>
+
+            <If when={magpieDialogModels().length > 0}>
+              <View class="gap-1.5 pt-1">
+                <Text class="text-xs text-muted-foreground">
+                  {t("settings.imageGen.magpieQuickDialogLabel")}
+                </Text>
+                <View class="flex-row flex-wrap gap-1.5">
+                  <Each of={magpieDialogModels()} key={(item) => item.id}>
+                    {(item) => (
+                      <Chip
+                        label={item().displayName}
+                        selected={modelDraft().trim() === item().id}
+                        testID={`image-gen-magpie-model-${item().id}`}
+                        onPress={() => {
+                          protocolDraft.set("openai-images");
+                          modelDraft.set(item().id);
+                        }}
+                      />
+                    )}
+                  </Each>
+                </View>
               </View>
             </If>
 

@@ -30,7 +30,7 @@ use url::Url;
 use crate::{Error, Result};
 
 use super::{
-    ModelPrice, ProviderModelSnapshot,
+    ModelPrice, ProviderImageModelSnapshot, ProviderModelSnapshot,
     adapters::ProtocolKind,
     client::HttpClients,
     fetch::{
@@ -69,6 +69,7 @@ struct LocalMagpieState {
     cache_dir: String,
     gateway_url: String,
     models: Vec<ProviderModelSnapshot>,
+    image_models: Vec<ProviderImageModelSnapshot>,
     synced_at_ms: Option<i64>,
     error: Option<String>,
 }
@@ -170,6 +171,7 @@ impl LocalMagpie {
                 let mut state = self.state.write();
                 state.config = Some(config);
                 state.models.clear();
+                state.image_models.clear();
                 state.synced_at_ms = None;
                 state.error = Some(error.to_string());
                 return;
@@ -268,6 +270,7 @@ impl LocalMagpie {
             gateway_url: gateway_url.clone(),
             synced_at_ms: guard.synced_at_ms,
             error: guard.error.clone(),
+            image_models: guard.image_models.clone(),
         };
         (gateway_url, guard.models.clone(), status)
     }
@@ -525,6 +528,7 @@ async fn sync_async(
 struct SyncSuccess {
     gateway_url: String,
     models: Vec<ProviderModelSnapshot>,
+    image_models: Vec<ProviderImageModelSnapshot>,
 }
 
 fn apply_sync_outcome(
@@ -539,6 +543,7 @@ fn apply_sync_outcome(
         Ok(success) => {
             guard.gateway_url = success.gateway_url;
             guard.models = success.models;
+            guard.image_models = success.image_models;
             guard.synced_at_ms = Some(crate::time::now_ms());
             guard.error = None;
         }
@@ -560,13 +565,17 @@ async fn load_stale_or_missing(http: &HttpClients, paths: &ResolvedPaths) -> Res
     let gateway_url = resolve_gateway_url(&paths.config_dir, state_gateway);
 
     match fetch_gateway_models(http, &gateway_url).await {
-        Ok(mut models) => {
+        Ok((mut models, mut image_models)) => {
             if let Ok(state) = state_file {
                 merge_state_decision_models(&mut models, state.models);
+                if image_models.is_empty() {
+                    image_models = state.image_models;
+                }
             }
             Ok(SyncSuccess {
                 gateway_url,
                 models,
+                image_models,
             })
         }
         Err(gateway_error) => match state_file {
@@ -603,12 +612,19 @@ fn merge_state_decision_models(
 async fn fetch_gateway_models(
     http: &HttpClients,
     gateway_url: &str,
-) -> Result<Vec<ProviderModelSnapshot>> {
+) -> Result<(Vec<ProviderModelSnapshot>, Vec<ProviderImageModelSnapshot>)> {
     let url = Url::parse(gateway_url)
         .map_err(|error| Error::Config(format!("invalid Magpie gateway URL: {error}")))?;
     let client = http.client_for(&url)?;
-    let fetched = fetch_magpie_models(&client, gateway_url, LOCAL_MAGPIE_TOKEN).await?;
-    Ok(fetched.into_iter().map(snapshot_from_fetched).collect())
+    let catalog = fetch_magpie_models(&client, gateway_url, LOCAL_MAGPIE_TOKEN).await?;
+    Ok((
+        catalog
+            .models
+            .into_iter()
+            .map(snapshot_from_fetched)
+            .collect(),
+        catalog.image_models,
+    ))
 }
 
 fn snapshot_from_fetched(model: FetchedModel) -> ProviderModelSnapshot {
@@ -667,6 +683,7 @@ fn load_from_state_file(config_dir: &Path, state_path: &Path) -> Result<SyncSucc
     Ok(SyncSuccess {
         gateway_url,
         models: parsed.models,
+        image_models: parsed.image_models,
     })
 }
 
@@ -898,6 +915,12 @@ struct MagpieProvider {
     price_rate: Option<f64>,
     #[serde(default, rename = "keptBy")]
     kept_by: HashMap<String, Vec<String>>,
+    #[serde(default, rename = "drawIds")]
+    draw_ids: Vec<String>,
+    #[serde(default, rename = "drawNames")]
+    draw_names: HashMap<String, String>,
+    #[serde(default, rename = "hiddenDrawers")]
+    hidden_drawers: Vec<String>,
     #[serde(default)]
     account: Option<Value>,
     #[serde(default)]
@@ -961,6 +984,7 @@ struct MagpieModel {
 struct ParsedState {
     gateway_url: Option<String>,
     models: Vec<ProviderModelSnapshot>,
+    image_models: Vec<ProviderImageModelSnapshot>,
 }
 
 fn parse_providers_state(raw: &str) -> Result<ParsedState> {
@@ -973,11 +997,10 @@ fn parse_providers_state(raw: &str) -> Result<ParsedState> {
 
     let mut provider_models = Vec::new();
     let mut protocols_by_id: HashMap<String, ProtocolKind> = HashMap::new();
+    let mut image_models = Vec::new();
+    let mut seen_images = HashSet::new();
 
     for provider in &body.providers {
-        if !provider_is_exposed(provider) {
-            continue;
-        }
         let provider_id = provider.id.trim();
         if provider_id.is_empty() {
             continue;
@@ -987,6 +1010,20 @@ fn parse_providers_state(raw: &str) -> Result<ParsedState> {
         } else {
             provider.name.trim()
         };
+
+        if provider_is_active(provider) {
+            collect_provider_image_models(
+                provider,
+                provider_id,
+                provider_name,
+                &mut seen_images,
+                &mut image_models,
+            );
+        }
+
+        if !provider_is_exposed(provider) {
+            continue;
+        }
         for model in &provider.models {
             if !model_is_exposed(provider, model) {
                 continue;
@@ -1027,7 +1064,118 @@ fn parse_providers_state(raw: &str) -> Result<ParsedState> {
     Ok(ParsedState {
         gateway_url,
         models: combined,
+        image_models,
     })
+}
+
+fn provider_is_active(provider: &MagpieProvider) -> bool {
+    !provider.off && provider.ready
+}
+
+#[derive(Clone, Copy)]
+enum DisplayNameStyle {
+    Plain,
+    WithProvider,
+}
+
+impl DisplayNameStyle {
+    fn from_plain_field(plain: &str) -> Self {
+        if plain.trim().is_empty() {
+            Self::WithProvider
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+fn collect_provider_image_models(
+    provider: &MagpieProvider,
+    provider_id: &str,
+    provider_name: &str,
+    seen_images: &mut HashSet<String>,
+    out: &mut Vec<ProviderImageModelSnapshot>,
+) {
+    let hidden_drawers: HashSet<&str> = provider
+        .hidden_drawers
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect();
+
+    for raw_id in &provider.draw_ids {
+        let model_id = raw_id.trim();
+        if model_id.is_empty() || hidden_drawers.contains(model_id) {
+            continue;
+        }
+        let full_id = format!("{provider_id}/{model_id}");
+        if !seen_images.insert(full_id.clone()) {
+            continue;
+        }
+        let base_name = provider
+            .draw_names
+            .get(model_id)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(model_id);
+        out.push(ProviderImageModelSnapshot {
+            id: full_id,
+            display_name: format_magpie_display_name(
+                base_name,
+                provider_name,
+                DisplayNameStyle::WithProvider,
+            ),
+        });
+    }
+
+    for model in &provider.models {
+        if !model.kind.trim().eq_ignore_ascii_case("image")
+            || !model.on
+            || !model.disabled.trim().is_empty()
+            || model.no_api
+        {
+            continue;
+        }
+        let model_id = model.id.trim();
+        if model_id.is_empty() || hidden_drawers.contains(model_id) {
+            continue;
+        }
+        let full_id = format!("{provider_id}/{model_id}");
+        if !seen_images.insert(full_id.clone()) {
+            continue;
+        }
+        let draw_name = provider
+            .draw_names
+            .get(model_id)
+            .map(String::as_str)
+            .map_or("", str::trim);
+        let base_name = [model.name.trim(), model.default.trim(), draw_name, model_id]
+            .into_iter()
+            .find(|candidate| !candidate.is_empty())
+            .unwrap_or(model_id);
+        out.push(ProviderImageModelSnapshot {
+            id: full_id,
+            display_name: format_magpie_display_name(
+                base_name,
+                provider_name,
+                DisplayNameStyle::from_plain_field(&model.plain),
+            ),
+        });
+    }
+}
+
+fn format_magpie_display_name(
+    base_name: &str,
+    provider_name: &str,
+    style: DisplayNameStyle,
+) -> String {
+    let suffix = format!(" · {provider_name}");
+    if matches!(style, DisplayNameStyle::Plain) || base_name.ends_with(&suffix) {
+        base_name.to_owned()
+    } else {
+        format!("{base_name}{suffix}")
+    }
 }
 
 fn is_decide_only_provider(provider: &MagpieProvider) -> bool {
@@ -1074,12 +1222,11 @@ fn convert_magpie_model(
         .find(|candidate| !candidate.is_empty())
         .unwrap_or(&full_id);
 
-    let suffix = format!(" · {provider_name}");
-    let display_name = if !model.plain.trim().is_empty() || base_name.ends_with(&suffix) {
-        base_name.to_owned()
-    } else {
-        format!("{base_name}{suffix}")
-    };
+    let display_name = format_magpie_display_name(
+        base_name,
+        provider_name,
+        DisplayNameStyle::from_plain_field(&model.plain),
+    );
 
     let protocol = resolve_model_protocol(provider, model);
     let context_window = positive_u64(model.context).or_else(|| positive_u64(model.listed));

@@ -625,6 +625,11 @@ settings:
     openaiBaseUrlPlaceholder: https://api.openai.com
     geminiBaseUrlPlaceholder: https://generativelanguage.googleapis.com
     modelLabel: Model (optional)
+    magpieQuickTitle: Magpie image model
+    magpieQuickHint: Quickly pick an enabled image model from Local Magpie (automatically switches to local OpenAI Images).
+    magpieQuickPlaceholder: Choose a Magpie image model…
+    magpieQuickCustom: Using another configuration
+    magpieQuickDialogLabel: Quick-pick a Magpie image model
     warnings:
       noProvider: No provider selected. Open Configure to pick an enabled provider or switch to a custom endpoint.
       providerUnavailable: The selected provider is disabled, missing enabled keys, or no longer exists.

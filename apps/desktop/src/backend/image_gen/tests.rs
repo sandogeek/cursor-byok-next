@@ -263,6 +263,14 @@ fn openai_endpoint_and_aspect_ratio_resolution() {
         map_aspect_ratio("grok-imagine-image", Some("16:9")),
         (None, Some("16:9"))
     );
+    assert_eq!(
+        map_aspect_ratio("xai/grok-imagine-image", Some("16:9")),
+        (None, Some("16:9"))
+    );
+    assert_eq!(
+        map_aspect_ratio("grok/grok-imagine-image-pro", Some("4:3")),
+        (None, Some("4:3"))
+    );
 }
 
 #[test]
@@ -875,4 +883,98 @@ fn config_default_serializes_cleanly() {
     let raw = serde_json::to_string(&ImageGenConfig::default()).unwrap();
     assert!(raw.contains("\"mode\":\"upstream\""));
     let _ = backend::image_gen::IMAGE_GEN_PATHS;
+}
+
+#[tokio::test]
+async fn magpie_provider_routes_prefixed_grok_image_model_with_aspect_ratio() {
+    let dir = tempfile::tempdir().unwrap();
+    let png_b64 = BASE64_STANDARD.encode(TINY_PNG);
+    let png_b64_resp = png_b64.clone();
+    let (base_url, recorded) = spawn_axum_mock(Arc::new(move |_| {
+        let payload = json!({
+            "data": [{ "b64_json": png_b64_resp }]
+        });
+        (
+            StatusCode::OK,
+            vec![("content-type".to_owned(), "application/json".to_owned())],
+            serde_json::to_vec(&payload).unwrap(),
+        )
+    }))
+    .await;
+
+    let magpie_cfg = dir.path().join("magpie-cfg");
+    let magpie_cache = dir.path().join("magpie-cache");
+    std::fs::create_dir_all(&magpie_cfg).unwrap();
+    std::fs::create_dir_all(&magpie_cache).unwrap();
+    let port = base_url.rsplit(':').next().unwrap().parse::<u16>().unwrap();
+    std::fs::write(
+        magpie_cfg.join("gateway.json"),
+        format!(r#"{{"addr":"127.0.0.1:{port}"}}"#),
+    )
+    .unwrap();
+    std::fs::write(
+        magpie_cache.join("providers-state.json"),
+        format!(
+            r#"{{"version":"1","providers":{{"providers":[{{"id":"grok","name":"Grok","ready":true,"drawIds":["grok-imagine-image"]}}],"gateway":{{"url":"{base_url}","groups":[]}}}}}}"#
+        ),
+    )
+    .unwrap();
+
+    let providers = ProviderStore::at_with_local_magpie(
+        dir.path().join("providers.json"),
+        magpie_cfg.to_str().unwrap(),
+        magpie_cache.to_str().unwrap(),
+    )
+    .unwrap();
+    providers
+        .set_provider_enabled("local-magpie", crate::providers::Toggle::Enabled)
+        .await
+        .unwrap();
+
+    let settings = Arc::new(ImageGenSettings::at(dir.path().join("image-gen.json")));
+    settings
+        .update(&ImageGenPatch {
+            mode: ImageGenMode::Local,
+            protocol: ImageGenProtocol::OpenAiImages,
+            credential_source: ImageGenCredentialSource::Provider,
+            provider_id: Some("local-magpie".to_owned()),
+            model: Some("grok/grok-imagine-image".to_owned()),
+            base_url: None,
+            api_key: None,
+        })
+        .unwrap();
+
+    let calls = CallStore::at(dir.path().join("calls.db"));
+    let router = test_router(settings, providers, calls);
+
+    let decoded = invoke_generate_image(
+        router,
+        &RunGenerateImageRequest {
+            description: "a cybernetic owl".to_owned(),
+            reference_images: Vec::new(),
+            model_id: String::new(),
+            max_mode: false,
+            aspect_ratio: Some("16:9".to_owned()),
+        },
+    )
+    .await;
+
+    match decoded.result {
+        Some(run_generate_image_response::Result::Success(success)) => {
+            assert_eq!(success.image_data, png_b64);
+        }
+        other => panic!("expected Success, got {other:?}"),
+    }
+
+    let reqs = recorded.lock().await;
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].path, "/v1/images/generations");
+    assert_eq!(
+        header_value(&reqs[0].headers, "authorization").as_deref(),
+        Some("Bearer magpie")
+    );
+    let sent_json: Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    assert_eq!(sent_json["model"], "grok/grok-imagine-image");
+    assert_eq!(sent_json["aspect_ratio"], "16:9");
+    assert!(sent_json.get("size").is_none());
 }

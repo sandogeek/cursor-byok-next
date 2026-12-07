@@ -321,6 +321,7 @@ const sampleProviders: ProvidersSnapshot = {
         gatewayUrl: "http://127.0.0.1:3425",
         syncedAtMs: 1_700_000_000_000,
         error: null,
+        imageModels: [],
       },
     },
     {

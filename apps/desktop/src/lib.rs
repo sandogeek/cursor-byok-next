@@ -48,8 +48,8 @@ use self::harness::{
 };
 pub use self::providers::{
     CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, LocalMagpieStatusView,
-    ModelDetectionView, ProtocolKind, ProviderCreateResult, ProviderKeyView, ProviderKind,
-    ProviderModelView, Providers, ProvidersSnapshot,
+    ModelDetectionView, ProtocolKind, ProviderCreateResult, ProviderImageModelView,
+    ProviderKeyView, ProviderKind, ProviderModelView, Providers, ProvidersSnapshot,
 };
 
 /// The crate's UI set (`nsh.json` `"rust"`).

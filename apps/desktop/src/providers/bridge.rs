@@ -6,8 +6,8 @@ use crate::{Error, Result};
 
 use super::{
     AddModelInput, CustomProviderSnapshot, FetchedModel, LocalMagpieStatusSnapshot, ModelUpdate,
-    ProviderKeySnapshot, ProviderKind, ProviderModelSnapshot, ProviderStore, ProvidersSnapshotData,
-    Toggle, adapters::ProtocolKind,
+    ProviderImageModelSnapshot, ProviderKeySnapshot, ProviderKind, ProviderModelSnapshot,
+    ProviderStore, ProvidersSnapshotData, Toggle, adapters::ProtocolKind,
 };
 
 /// Redacted API key summary mirrored to TSX.
@@ -132,6 +132,22 @@ impl From<ProviderModelSnapshot> for ProviderModelView {
     }
 }
 
+/// Image-generation model entry mirrored to TSX for `LocalMagpie`.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct ProviderImageModelView {
+    pub id: String,
+    pub display_name: String,
+}
+
+impl From<ProviderImageModelSnapshot> for ProviderImageModelView {
+    fn from(value: ProviderImageModelSnapshot) -> Self {
+        Self {
+            id: value.id,
+            display_name: value.display_name,
+        }
+    }
+}
+
 /// Live sync state for the special `LocalMagpie` provider.
 #[derive(Debug, Clone, PartialEq, Eq, JsObject)]
 pub struct LocalMagpieStatusView {
@@ -140,6 +156,7 @@ pub struct LocalMagpieStatusView {
     pub gateway_url: String,
     pub synced_at_ms: Option<i64>,
     pub error: Option<String>,
+    pub image_models: Vec<ProviderImageModelView>,
 }
 
 impl From<LocalMagpieStatusSnapshot> for LocalMagpieStatusView {
@@ -150,6 +167,7 @@ impl From<LocalMagpieStatusSnapshot> for LocalMagpieStatusView {
             gateway_url: value.gateway_url,
             synced_at_ms: value.synced_at_ms,
             error: value.error,
+            image_models: value.image_models.into_iter().map(Into::into).collect(),
         }
     }
 }

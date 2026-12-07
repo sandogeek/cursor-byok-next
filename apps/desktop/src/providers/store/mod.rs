@@ -55,6 +55,13 @@ pub enum ProviderKind {
     LocalMagpie,
 }
 
+/// An image-generation model exposed by a provider (kept isolated from chat models).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderImageModelSnapshot {
+    pub id: String,
+    pub display_name: String,
+}
+
 /// Live sync metadata for the special `LocalMagpie` provider.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalMagpieStatusSnapshot {
@@ -63,6 +70,7 @@ pub struct LocalMagpieStatusSnapshot {
     pub gateway_url: String,
     pub synced_at_ms: Option<i64>,
     pub error: Option<String>,
+    pub image_models: Vec<ProviderImageModelSnapshot>,
 }
 
 /// Optional directory overrides persisted for `LocalMagpie`.

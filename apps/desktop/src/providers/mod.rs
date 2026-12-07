@@ -26,15 +26,15 @@ pub(crate) use adapters::system_one::{
 };
 pub use bridge::{
     CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, LocalMagpieStatusView,
-    ModelDetectionView, ProviderCreateResult, ProviderKeyView, ProviderModelView, Providers,
-    ProvidersSnapshot,
+    ModelDetectionView, ProviderCreateResult, ProviderImageModelView, ProviderKeyView,
+    ProviderModelView, Providers, ProvidersSnapshot,
 };
 pub(crate) use fetch::FetchedModel;
 pub use store::ProviderKind;
 pub(crate) use store::{
     AddModelInput, CustomProviderSnapshot, LocalMagpieStatusSnapshot, ModelHeader, ModelPrice,
-    ModelPriceTier, ModelUpdate, ProviderKeySnapshot, ProviderModelSnapshot, ProvidersSnapshotData,
-    ResolvedProviderEndpoint, Toggle,
+    ModelPriceTier, ModelUpdate, ProviderImageModelSnapshot, ProviderKeySnapshot,
+    ProviderModelSnapshot, ProvidersSnapshotData, ResolvedProviderEndpoint, Toggle,
 };
 
 use client::HttpClients;
@@ -99,7 +99,7 @@ impl ProviderStore {
 
     /// Opens the built-in Local Magpie provider with isolated test directories.
     #[cfg(test)]
-    fn at_with_local_magpie(
+    pub(crate) fn at_with_local_magpie(
         path: std::path::PathBuf,
         config_dir: &str,
         cache_dir: &str,

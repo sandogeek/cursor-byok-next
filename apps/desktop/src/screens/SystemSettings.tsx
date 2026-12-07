@@ -355,6 +355,19 @@ export function SystemSettings(props: {
       )
       .map((provider) => ({ value: provider.id, title: provider.name }));
 
+  const magpieImageSource = () => {
+    const magpie = (providers() ?? emptyProviders).providers.find(
+      (provider) => provider.kind === "local-magpie" && provider.enabled,
+    );
+    const models = magpie?.localMagpie?.imageModels ?? [];
+    if (!magpie || models.length === 0) return null;
+    return {
+      providerId: magpie.id,
+      providerName: magpie.name,
+      models,
+    };
+  };
+
   const savedAutoReviewModel = () => modelSettings().autoReviewModel ?? null;
   const selectedAutoReviewValue = () => savedAutoReviewModel() ?? AUTO_REVIEW_OFF;
   const autoReviewItems = () => {
@@ -533,6 +546,7 @@ export function SystemSettings(props: {
             busy={busy}
             callableProviders={callableProviders}
             providersLoaded={() => !providers.loading()}
+            magpieImages={magpieImageSource}
             onSave={saveImageGen}
           />
         </If>

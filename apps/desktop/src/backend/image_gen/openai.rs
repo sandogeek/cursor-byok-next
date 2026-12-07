@@ -58,13 +58,17 @@ pub(super) fn resolve_openai_endpoint(
     }
 }
 
+fn model_tail(model: &str) -> &str {
+    model.rsplit('/').next().unwrap_or(model).trim()
+}
+
 pub(super) fn is_gpt_image_model(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
     lower.contains("gpt-image") || lower.contains("chatgpt-image")
 }
 
 fn is_grok_image_model(model: &str) -> bool {
-    model.to_ascii_lowercase().starts_with("grok")
+    model_tail(model).to_ascii_lowercase().starts_with("grok")
 }
 
 fn is_dalle3_model(model: &str) -> bool {

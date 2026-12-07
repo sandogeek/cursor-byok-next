@@ -9,7 +9,7 @@ use url::Url;
 use crate::{Error, Result};
 
 use super::{
-    ModelPrice, ModelPriceTier,
+    ModelPrice, ModelPriceTier, ProviderImageModelSnapshot,
     adapters::ProtocolKind,
     client::{auth_headers, resolve_models_url},
 };
@@ -49,12 +49,21 @@ pub struct FetchedModel {
     pub protocol: Option<ProtocolKind>,
 }
 
+/// Chat/decision models plus image-generation models returned by a Magpie gateway.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct MagpieCatalog {
+    pub models: Vec<FetchedModel>,
+    pub image_models: Vec<ProviderImageModelSnapshot>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ModelsEnvelope {
     #[serde(default)]
     data: Vec<RawModelEntry>,
     #[serde(default)]
     models: Vec<RawModelEntry>,
+    #[serde(default)]
+    drawers: Vec<RawModelEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +75,8 @@ struct RawModelEntry {
     display_name: Option<String>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    output_modalities: Vec<String>,
     #[serde(default)]
     context_window: Option<u64>,
     #[serde(default)]
@@ -158,6 +169,7 @@ struct RawPricing {
 #[derive(Clone, Copy)]
 enum ModelOrder {
     Sorted,
+    #[cfg(test)]
     Preserve,
 }
 
@@ -200,22 +212,22 @@ pub(super) async fn probe_models(
 }
 
 /// Fallback fetch against a local Magpie gateway `/v1/models` with pricing
-/// metadata, preserving Magpie's routing-group-first order.
+/// and drawer metadata, preserving Magpie's routing-group-first order.
 pub(super) async fn fetch_magpie_models(
     client: &reqwest::Client,
     base_url: &str,
     secret: &str,
-) -> Result<Vec<FetchedModel>> {
-    fetch_models_within(
+) -> Result<MagpieCatalog> {
+    let bytes = fetch_models_bytes(
         client,
         base_url,
         ProtocolKind::OpenAiChat,
         secret,
         MAGPIE_FETCH_TIMEOUT,
-        &[("x-magpie-prices", "1")],
-        ModelOrder::Preserve,
+        &[("x-magpie-prices", "1"), ("x-magpie-drawers", "1")],
     )
-    .await
+    .await?;
+    parse_magpie_models_payload(&bytes)
 }
 
 fn resolve_fetch_models_url(base_url: &str, protocol: ProtocolKind) -> Result<Url> {
@@ -243,6 +255,19 @@ async fn fetch_models_within(
     extra_headers: &[(&str, &str)],
     order: ModelOrder,
 ) -> Result<Vec<FetchedModel>> {
+    let bytes =
+        fetch_models_bytes(client, base_url, protocol, secret, timeout, extra_headers).await?;
+    parse_models_payload_with_order(&bytes, order)
+}
+
+async fn fetch_models_bytes(
+    client: &reqwest::Client,
+    base_url: &str,
+    protocol: ProtocolKind,
+    secret: &str,
+    timeout: Duration,
+    extra_headers: &[(&str, &str)],
+) -> Result<Vec<u8>> {
     let url = resolve_fetch_models_url(base_url, protocol)?;
     let mut request = client
         .get(url)
@@ -270,7 +295,7 @@ async fn fetch_models_within(
             body: snippet.trim().to_owned(),
         });
     }
-    parse_models_payload_with_order(&bytes, order)
+    Ok(bytes)
 }
 
 async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>> {
@@ -327,6 +352,127 @@ fn parse_models_payload_with_order(bytes: &[u8], order: ModelOrder) -> Result<Ve
     Ok(models)
 }
 
+fn parse_magpie_models_payload(bytes: &[u8]) -> Result<MagpieCatalog> {
+    let (entries, drawers) = if let Ok(envelope) = serde_json::from_slice::<ModelsEnvelope>(bytes) {
+        let entries = if envelope.data.is_empty() {
+            envelope.models
+        } else {
+            envelope.data
+        };
+        (entries, envelope.drawers)
+    } else if let Ok(list) = serde_json::from_slice::<Vec<RawModelEntry>>(bytes) {
+        (list, Vec::new())
+    } else {
+        return Err(Error::Provider(
+            "models endpoint did not return a recognized model list".into(),
+        ));
+    };
+
+    let mut seen_models = HashSet::new();
+    let mut seen_images = HashSet::new();
+    let mut catalog = MagpieCatalog::default();
+
+    for entry in entries {
+        let id = entry.id.trim().to_owned();
+        if id.is_empty() {
+            continue;
+        }
+        if is_image_model_entry(&entry) {
+            if seen_images.insert(id.clone()) {
+                let display_name = entry_display_name(&entry, &id);
+                catalog
+                    .image_models
+                    .push(ProviderImageModelSnapshot { id, display_name });
+            }
+            continue;
+        }
+        if is_non_chat_kind(entry.kind.as_deref()) {
+            continue;
+        }
+        if seen_models.insert(id.clone()) {
+            catalog.models.push(fetched_model(&entry, id));
+        }
+    }
+
+    for entry in drawers {
+        let id = entry.id.trim().to_owned();
+        if id.is_empty() || !seen_images.insert(id.clone()) {
+            continue;
+        }
+        let display_name = entry_display_name(&entry, &id);
+        catalog
+            .image_models
+            .push(ProviderImageModelSnapshot { id, display_name });
+    }
+
+    Ok(catalog)
+}
+
+fn is_image_endpoint(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    trimmed.ends_with("/images/generations") || trimmed.ends_with("/images/edits")
+}
+
+fn is_only_image_modalities(modalities: &[String]) -> bool {
+    !modalities.is_empty()
+        && modalities
+            .iter()
+            .all(|value| value.trim().eq_ignore_ascii_case("image"))
+}
+
+fn is_image_model_entry(entry: &RawModelEntry) -> bool {
+    if entry
+        .kind
+        .as_deref()
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("image"))
+    {
+        return true;
+    }
+    if !entry.native_endpoints.is_empty()
+        && entry
+            .native_endpoints
+            .iter()
+            .all(|endpoint| is_image_endpoint(endpoint))
+    {
+        return true;
+    }
+    let kind_allows_image = entry
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty())
+        .is_none_or(|kind| kind.eq_ignore_ascii_case("image"));
+    if !kind_allows_image {
+        return false;
+    }
+    is_only_image_modalities(&entry.output_modalities)
+        || entry
+            .modalities
+            .as_ref()
+            .is_some_and(|mod_| is_only_image_modalities(&mod_.output))
+        || entry
+            .architecture
+            .as_ref()
+            .is_some_and(|arch| is_only_image_modalities(&arch.output_modalities))
+}
+
+fn entry_display_name(entry: &RawModelEntry, id: &str) -> String {
+    entry
+        .magpie_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            entry
+                .display_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
+        .unwrap_or(id)
+        .to_owned()
+}
+
 fn is_non_chat_kind(kind: Option<&str>) -> bool {
     let Some(kind) = kind else {
         return false;
@@ -363,20 +509,7 @@ fn is_decision_model(entry: &RawModelEntry) -> bool {
 }
 
 fn fetched_model(entry: &RawModelEntry, id: String) -> FetchedModel {
-    let display_name = entry
-        .magpie_label
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .or_else(|| {
-            entry
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-        })
-        .unwrap_or(&id)
-        .to_owned();
+    let display_name = entry_display_name(entry, &id);
     FetchedModel {
         context_window: entry
             .context_window
@@ -763,6 +896,47 @@ mod tests {
         assert_eq!(
             openrouter_url.as_str(),
             "https://openrouter.ai/api/v1/models?output_modalities=decisions"
+        );
+    }
+
+    #[test]
+    fn parses_magpie_models_separating_image_models_and_drawers_from_chat_models() {
+        let payload = r#"{
+            "data": [
+                {"id":"openai/gpt-5","magpie_label":"GPT-5 · OpenAI","kind":"chat"},
+                {"id":"xai/grok-imagine-image","magpie_label":"Grok Imagine · Grok","kind":"image"},
+                {"id":"google/imagen-4","display_name":"Imagen 4","output_modalities":["image"]},
+                {"id":"custom/drawer-endpoint","native_endpoints":["/v1/images/generations"]},
+                {"id":"veo-3","kind":"video"}
+            ],
+            "drawers": [
+                {"id":"xai/grok-imagine-image","magpie_label":"Duplicate Ignored"},
+                {"id":"openai/gpt-image-1","magpie_label":"GPT Image 1 · OpenAI"}
+            ]
+        }"#
+        .as_bytes();
+        let catalog = parse_magpie_models_payload(payload).unwrap();
+        assert_eq!(catalog.models.len(), 1);
+        assert_eq!(catalog.models[0].id, "openai/gpt-5");
+        let images: Vec<(&str, &str)> = catalog
+            .image_models
+            .iter()
+            .map(|m| (m.id.as_str(), m.display_name.as_str()))
+            .collect();
+        assert_eq!(
+            images,
+            vec![
+                ("xai/grok-imagine-image", "Grok Imagine · Grok"),
+                ("google/imagen-4", "Imagen 4"),
+                ("custom/drawer-endpoint", "custom/drawer-endpoint"),
+                ("openai/gpt-image-1", "GPT Image 1 · OpenAI"),
+            ]
+        );
+        // Standard custom-provider parser continues to filter out image models.
+        let standard = parse_models_payload(payload).unwrap();
+        assert_eq!(
+            standard.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["custom/drawer-endpoint", "google/imagen-4", "openai/gpt-5"]
         );
     }
 }

@@ -809,3 +809,175 @@ fn merge_state_decision_models_upgrades_duplicate_deciders_without_leaking_chat(
     assert_eq!(gateway_models.len(), 1);
     assert_eq!(gateway_models[0].protocol, Some(ProtocolKind::SystemOne));
 }
+
+const IMAGE_MODELS_STATE_JSON: &str = r#"{"version":"1","providers":{"providers":[
+    {
+        "id": "grok",
+        "name": "Grok",
+        "ready": true,
+        "drawIds": ["grok-imagine-image", "grok-imagine-image-pro", "hidden-drawer"],
+        "drawNames": {
+            "grok-imagine-image": "Grok Imagine",
+            "grok-imagine-image-pro": "Grok Imagine Quality"
+        },
+        "hiddenDrawers": ["hidden-drawer"],
+        "models": [
+            { "id": "grok-4.7", "name": "Grok 4.7", "on": true },
+            { "id": "grok-imagine-image", "name": "Grok Imagine", "on": true, "kind": "image" },
+            { "id": "grok-extra-image", "name": "Grok Extra", "on": true, "kind": "image" },
+            { "id": "grok-off-image", "name": "Grok Off", "on": false, "kind": "image" }
+        ]
+    },
+    {
+        "id": "unlisted-drawer",
+        "name": "DrawOnly",
+        "ready": true,
+        "unlisted": true,
+        "noModels": true,
+        "drawIds": ["flux-pro"],
+        "drawNames": { "flux-pro": "Flux Pro" }
+    },
+    {
+        "id": "off-provider",
+        "name": "OffProvider",
+        "ready": true,
+        "off": true,
+        "drawIds": ["should-skip"]
+    }
+],"gateway":{"url":"http://127.0.0.1:3425","groups":[]}}}"#;
+
+#[test]
+fn extracts_magpie_image_models_from_providers_state() {
+    let parsed = parse_providers_state(IMAGE_MODELS_STATE_JSON).unwrap();
+    let image_ids: Vec<(&str, &str)> = parsed
+        .image_models
+        .iter()
+        .map(|m| (m.id.as_str(), m.display_name.as_str()))
+        .collect();
+    assert_eq!(
+        image_ids,
+        vec![
+            ("grok/grok-imagine-image", "Grok Imagine · Grok"),
+            ("grok/grok-imagine-image-pro", "Grok Imagine Quality · Grok"),
+            ("grok/grok-extra-image", "Grok Extra · Grok"),
+            ("unlisted-drawer/flux-pro", "Flux Pro · DrawOnly"),
+        ]
+    );
+    assert_eq!(
+        parsed
+            .models
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["grok/grok-4.7"]
+    );
+}
+
+#[tokio::test]
+async fn syncs_magpie_image_models_from_gateway_and_falls_back_to_state() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let gateway_body = Arc::new(Mutex::new(
+        r#"{"data":[{"id":"grok/grok-4.7","magpie_label":"Grok 4.7 · Grok"},{"id":"grok/grok-imagine-image","magpie_label":"Grok Imagine · Grok","kind":"image"}]}"#.to_owned(),
+    ));
+    let body_clone = Arc::clone(&gateway_body);
+    let saw_drawers_header = Arc::new(Mutex::new(false));
+    let saw_flag = Arc::clone(&saw_drawers_header);
+    let server_task = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let body_ref = Arc::clone(&body_clone);
+            let flag_ref = Arc::clone(&saw_flag);
+            tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.to_ascii_lowercase().contains("x-magpie-drawers: 1") {
+                    *flag_ref.lock() = true;
+                }
+                let body = body_ref.lock().clone();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_dir = dir.path().join("cfg");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::write(
+        cfg_dir.join("gateway.json"),
+        format!(r#"{{"addr":"{addr}"}}"#),
+    )
+    .unwrap();
+    fs::write(
+        cache_dir.join("providers-state.json"),
+        IMAGE_MODELS_STATE_JSON,
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(30));
+    fs::write(cfg_dir.join("providers.json"), r#"{"providers":[]}"#).unwrap();
+
+    let store = ProviderStore::at_with_local_magpie(
+        dir.path().join("providers.json"),
+        cfg_dir.to_str().unwrap(),
+        cache_dir.to_str().unwrap(),
+    )
+    .unwrap();
+    store
+        .set_provider_enabled(LOCAL_MAGPIE_PROVIDER_ID, Toggle::Enabled)
+        .await
+        .unwrap();
+    let snap = store.sync_local_magpie().await.unwrap();
+    assert!(*saw_drawers_header.lock());
+
+    let img_models = &snap.providers[0]
+        .local_magpie
+        .as_ref()
+        .unwrap()
+        .image_models;
+    assert_eq!(img_models.len(), 1);
+    assert_eq!(img_models[0].id, "grok/grok-imagine-image");
+    assert_eq!(img_models[0].display_name, "Grok Imagine · Grok");
+    assert_eq!(
+        store
+            .configured_models()
+            .into_iter()
+            .map(|m| m.id)
+            .collect::<Vec<_>>(),
+        vec!["custom:local-magpie/grok/grok-4.7"]
+    );
+    assert!(
+        store
+            .model("custom:local-magpie/grok/grok-imagine-image")
+            .is_none()
+    );
+    assert!(
+        store
+            .auto_review_model("custom:local-magpie/grok/grok-imagine-image")
+            .is_none()
+    );
+
+    // When gateway returns no image models, fall back to providers-state.json image models.
+    *gateway_body.lock() =
+        r#"{"data":[{"id":"grok/grok-4.7","magpie_label":"Grok 4.7 · Grok"}]}"#.to_owned();
+    let fallback_snap = store.sync_local_magpie().await.unwrap();
+    let fallback_imgs = &fallback_snap.providers[0]
+        .local_magpie
+        .as_ref()
+        .unwrap()
+        .image_models;
+    assert_eq!(fallback_imgs.len(), 4);
+
+    server_task.abort();
+    let _ = server_task.await;
+}

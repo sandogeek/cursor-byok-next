@@ -625,6 +625,11 @@ settings:
     openaiBaseUrlPlaceholder: https://api.openai.com
     geminiBaseUrlPlaceholder: https://generativelanguage.googleapis.com
     modelLabel: 模型名（可选）
+    magpieQuickTitle: Magpie 图像模型
+    magpieQuickHint: 快捷选择本机 Magpie 已启用的图像模型，选中后自动启用本地 OpenAI Images 路由。
+    magpieQuickPlaceholder: 选择 Magpie 图像模型…
+    magpieQuickCustom: 当前使用其他配置
+    magpieQuickDialogLabel: 快捷填入 Magpie 图像模型
     warnings:
       noProvider: 尚未选择供应商，请点击「配置后端…」选择一个已启用的供应商或改用自定义端点。
       providerUnavailable: 当前所选供应商已禁用、缺少可用密钥或已删除，请重新配置。
