@@ -1,6 +1,6 @@
 import { Clipboard, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { CallStatusView } from "cursor-byok-next/native";
-import { t } from "nsh/i18n";
+import { t, type TranslationKey } from "nsh/i18n";
 import { Button as BaseButton } from "nsh/base";
 import { Button } from "./Button";
 import { colorMotion, controlMotion } from "./motion";
@@ -72,7 +72,7 @@ export function CodeBlock(props: { label: string; value: string; empty?: string 
   );
 }
 
-const CALL_STATUS_LABEL: Record<CallStatusView, string> = {
+const CALL_STATUS_LABEL: Record<CallStatusView, TranslationKey> = {
   running: "calls.status.running",
   completed: "calls.status.completed",
   error: "calls.status.error",

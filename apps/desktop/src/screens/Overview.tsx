@@ -395,6 +395,21 @@ function MetricCard(props: {
   );
 }
 
+const MONTH_KEYS = [
+  "overview.calendar.months.m1",
+  "overview.calendar.months.m2",
+  "overview.calendar.months.m3",
+  "overview.calendar.months.m4",
+  "overview.calendar.months.m5",
+  "overview.calendar.months.m6",
+  "overview.calendar.months.m7",
+  "overview.calendar.months.m8",
+  "overview.calendar.months.m9",
+  "overview.calendar.months.m10",
+  "overview.calendar.months.m11",
+  "overview.calendar.months.m12",
+] as const;
+
 function CalendarChart(props: { calendar: ContributionCalendarData; generation: number }) {
   const hovered = signal<number | null>(null);
   const shown = () => props.calendar.cells[hovered() ?? -1];
@@ -403,7 +418,7 @@ function CalendarChart(props: { calendar: ContributionCalendarData; generation: 
     const rounded = Math.round(weekIndex);
     const tick = props.calendar.monthTicks.find((item) => item.weekIndex === rounded);
     if (!tick) return "";
-    return t(`overview.calendar.months.m${tick.monthIndex + 1}`);
+    return t(MONTH_KEYS[tick.monthIndex] ?? MONTH_KEYS[0]);
   };
   return (
     <Surface class="gap-2.5 p-4">

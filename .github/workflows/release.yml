@@ -27,7 +27,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   RUST_TOOLCHAIN: "1.100.0"
-  NSH_VERSION: "0.7.2"
+  NSH_VERSION: "0.8.1"
   # One archive per platform, keyed by `nsh_updater::platform()` at run time:
   # one list here drives packaging, manifest check, upload, and release notes.
   RELEASE_PLATFORMS: "macos-aarch64,macos-x86_64,linux-x86_64,linux-aarch64,windows-x86_64"

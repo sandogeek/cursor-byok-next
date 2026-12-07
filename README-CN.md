@@ -52,7 +52,7 @@ Rust 是代理、CA、Grok Build 设置与数据库的唯一写者；TSX 只持�
 ## 环境要求
 
 - macOS 14+、Windows 10 1809+，或 GTK 4.14+ 与 glibc 2.39 的 Linux（Ubuntu 24.04 及以后）
-- 从源码构建需要 Rust 1.97+ 与 `nsh` CLI 0.7.2
+- 从源码构建需要 Rust 1.97+ 与 `nsh` CLI 0.8.1
 
 ## 安装
 

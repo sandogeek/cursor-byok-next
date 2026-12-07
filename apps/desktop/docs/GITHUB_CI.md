@@ -65,7 +65,7 @@ push / PR
     │   ├── Rust 1.100.0 + rustfmt（三个 job 同一版本）
     │   ├── Linux 装 cmake + mold（RUSTFLAGS=-C link-arg=-fuse-ld=mold）；Windows 关闭 Defender 实时监控
     │   ├── Swatinem/rust-cache（cache-all-crates: true，覆盖根工作区）+ actions/cache（nsh-check-v1-*，缓存 apps/desktop/.nsh/rust 与 apps/desktop/target）
-    │   ├── install-nsh（固定版本 0.7.2）
+    │   ├── install-nsh（固定版本 0.8.1）
     │   ├── cargo fmt --all -- --check
     │   ├── cargo clippy --locked --workspace --all-targets --all-features -- -D warnings（已覆盖 cursor-capture feature）
     │   ├── cargo test --locked --workspace --all-targets --exclude nsh-app-cursor-byok-next（仅 Linux；桌面 crate 交给 nsh test）
