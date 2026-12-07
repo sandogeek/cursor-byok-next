@@ -1,8 +1,8 @@
-import { appInfo, signal } from "nsh";
+import { appInfo, locale, signal } from "nsh";
 import {
   checkForUpdate,
   downloadUpdate,
-  installOnQuit,
+  installAndRestart,
   shellInfo,
   type AppUpdate,
 } from "nsh/updater";
@@ -36,6 +36,9 @@ const initial: UpdateState = {
 /** The one update state the app shows. */
 export const updateState = signal<UpdateState>(initial);
 
+/** Whether the changelog dialog is showing for the offered release. */
+export const updateDialogOpen = signal(false);
+
 /** The installed app's version: the one the release notes and the update check use. */
 export function installedVersion() {
   return shellInfo().version ?? appInfo().version ?? "";
@@ -45,28 +48,54 @@ function describe(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+function offerUpdate(update: AppUpdate) {
+  updateState.set({
+    ...updateState(),
+    status: "available",
+    update,
+    error: "",
+  });
+  updateDialogOpen.set(true);
+}
+
+/** Opens the changelog when a release is already offered. */
+export function openUpdateDialog() {
+  if (updateState().update) updateDialogOpen.set(true);
+}
+
+/** Hides the changelog without discarding the offered release. */
+export function closeUpdateDialog() {
+  updateDialogOpen.set(false);
+}
+
 /**
  * Asks the signed manifest for a newer release. `nsh/updater` resolves
  * `null` in a development run and on the web, where nothing updates.
+ * A found release opens the changelog dialog.
  */
 export async function checkForUpdates() {
   if (updateState().status === "checking" || updateState().status === "downloading") return;
   const current = updateState();
   updateState.set({ ...current, status: "checking", error: "" });
   try {
-    const update = await checkForUpdate();
+    const update = await checkForUpdate({ locale: locale() });
+    if (update) {
+      offerUpdate(update);
+      return;
+    }
     updateState.set({
       ...updateState(),
-      status: update ? "available" : "idle",
-      update,
+      status: "idle",
+      update: null,
       error: "",
     });
+    updateDialogOpen.set(false);
   } catch (cause) {
     updateState.set({ ...updateState(), status: "failed", error: describe(cause) });
   }
 }
 
-/** Downloads the offered release and stages it to install when the app quits. */
+/** Downloads the offered release and restarts into it. The process is replaced on success. */
 export async function installUpdate() {
   const update = updateState().update;
   if (!update?.canInstall) return;
@@ -76,8 +105,8 @@ export async function installUpdate() {
     await downloadUpdate(({ received, total }) => {
       updateState.set({ ...updateState(), received, total: total ?? null });
     });
-    await installOnQuit();
     updateState.set({ ...updateState(), status: "ready" });
+    await installAndRestart();
   } catch (cause) {
     updateState.set({ ...updateState(), status: "failed", error: describe(cause) });
   }

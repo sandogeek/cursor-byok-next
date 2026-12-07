@@ -672,9 +672,14 @@ settings:
     upToDate: You're on the latest version.
     available: "Version %{version} is available."
     notes: What changed
-    install: Download and install on quit
+    dialogTitle: Update to v%{version}
+    dialogSince: What's new since %{version}
+    later: Later
+    viewNotes: What's new
+    emptyNotes: This release has no notes.
+    install: Restart to update
     downloading: "Downloading… %{received} / %{total}"
-    ready: The update installs when you quit.
+    ready: Restarting to install the update.
     unavailable: This copy cannot replace itself. Download it from the release page.
     open: Open release page
     failed: "Update check failed: %{message}"

@@ -22,6 +22,7 @@ import {
   TakeoverDock,
   type CursorTakeover,
 } from "./Takeover";
+import { UpdateDialog } from "./UpdateDialog";
 
 export type { CursorTakeover };
 
@@ -241,6 +242,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       </View>
 
       <TakeoverDialog controller={takeoverController} onOpenSettings={() => go("settings")} />
+      <UpdateDialog />
     </View>
   );
 }

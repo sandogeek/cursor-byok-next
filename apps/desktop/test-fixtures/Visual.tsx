@@ -4,10 +4,47 @@ import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, Overview, Pro
 import { Cursor } from "../src/screens/Cursor";
 import { defaultWebToolsState } from "../src/screens/WebToolsSettings";
 import { restoreLocale } from "../src/screens/Language";
+import { updateDialogOpen, updateState } from "../src/screens/updates";
 import trayIcon from "./tray.svg";
 
 if (host.params.colorScheme === "light" || host.params.colorScheme === "dark") {
   setColorScheme(host.params.colorScheme);
+}
+
+if (host.params.showUpdate) {
+  updateState.set({
+    status: "available",
+    update: {
+      version: "1.1.0",
+      notes: `# Cursor-BYOK-Next v1.1.0
+
+第二个公开版本：在本地接管里补齐 Auto-Review、Web 工具与图像生成三条链路。
+
+## 新功能
+
+- **Auto-Review 本地分类**：用选定的 BYOK 模型判定工具调用是否放行
+- **Web 工具**：本地接管搜索与抓取，可切换本地 / 上游
+- **图像生成**：默认透传上游，可在设置里改为 BYOK 执行
+
+## 改进
+
+- local loop 保真：握手时的 reasoning effort、fast、max mode 会保留
+- 模型名称现已在所有页面中一致显示
+
+> [!NOTE]
+> 仍是 beta：破坏性改动会直接落，不保证配置与数据向后兼容。
+
+详见 [发布说明](https://github.com/sandogeek/cursor-byok-next/releases)。
+`,
+      url: "https://example.com/app.zip",
+      canInstall: true,
+      shell: false,
+    },
+    received: 0,
+    total: null,
+    error: "",
+  });
+  updateDialogOpen.set(true);
 }
 
 const state: HarnessState = {

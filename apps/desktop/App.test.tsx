@@ -1152,6 +1152,44 @@ test("打包模式下外观与语言写入生产存储键", async () => {
   expect(app.storage()["cursor-byok-next:locale:dev"]).toBeUndefined();
 });
 
+test("检查到更新时弹出带 Markdown 的对话框", async () => {
+  const setup: OpenOptions = options(ready);
+  setup.modules = {
+    ...setup.modules,
+    "nsh/updater": {
+      checkForUpdate: async () => ({
+        version: "1.1.0",
+        notes: "## 新功能\n\n- **Markdown** 渲染\n- 普通列表项",
+        url: "https://example.com/app.zip",
+        canInstall: true,
+        shell: false,
+      }),
+      shellInfo: () => ({ version: "0.1.0", nshVersion: "0.8.1", packages: false }),
+      downloadUpdate: async () => {},
+      installAndRestart: async () => {},
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.press("id:settings-check-update");
+  await app.waitUntil(() => app.texts().includes("更新到 v1.1.0"));
+  expect(app.texts().some((line) => line.includes("以来的更新内容"))).toBe(true);
+  expect(app.texts()).toContain("新功能");
+  expect(app.texts()).toContain("Markdown 渲染");
+  expect(app.texts()).toContain("普通列表项");
+  expect(app.texts()).toContain("重启以更新");
+  expect(app.texts().some((line) => line.includes("##"))).toBe(false);
+  expect(app.texts().some((line) => line.includes("**"))).toBe(false);
+
+  await app.press("id:update-dialog-later");
+  await app.waitUntil(() => !app.texts().includes("更新到 v1.1.0"));
+  expect(app.texts()).toContain("有新版本 1.1.0。");
+
+  await app.press("id:settings-view-update");
+  await app.waitUntil(() => app.texts().includes("更新到 v1.1.0"));
+  expect(app.texts()).toContain("新功能");
+});
+
 test("原生外观失败时仍保留外观选择", async () => {
   const setup = options(ready);
   setup.host.handlers["desktop.setAppearance"] = () => {

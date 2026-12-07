@@ -4,6 +4,21 @@ import { appInfo } from "nsh";
 const visualTest = appInfo().name === "Cursor-BYOK-Next UI Tests" ? test : test.skip;
 
 for (const colorScheme of ["light", "dark"] as const) {
+  visualTest(`${colorScheme} 更新说明弹窗`, async () => {
+    const app = await open("./Visual.tsx", {
+      width: 1100,
+      height: 800,
+      platform: "macos",
+      locale: "zh-CN" as const,
+      host: { params: { colorScheme, showUpdate: true } },
+    });
+    await app.waitUntil(() => app.texts().includes("更新到 v1.1.0"));
+    expect(app.texts()).toContain("新功能");
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-update-dialog.png`);
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
   visualTest(`${colorScheme} 主题下均可渲染，弹窗可用 Escape 关闭`, async () => {
     const app = await open("./Visual.tsx", {
       width: 1100,

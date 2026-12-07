@@ -30,9 +30,11 @@ cursor-byok/.github/                          cursor-byok-nsh/.github/
   .github/scripts/local-release-probe.sh       54  本机跑 finalize 的清单半步
 
 应用侧（上游是 Tauri updater 命令 + `shared/store/updateStore.ts`）：
-  apps/desktop/src/screens/updates.ts        83  更新状态镜像 + 检查/下载，`nsh/updater`
-  apps/desktop/src/screens/updates.test.ts   47  四种状态的纯逻辑测试
-  apps/desktop/src/screens/SystemSettings.tsx 291 → 367  新增“更新”卡片
+  apps/desktop/src/screens/updates.ts         更新状态镜像 + 检查/下载，`nsh/updater`；发现新版本打开 changelog dialog
+  apps/desktop/src/screens/UpdateDialog.tsx   更新说明弹窗（Markdown notes + 稍后 / 重启以更新）
+  apps/desktop/src/ui/Markdown.tsx            `nsh/base` TextView 的应用层样式
+  apps/desktop/src/screens/updates.test.ts    状态 + dialog 开关 + notes 去标记
+  apps/desktop/src/screens/SystemSettings.tsx  “更新”卡片：检查 / 安装 / 查看更新内容
 ```
 
 行数为 `wc -l` 实测（`@` 号省略），含注释与空行。
@@ -127,7 +129,7 @@ tag v<version> / workflow_dispatch(tag, force_rebuild)
 | 上传顺序 | tauri-action 一次性上传 | 先归档，再 `latest.json.sig`，最后 `latest.json` | 客户端读 `releases/latest/download/latest.json`；清单先到、归档未到会让客户端校验失败。 |
 | dependabot | github-actions + npm(apps/desktop) + cargo | github-actions + cargo | 没有 npm 工程；cargo 新增 `nsh` 分组（`nsh` / `nsh-*`），因为 CLI 版本必须跟着一起动。 |
 | release-notes | 每个版本一份，标题 `# Cursor BYOK v<version>` | 同，标题 `# Cursor-BYOK-Next v<version>` | `check-release.mjs` 用标题对齐 `nsh.json` 版本。 |
-| 应用内更新 | 前端 `updateStore.ts` + Tauri updater 命令 | `src/screens/updates.ts` + `nsh/updater` + 系统设置“更新”卡片 | Rust 侧拥有更新状态（`nsh/updater` 一次只跑一个检查/下载），TSX 只镜像 signal；字段名沿用 nsh 的 `AppUpdate`。 |
+| 应用内更新 | 前端 `updateStore.ts` + Tauri updater 命令 | `src/screens/updates.ts` + `UpdateDialog.tsx` + `nsh/updater` + 系统设置“更新”卡片 | Rust 侧拥有更新状态（`nsh/updater` 一次只跑一个检查/下载），TSX 只镜像 signal；字段名沿用 nsh 的 `AppUpdate`。检查到新版本（启动或设置页「检查更新」）弹出 `UpdateDialog`：标题 / 自当前版本以来的说明 + `ui/Markdown`（`nsh/base` `TextView`）渲染清单里的 Markdown notes，「稍后」关掉弹窗但保留已发现的版本，「查看更新内容」可再打开。「重启以更新」下载后立刻 `installAndRestart`，不再等退出。 |
 
 ## 必须保持的不变量
 

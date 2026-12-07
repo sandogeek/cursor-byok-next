@@ -20,7 +20,7 @@ import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { motion } from "../ui/motion";
 import { chooseLocale, languageItems, localePreference } from "./Language";
-import { checkForUpdates, installUpdate, installedVersion, updateState } from "./updates";
+import { checkForUpdates, installUpdate, installedVersion, openUpdateDialog, updateState } from "./updates";
 
 /** What the settings page needs of the call log: counts, mode and clearing. */
 export interface SettingsCallLog {
@@ -628,10 +628,6 @@ export function SystemSettings(props: {
               <If when={updateState().update?.shell}>
                 <Text class="text-xs text-muted-foreground">{t("settings.updates.shell")}</Text>
               </If>
-              <If when={updateState().update?.notes}>
-                <Text class="pt-1 text-xs text-muted-foreground">{t("settings.updates.notes")}</Text>
-                <Text class="select-text text-xs text-foreground">{updateState().update?.notes ?? ""}</Text>
-              </If>
               <If when={updateState().status === "downloading"}>
                 <Text class="text-xs text-muted-foreground">
                   {t("settings.updates.downloading", {
@@ -659,6 +655,12 @@ export function SystemSettings(props: {
                     onPress={() => void openReleasePage()}
                   />
                 </If>
+                <Button
+                  label={t("settings.updates.viewNotes")}
+                  size="sm"
+                  testID="settings-view-update"
+                  onPress={openUpdateDialog}
+                />
               </View>
               <If when={!updateState().update?.canInstall}>
                 <Text class="text-xs text-muted-foreground">{t("settings.updates.unavailable")}</Text>

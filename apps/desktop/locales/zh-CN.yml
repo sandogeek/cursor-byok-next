@@ -672,9 +672,14 @@ settings:
     upToDate: 已是最新版本。
     available: 有新版本 %{version}。
     notes: 更新内容
-    install: 下载，退出时安装
+    dialogTitle: 更新到 v%{version}
+    dialogSince: 自 %{version} 以来的更新内容
+    later: 稍后
+    viewNotes: 查看更新内容
+    emptyNotes: 此版本没有附带更新说明。
+    install: 重启以更新
     downloading: "正在下载… %{received} / %{total}"
-    ready: 退出应用时安装更新。
+    ready: 正在重启以安装更新。
     unavailable: 当前这份应用无法自我替换，请到 Release 页面下载。
     open: 打开发布页面
     failed: "检查更新失败：%{message}"

@@ -81,6 +81,10 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── 目录级实例锁 `<data_dir>/instance.lock`：同目录已有运行中实例时禁止自动恢复接管
 │   ├── 开发壳行为：窗口标题带 `(Dev)`、不注册托盘、忽略 `silentStart`、点关闭直接退出不隐藏、不调用 `Desktop.restore()`
 │   └── NSH Storage 键隔离：开发态使用 `cursor-byok-next:appearance:dev` / `cursor-byok-next:locale:dev`
+├── 更新
+│   ├── resource 不读；`updateState` 是启动时 `checkForUpdates()` 与设置页共用的一份 signal
+│   ├── 发现新版本 → `UpdateDialog`（Markdown notes，稍后 / 重启以更新）；设置卡片保留检查、重启与「查看更新内容」
+│   └── 开发态 `nsh/updater` 直接返回 `null`，不发请求
 └── 关于 → dataDir（只读）+ 复制 → Clipboard.writeText
 
 持久化
