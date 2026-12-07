@@ -109,7 +109,7 @@ tag v<version> / workflow_dispatch(tag, force_rebuild)
 |---|---|---|---|
 | `ci.yml` 的 frontend job | `npm ci` + `npm audit` + `npm run check` | 删除，改为 `nsh check` / `nsh build` | 本仓库没有 `package.json`：TSX 的编译器由 nsh 提供，`nsh check` 是唯一的类型检查（`nsh build` 才能看到 View 文本、capabilities 拼写、缺资源）。 |
 | `ci.yml` 的 rust job | Linux 只跑 `cargo clippy/test` | 三平台 clippy + Linux 测试，并加 `nsh check/build/test` | 桌面 crate 有 `cfg(windows)` / `cfg(unix)` 分支，只在自身平台编译；`nsh test` 同时跑 crate 的 `cargo test` 与 `*.test.tsx`。 |
-| Rust 工具链 | 跟随 `stable` | 三个 job 都钉 `1.100.0` | 首次公开跑时 CI 的 stable 已到 1.100，新增 `clippy::assert_is_empty` 让 `-D warnings` 失败，而本机 1.98 看不到。工具链不钉就等于让 CI 结论随上游发版漂移；`rust-version` 仍是最低支持版本，钉住的是检查用的那一个。 |
+| Rust 工具链 | 跟随 `stable` | 根 `rust-toolchain.toml` + 三个 job 都钉 `1.100.0` | 首次公开跑时 CI 的 stable 已到 1.100，新增 `clippy::assert_is_empty` 让 `-D warnings` 失败，而本机 1.98 看不到。工具链不钉就等于让 CI 结论随上游发版漂移；只钉在 workflow 里也不行——本地 `cargo clippy` 会继续走 rustup 默认 stable，于是同一个提交本地绿、CI 红。现在本地与 CI 共用 `rust-toolchain.toml` 的 `channel`，workflow 的 `RUST_TOOLCHAIN` 只负责缓存 key 与 `dtolnay/rust-toolchain` 的显式安装，改版本要一起改。`rust-version` 仍是最低支持版本（`1.97`），钉住的是检查用的那一个。 |
 | `ci.yml` 新增 package job | 无 | 三平台 `nsh package` 各一次 | 上游由 release 一次性验证；这里 PR 阶段就证明 `nsh.json` + 入口仍能打包，失败在合并前暴露。 |
 | `ci.yml` 的 release 依赖 | release 调 `ci.yml` | 同 | 保留：发布必须跑同一套检查。 |
 | nsh 版本 | Tauri 版本由 `Cargo.toml` 决定 | `NSH_VERSION` 一处 + `install-nsh` action | nsh 会按 CLI 版本重写 `.nsh/rust` 的 `nsh-*` 依赖；CLI 与 Cargo 不一致时行为在同一 runner 上静默改变，所以 `check-release.mjs` 三方对齐。 |

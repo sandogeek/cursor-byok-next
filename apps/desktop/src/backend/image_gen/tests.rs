@@ -368,7 +368,11 @@ async fn upstream_mode_forwards_request_to_proxy_without_local_execution() {
     // Forwarding without `x-server-upstream-url` triggers proxy error (502),
     // confirming it went through `proxy::forward_request` rather than local execution.
     assert_ne!(response.status(), StatusCode::OK);
-    assert!(calls.llm_calls(10).await.unwrap().is_empty());
+    let calls_after_proxy_error = calls.llm_calls(10).await.unwrap();
+    assert!(
+        calls_after_proxy_error.is_empty(),
+        "unexpected LLM calls after the proxy error: {calls_after_proxy_error:?}"
+    );
 }
 
 #[tokio::test]

@@ -1,0 +1,8 @@
+# One Rust version for local builds and every CI job. A new stable can add a
+# clippy lint (assert_is_empty arrived in 1.100), so moving the toolchain on its
+# own turns a green tree red; bump here together with the fixes it needs.
+# .github/workflows/ci.yml and release.yml pin the same version via
+# RUST_TOOLCHAIN; rust-version in Cargo.toml stays the minimum supported version.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy", "rust-analyzer", "rust-src"]

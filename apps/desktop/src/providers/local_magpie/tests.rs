@@ -756,7 +756,11 @@ async fn keeps_gateway_decision_models_when_state_file_is_missing() {
         snap.providers[0].models[0].protocol,
         Some(ProtocolKind::SystemOne)
     );
-    assert!(store.configured_models().is_empty());
+    let configured = store.configured_models();
+    assert!(
+        configured.is_empty(),
+        "expected no configured models on a fresh store: {configured:?}"
+    );
     assert_eq!(
         store
             .auto_review_model("custom:local-magpie/openrouter/typesafe/jev-1.14")
