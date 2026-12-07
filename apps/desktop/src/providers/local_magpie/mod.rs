@@ -536,10 +536,15 @@ async fn load_stale_or_missing(http: &HttpClients, paths: &ResolvedPaths) -> Res
     let gateway_url = resolve_gateway_url(&paths.config_dir, state_gateway);
 
     match fetch_gateway_models(http, &gateway_url).await {
-        Ok(models) => Ok(SyncSuccess {
-            gateway_url,
-            models,
-        }),
+        Ok(mut models) => {
+            if let Ok(state) = state_file {
+                merge_state_decision_models(&mut models, state.models);
+            }
+            Ok(SyncSuccess {
+                gateway_url,
+                models,
+            })
+        }
         Err(gateway_error) => match state_file {
             Ok(fallback) => {
                 tracing::debug!(
@@ -552,6 +557,22 @@ async fn load_stale_or_missing(http: &HttpClients, paths: &ResolvedPaths) -> Res
                 "{file_error}; gateway fallback failed: {gateway_error}"
             ))),
         },
+    }
+}
+
+fn merge_state_decision_models(
+    gateway_models: &mut Vec<ProviderModelSnapshot>,
+    state_models: Vec<ProviderModelSnapshot>,
+) {
+    for model in state_models {
+        if !model.protocol.is_some_and(ProtocolKind::is_decision) {
+            continue;
+        }
+        if let Some(existing) = gateway_models.iter_mut().find(|item| item.id == model.id) {
+            existing.protocol = Some(ProtocolKind::SystemOne);
+        } else {
+            gateway_models.push(model);
+        }
     }
 }
 
@@ -985,17 +1006,17 @@ fn parse_providers_state(raw: &str) -> Result<ParsedState> {
     })
 }
 
-fn provider_is_exposed(provider: &MagpieProvider) -> bool {
-    if provider.off || !provider.ready || provider.unlisted || provider.no_models {
-        return false;
-    }
-    let decide_only = provider.account.is_none()
+fn is_decide_only_provider(provider: &MagpieProvider) -> bool {
+    provider.account.is_none()
         && provider.chat.trim().is_empty()
         && provider.responses.trim().is_empty()
         && provider.anthropic.trim().is_empty()
         && provider.gemini.trim().is_empty()
-        && !provider.decide.trim().is_empty();
-    !decide_only
+        && !provider.decide.trim().is_empty()
+}
+
+fn provider_is_exposed(provider: &MagpieProvider) -> bool {
+    !(provider.off || !provider.ready || provider.unlisted || provider.no_models)
 }
 
 fn model_is_exposed(provider: &MagpieProvider, model: &MagpieModel) -> bool {
@@ -1004,7 +1025,7 @@ fn model_is_exposed(provider: &MagpieProvider, model: &MagpieModel) -> bool {
     }
     if matches!(
         model.kind.trim().to_ascii_lowercase().as_str(),
-        "image" | "video" | "decision" | "embedding" | "rerank"
+        "image" | "video" | "embedding" | "rerank"
     ) {
         return false;
     }
@@ -1133,21 +1154,24 @@ fn protocol_from_name(raw: &str) -> Option<ProtocolKind> {
         "chat" | "openai-chat" => Some(ProtocolKind::OpenAiChat),
         "responses" | "openai-responses" => Some(ProtocolKind::OpenAiResponses),
         "anthropic" | "messages" => Some(ProtocolKind::Anthropic),
+        "decide" | "decision" | "system-one" | "systemone" => Some(ProtocolKind::SystemOne),
         _ => None,
     }
 }
 
 fn resolve_model_protocol(provider: &MagpieProvider, model: &MagpieModel) -> ProtocolKind {
-    // A model Magpie lists among the provider's deciders answers the decision
-    // (System One) endpoint, so it is not a chat model even when the provider
-    // otherwise speaks `chat`. Without this the model would be called through
-    // `/chat/completions`, and the Auto-Review picker would rank it last.
+    // A model Magpie lists among the provider's deciders, marks with
+    // `kind: "decision"`, or exposes on a decide-only provider answers the
+    // decision (System One) endpoint, so it is not a chat model even when the
+    // provider otherwise speaks `chat`.
     let model_id = model.id.trim();
-    if !model_id.is_empty()
+    if (!model_id.is_empty()
         && provider
             .deciders
             .iter()
-            .any(|decider| decider.trim() == model_id)
+            .any(|decider| decider.trim() == model_id))
+        || model.kind.trim().eq_ignore_ascii_case("decision")
+        || is_decide_only_provider(provider)
     {
         return ProtocolKind::SystemOne;
     }
@@ -1212,562 +1236,4 @@ fn is_responses_family(tail: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::providers::ProviderStore;
-
-    const SAMPLE_PROVIDERS_STATE_JSON: &str = r#"{
-            "version": "0.1.5627",
-            "providers": {
-                "providers": [
-                    {
-                        "id": "aihub-openai",
-                        "name": "AIHub",
-                        "baseAPI": "responses",
-                        "speaks": ["chat", "responses"],
-                        "ready": true,
-                        "off": false,
-                        "unlisted": false,
-                        "priceRate": 0.5,
-                        "keptBy": { "gpt-hidden": ["group/hidden"] },
-                        "models": [
-                            {
-                                "id": "gpt-6-astra",
-                                "name": "GPT-6 Astra",
-                                "on": true,
-                                "context": 922000,
-                                "output": 128000,
-                                "images": true,
-                                "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
-                                "canFast": true,
-                                "list": {
-                                    "input": 10.0,
-                                    "output": 50.0,
-                                    "cache_read": 1.0,
-                                    "cache_write": 12.5,
-                                    "tiers": [{ "above": 272000, "input": 20.0, "output": 75.0, "cache_read": 2.0, "cache_write": 25.0 }]
-                                }
-                            },
-                            {
-                                "id": "gpt-override",
-                                "name": "GPT Override",
-                                "on": true,
-                                "api": "chat",
-                                "kept": ["low", "high"],
-                                "price": { "input": 3.0, "output": 9.0, "cache_read": 0.0, "cache_write": 0.0 },
-                                "list": { "input": 10.0, "output": 50.0 }
-                            },
-                            { "id": "gpt-hidden", "name": "Hidden", "on": true },
-                            { "id": "gpt-off", "name": "Off", "on": false },
-                            { "id": "gpt-disabled", "name": "Disabled", "on": true, "disabled": "glob-*" },
-                            { "id": "gpt-noapi", "name": "NoAPI", "on": true, "noAPI": true },
-                            { "id": "flux-1", "name": "Flux", "on": true, "kind": "image" }
-                        ]
-                    },
-                    {
-                        "id": "runtoken",
-                        "name": "runToken",
-                        "ready": true,
-                        "off": false,
-                        "speaks": ["anthropic"],
-                        "baseAPI": "anthropic",
-                        "models": [
-                            {
-                                "id": "claude-opus-5-5",
-                                "name": "Claude Opus 5.5",
-                                "on": true,
-                                "context": 1000000,
-                                "output": 128000,
-                                "images": true,
-                                "list": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0 }
-                            }
-                        ]
-                    },
-                    {
-                        "id": "switched-off",
-                        "name": "Off Provider",
-                        "ready": true,
-                        "off": true,
-                        "models": [{ "id": "m1", "on": true }]
-                    },
-                    {
-                        "id": "unlisted-prov",
-                        "name": "Unlisted",
-                        "ready": true,
-                        "unlisted": true,
-                        "models": [{ "id": "m2", "on": true }]
-                    },
-                    {
-                        "id": "decider",
-                        "name": "Decider",
-                        "ready": true,
-                        "decide": "https://decide.example",
-                        "models": [{ "id": "jev", "on": true }]
-                    }
-                ],
-                "gateway": {
-                    "url": "http://127.0.0.1:4100",
-                    "groups": [
-                        {
-                            "id": "group/fast-gpt",
-                            "name": "Fast GPT",
-                            "efforts": ["low", "medium"],
-                            "images": true,
-                            "context": 500000,
-                            "output": 64000,
-                            "members": ["aihub-openai/gpt-6-astra"]
-                        }
-                    ]
-                }
-            }
-        }"#;
-
-    #[test]
-    fn parses_providers_state_filtering_disabled_unlisted_and_media_models() {
-        let parsed = parse_providers_state(SAMPLE_PROVIDERS_STATE_JSON).unwrap();
-        assert_eq!(parsed.gateway_url.as_deref(), Some("http://127.0.0.1:4100"));
-        let ids: Vec<&str> = parsed.models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec![
-                "group/fast-gpt",
-                "aihub-openai/gpt-6-astra",
-                "aihub-openai/gpt-override",
-                "runtoken/claude-opus-5-5",
-            ]
-        );
-
-        let group = &parsed.models[0];
-        assert_eq!(group.display_name, "Fast GPT");
-        assert_eq!(group.protocol, Some(ProtocolKind::OpenAiResponses));
-        assert_eq!(group.efforts, Some(vec!["low".into(), "medium".into()]));
-
-        let astra = &parsed.models[1];
-        assert_eq!(astra.display_name, "GPT-6 Astra · AIHub");
-        assert_eq!(astra.protocol, Some(ProtocolKind::OpenAiResponses));
-        assert_eq!(astra.context_window, Some(922_000));
-        assert_eq!(astra.max_output_tokens, Some(128_000));
-        assert!(astra.fast);
-        assert_eq!(astra.efforts, None);
-        let astra_price = astra.price.as_ref().unwrap();
-        assert!((astra_price.input - 5.0).abs() < 1e-9);
-        assert!((astra_price.tiers[0].input - 10.0).abs() < 1e-9);
-
-        let overridden = &parsed.models[2];
-        assert_eq!(overridden.protocol, Some(ProtocolKind::OpenAiChat));
-        assert_eq!(overridden.efforts, Some(vec!["low".into(), "high".into()]));
-        assert!((overridden.price.as_ref().unwrap().input - 3.0).abs() < 1e-9);
-
-        let claude = &parsed.models[3];
-        assert_eq!(claude.protocol, Some(ProtocolKind::Anthropic));
-        assert_eq!(claude.price.as_ref().unwrap().cache_write_1h, Some(8.0));
-    }
-
-    #[test]
-    fn marks_magpie_deciders_as_system_one_even_when_the_provider_speaks_chat() {
-        // Mirror the real `openrouter` provider: it speaks chat and also lists
-        // decision models under `deciders`; those models carry no `api`/`kind`,
-        // so only the `deciders` membership tells them apart from chat models.
-        let state = r#"{"version":"1","providers":{"providers":[
-            {
-                "id": "openrouter",
-                "name": "OpenRouter",
-                "ready": true,
-                "chat": "https://openrouter.ai/api/v1",
-                "decide": "https://openrouter.ai/api/v1",
-                "speaks": ["chat", "anthropic"],
-                "deciders": ["perplexity/pplx-decider-v1.3:free", "typesafe/jev-1.14"],
-                "models": [
-                    { "id": "perplexity/pplx-decider-v1.3:free", "on": true },
-                    { "id": "typesafe/jev-1.14", "on": true },
-                    { "id": "nvidia/nemotron-3.5-lightning:free", "on": true }
-                ]
-            }
-        ]}}"#;
-        let parsed = parse_providers_state(state).unwrap();
-        let protocol = |id: &str| {
-            parsed
-                .models
-                .iter()
-                .find(|model| model.id == id)
-                .and_then(|model| model.protocol)
-        };
-        assert_eq!(
-            protocol("openrouter/perplexity/pplx-decider-v1.3:free"),
-            Some(ProtocolKind::SystemOne)
-        );
-        assert_eq!(
-            protocol("openrouter/typesafe/jev-1.14"),
-            Some(ProtocolKind::SystemOne)
-        );
-        assert_eq!(
-            protocol("openrouter/nvidia/nemotron-3.5-lightning:free"),
-            Some(ProtocolKind::OpenAiChat),
-            "a model outside `deciders` stays on the provider's chat protocol"
-        );
-    }
-
-    #[test]
-    fn resolves_gateway_url_precedence() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path();
-
-        assert_eq!(
-            resolve_gateway_url(cfg, Some("http://127.0.0.1:4567/")),
-            "http://127.0.0.1:4567"
-        );
-        assert_eq!(resolve_gateway_url(cfg, None), "http://127.0.0.1:3425");
-
-        fs::write(cfg.join("settings.json"), r#"{"port": 4444}"#).unwrap();
-        assert_eq!(
-            resolve_gateway_url(cfg, Some("http://127.0.0.1:4567")),
-            "http://127.0.0.1:4444"
-        );
-
-        fs::write(cfg.join("gateway.json"), r#"{"addr":"0.0.0.0:10100"}"#).unwrap();
-        assert_eq!(resolve_gateway_url(cfg, None), "http://127.0.0.1:10100");
-
-        fs::write(cfg.join("gateway.json"), r#"{"addr":"[::]:5555"}"#).unwrap();
-        assert_eq!(resolve_gateway_url(cfg, None), "http://127.0.0.1:5555");
-    }
-
-    #[tokio::test]
-    async fn watcher_updates_in_memory_models_on_atomic_rename_without_persisting_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let providers_path = dir.path().join("providers.json");
-        let cfg_dir = dir.path().join("magpie-cfg");
-        let cache_dir = dir.path().join("magpie-cache");
-        fs::create_dir_all(&cfg_dir).unwrap();
-        fs::create_dir_all(&cache_dir).unwrap();
-
-        let state_v1 = r#"{"version":"1","providers":{"providers":[{"id":"p1","name":"P1","ready":true,"speaks":["chat"],"models":[{"id":"m1","name":"Model 1","on":true}]}],"gateway":{"url":"http://127.0.0.1:3425","groups":[]}}}"#;
-        fs::write(cache_dir.join("providers-state.json"), state_v1).unwrap();
-
-        let store = ProviderStore::at_with_local_magpie(
-            providers_path.clone(),
-            cfg_dir.to_str().unwrap(),
-            cache_dir.to_str().unwrap(),
-        )
-        .unwrap();
-        let snap = store.snapshot();
-        assert_eq!(snap.providers[0].id, LOCAL_MAGPIE_PROVIDER_ID);
-        assert!(!snap.providers[0].enabled);
-        assert!(
-            snap.providers[0].models.is_empty(),
-            "Local Magpie starts with no models"
-        );
-        assert!(
-            store.configured_models().is_empty(),
-            "a disabled provider configures no models"
-        );
-        assert!(!store.local_magpie_watching());
-        let snap = store
-            .set_provider_enabled(LOCAL_MAGPIE_PROVIDER_ID, crate::providers::Toggle::Enabled)
-            .await
-            .unwrap();
-        assert!(store.local_magpie_watching());
-        assert_eq!(snap.providers[0].models.len(), 1);
-        assert_eq!(snap.providers[0].models[0].id, "p1/m1");
-
-        // `providers.json` must never persist Local Magpie models or keys.
-        let persisted = fs::read_to_string(&providers_path).unwrap();
-        assert!(!persisted.contains("p1/m1"), "{persisted}");
-
-        // Atomic write via temp + rename updates memory automatically.
-        let state_v2 = r#"{"version":"1","providers":{"providers":[{"id":"p1","name":"P1","ready":true,"speaks":["chat"],"models":[{"id":"m1","name":"Model 1","on":true},{"id":"m2","name":"Model 2","on":true}]}],"gateway":{"url":"http://127.0.0.1:3425","groups":[]}}}"#;
-        let tmp = cache_dir.join("providers-state.json.tmp");
-        fs::write(&tmp, state_v2).unwrap();
-        fs::rename(&tmp, cache_dir.join("providers-state.json")).unwrap();
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let models = store.configured_models();
-            if models.len() == 2 {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for notify watcher to load m2, got {models:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-
-        store
-            .set_provider_enabled(LOCAL_MAGPIE_PROVIDER_ID, crate::providers::Toggle::Disabled)
-            .await
-            .unwrap();
-        assert!(!store.local_magpie_watching());
-        assert_eq!(store.snapshot().providers[0].models.len(), 2);
-        assert!(
-            store.configured_models().is_empty(),
-            "a disabled provider configures no models"
-        );
-
-        let state_v3 = r#"{"version":"1","providers":{"providers":[{"id":"p1","name":"P1","ready":true,"speaks":["chat"],"models":[{"id":"m1","name":"Model 1","on":true},{"id":"m2","name":"Model 2","on":true},{"id":"m3","name":"Model 3","on":true}]}],"gateway":{"url":"http://127.0.0.1:3425","groups":[]}}}"#;
-        let tmp = cache_dir.join("providers-state.json.tmp");
-        fs::write(&tmp, state_v3).unwrap();
-        fs::rename(&tmp, cache_dir.join("providers-state.json")).unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(store.snapshot().providers[0].models.len(), 2);
-        assert!(!store.local_magpie_watching());
-    }
-
-    #[tokio::test]
-    async fn falls_back_to_gateway_models_when_state_file_is_missing_or_stale() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server_task = tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    break;
-                };
-                tokio::spawn(async move {
-                    let mut buf = [0_u8; 4096];
-                    let n = socket.read(&mut buf).await.unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    assert!(
-                        req.to_ascii_lowercase()
-                            .contains("authorization: bearer magpie"),
-                        "missing loopback magpie bearer token: {req}"
-                    );
-                    let body = r#"{"data":[{"id":"live/model-a","magpie_label":"Live Model A","magpie_prefers":"/v1/responses","context_window":200000,"max_output_tokens":32000,"modalities":{"input":["text","image"]},"reasoning_levels":["low","high"],"service_tiers":["priority"],"magpie_price":{"input":1.5,"output":6.0,"cache_read":0.15,"cache_write":1.8,"tiers":[{"above":100000,"input":3.0,"output":12.0,"cache_read":0.3,"cache_write":3.6}]}}]}"#;
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                });
-            }
-        });
-
-        let dir = tempfile::tempdir().unwrap();
-        let cfg_dir = dir.path().join("cfg");
-        let cache_dir = dir.path().join("cache");
-        fs::create_dir_all(&cfg_dir).unwrap();
-        fs::create_dir_all(&cache_dir).unwrap();
-        fs::write(
-            cfg_dir.join("gateway.json"),
-            format!(r#"{{"addr":"{addr}"}}"#),
-        )
-        .unwrap();
-
-        let store = ProviderStore::at_with_local_magpie(
-            dir.path().join("providers.json"),
-            cfg_dir.to_str().unwrap(),
-            cache_dir.to_str().unwrap(),
-        )
-        .unwrap();
-        assert!(!store.local_magpie_watching());
-        let snap = store.sync_local_magpie().await.unwrap();
-        assert!(!store.local_magpie_watching());
-
-        assert_eq!(snap.providers[0].models.len(), 1);
-        let model = &snap.providers[0].models[0];
-        assert_eq!(model.id, "live/model-a");
-        assert_eq!(model.display_name, "Live Model A");
-        assert_eq!(model.protocol, Some(ProtocolKind::OpenAiResponses));
-        assert!(model.images);
-        assert!(model.fast);
-        assert!((model.price.as_ref().unwrap().input - 1.5).abs() < 1e-9);
-
-        // Now write a stale providers-state.json older than providers.json -> still asks gateway.
-        let stale_state = r#"{"version":"1","providers":{"providers":[{"id":"stale","name":"Stale","ready":true,"models":[{"id":"old","on":true}]}],"gateway":{"groups":[]}}}"#;
-        fs::write(cache_dir.join("providers-state.json"), stale_state).unwrap();
-        thread::sleep(Duration::from_millis(30));
-        fs::write(cfg_dir.join("providers.json"), r#"{"providers":[]}"#).unwrap();
-
-        let refreshed = store.sync_local_magpie().await.unwrap();
-        assert_eq!(refreshed.providers[0].models[0].id, "live/model-a");
-
-        // Stop the gateway: stale state file becomes the fallback rather than failing.
-        server_task.abort();
-        let _ = server_task.await;
-        let fallback = store.sync_local_magpie().await.unwrap();
-        assert_eq!(fallback.providers[0].models[0].id, "stale/old");
-    }
-
-    async fn setup_temp_local_magpie_store(
-        gateway_addr: Option<SocketAddr>,
-    ) -> (tempfile::TempDir, ProviderStore, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg_dir = dir.path().join("cfg");
-        let cache_dir = dir.path().join("cache");
-        fs::create_dir_all(&cfg_dir).unwrap();
-        fs::create_dir_all(&cache_dir).unwrap();
-        if let Some(addr) = gateway_addr {
-            fs::write(
-                cfg_dir.join("gateway.json"),
-                format!(r#"{{"addr":"{addr}"}}"#),
-            )
-            .unwrap();
-        }
-        fs::write(
-            cache_dir.join("providers-state.json"),
-            r#"{"version":"1","providers":{"providers":[{"id":"runtoken","name":"runToken","ready":true,"baseAPI":"anthropic","speaks":["anthropic"],"models":[{"id":"claude-opus-5-5","name":"Claude Opus 5.5","on":true}]}],"gateway":{"groups":[]}}}"#,
-        )
-        .unwrap();
-
-        let store = ProviderStore::at_with_local_magpie(
-            dir.path().join("providers.json"),
-            cfg_dir.to_str().unwrap(),
-            cache_dir.to_str().unwrap(),
-        )
-        .unwrap();
-        let pid = LOCAL_MAGPIE_PROVIDER_ID.to_owned();
-        store
-            .set_provider_enabled(&pid, crate::providers::Toggle::Enabled)
-            .await
-            .unwrap();
-        (dir, store, pid)
-    }
-
-    #[tokio::test]
-    async fn enforces_read_only_guards_on_local_magpie() {
-        use crate::providers::{AddModelInput, ModelUpdate, Toggle};
-
-        let (_dir, store, pid) = setup_temp_local_magpie_store(None).await;
-
-        assert!(store.delete_provider(&pid).is_err());
-        assert!(
-            store
-                .update_provider(
-                    &pid,
-                    "Renamed",
-                    "https://example.com",
-                    ProtocolKind::OpenAiChat
-                )
-                .is_err()
-        );
-        assert!(store.add_key(&pid, "k", "sk-12345678").is_err());
-        assert!(store.update_key(&pid, "k1", "k", None).is_err());
-        assert!(store.set_key_enabled(&pid, "k1", Toggle::Disabled).is_err());
-        assert!(store.remove_key(&pid, "k1").is_err());
-        assert!(
-            store
-                .add_models(
-                    &pid,
-                    vec![AddModelInput {
-                        id: "extra".into(),
-                        ..AddModelInput::default()
-                    }]
-                )
-                .is_err()
-        );
-        assert!(
-            store
-                .update_models(
-                    &pid,
-                    vec![ModelUpdate {
-                        model_id: "runtoken/claude-opus-5-5".into(),
-                        display_name: "Edited".into(),
-                        protocol: None,
-                        images: false,
-                        max_output_tokens: None,
-                        context_window: None,
-                        price: None,
-                        efforts: None,
-                        fast: false,
-                        system_prompt: None,
-                        headers: Vec::new(),
-                    }]
-                )
-                .is_err()
-        );
-        assert!(
-            store
-                .set_model_enabled(&pid, "runtoken/claude-opus-5-5", Toggle::Disabled)
-                .is_err()
-        );
-        assert!(
-            store
-                .set_models_enabled(&pid, &["runtoken/claude-opus-5-5".into()], Toggle::Disabled)
-                .is_err()
-        );
-        assert!(
-            store
-                .remove_model(&pid, "runtoken/claude-opus-5-5")
-                .is_err()
-        );
-        assert!(store.fetch_models(&pid).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn streams_local_magpie_model_via_discovered_gateway() {
-        use futures_util::StreamExt;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio_util::sync::CancellationToken;
-
-        use crate::{
-            model::{
-                ContentPart, ModelInvocation, ModelRequest, ModelSpec, NativeWebSearch,
-                ProjectedContent, ProjectedMessage, PromptSpec, Role,
-            },
-            provider::ModelEvent,
-            providers::store::custom_model_id,
-        };
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (req_tx, req_rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0_u8; 8192];
-            let read = socket.read(&mut buf).await.unwrap();
-            let raw_req = String::from_utf8_lossy(&buf[..read]).into_owned();
-            let _ = req_tx.send(raw_req);
-            let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}\n\n\
-                       event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\
-                       event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"pong\"}}\n\n\
-                       event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n\
-                       event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n\
-                       event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
-                sse.len()
-            );
-            socket.write_all(resp.as_bytes()).await.unwrap();
-        });
-
-        let (_dir, store, pid) = setup_temp_local_magpie_store(Some(addr)).await;
-        let full_id = custom_model_id(&pid, "runtoken/claude-opus-5-5");
-        let invocation = ModelInvocation {
-            call_id: "c1".into(),
-            run_id: "r1".into(),
-            conversation_id: "conv1".into(),
-            provider_call_index: 0,
-            request: ModelRequest {
-                prompt: PromptSpec {
-                    instructions: "hi".into(),
-                    tools: Vec::new(),
-                    web_search: NativeWebSearch::Disabled,
-                },
-                model: ModelSpec::new(&full_id),
-                history: vec![ProjectedMessage {
-                    message_id: "m1".into(),
-                    role: Role::User,
-                    content: ProjectedContent::Parts(vec![ContentPart::Text {
-                        text: "ping".into(),
-                    }]),
-                }],
-            },
-        };
-        let events: Vec<_> = store
-            .stream_model(invocation, CancellationToken::new(), None)
-            .collect()
-            .await;
-        let items: Vec<_> = events.into_iter().map(Result::unwrap).collect();
-        assert!(
-            items
-                .iter()
-                .any(|event| matches!(event, ModelEvent::TextDelta(text) if text == "pong"))
-        );
-        let raw_req = req_rx.await.unwrap();
-        assert!(
-            raw_req.to_ascii_lowercase().contains("x-api-key: magpie"),
-            "{raw_req}"
-        );
-        assert!(raw_req.contains("POST /v1/messages"), "{raw_req}");
-    }
-}
+mod tests;

@@ -161,12 +161,6 @@ enum ModelOrder {
     Preserve,
 }
 
-#[derive(Clone, Copy)]
-enum DecisionModels {
-    Include,
-    Exclude,
-}
-
 pub(super) async fn fetch_models(
     client: &reqwest::Client,
     base_url: &str,
@@ -181,7 +175,6 @@ pub(super) async fn fetch_models(
         FETCH_TIMEOUT,
         &[],
         ModelOrder::Sorted,
-        DecisionModels::Include,
     )
     .await
 }
@@ -202,7 +195,6 @@ pub(super) async fn probe_models(
         PROBE_LIST_TIMEOUT,
         &[],
         ModelOrder::Sorted,
-        DecisionModels::Include,
     )
     .await
 }
@@ -222,7 +214,6 @@ pub(super) async fn fetch_magpie_models(
         MAGPIE_FETCH_TIMEOUT,
         &[("x-magpie-prices", "1")],
         ModelOrder::Preserve,
-        DecisionModels::Exclude,
     )
     .await
 }
@@ -243,10 +234,6 @@ fn resolve_fetch_models_url(base_url: &str, protocol: ProtocolKind) -> Result<Ur
     Ok(url)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper shared by fetch_models, probe_models, and fetch_magpie_models"
-)]
 async fn fetch_models_within(
     client: &reqwest::Client,
     base_url: &str,
@@ -255,7 +242,6 @@ async fn fetch_models_within(
     timeout: Duration,
     extra_headers: &[(&str, &str)],
     order: ModelOrder,
-    decision_models: DecisionModels,
 ) -> Result<Vec<FetchedModel>> {
     let url = resolve_fetch_models_url(base_url, protocol)?;
     let mut request = client
@@ -284,7 +270,7 @@ async fn fetch_models_within(
             body: snippet.trim().to_owned(),
         });
     }
-    parse_models_payload_with_order(&bytes, order, decision_models)
+    parse_models_payload_with_order(&bytes, order)
 }
 
 async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>> {
@@ -306,14 +292,10 @@ async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 fn parse_models_payload(bytes: &[u8]) -> Result<Vec<FetchedModel>> {
-    parse_models_payload_with_order(bytes, ModelOrder::Sorted, DecisionModels::Include)
+    parse_models_payload_with_order(bytes, ModelOrder::Sorted)
 }
 
-fn parse_models_payload_with_order(
-    bytes: &[u8],
-    order: ModelOrder,
-    decision_models: DecisionModels,
-) -> Result<Vec<FetchedModel>> {
+fn parse_models_payload_with_order(bytes: &[u8], order: ModelOrder) -> Result<Vec<FetchedModel>> {
     let entries = if let Ok(envelope) = serde_json::from_slice::<ModelsEnvelope>(bytes) {
         if envelope.data.is_empty() {
             envelope.models
@@ -331,9 +313,6 @@ fn parse_models_payload_with_order(
     let mut models = Vec::new();
     for entry in entries {
         if is_non_chat_kind(entry.kind.as_deref()) {
-            continue;
-        }
-        if matches!(decision_models, DecisionModels::Exclude) && is_decision_model(&entry) {
             continue;
         }
         let id = entry.id.trim().to_owned();
@@ -770,13 +749,13 @@ mod tests {
         assert!((price.input - 0.01).abs() < 1e-9);
         assert!((price.output - 0.0).abs() < 1e-9);
 
-        let excluded = parse_models_payload_with_order(
-            openrouter_payload,
-            ModelOrder::Sorted,
-            DecisionModels::Exclude,
-        )
-        .unwrap();
-        assert!(excluded.is_empty());
+        let preserved =
+            parse_models_payload_with_order(openrouter_payload, ModelOrder::Preserve).unwrap();
+        assert_eq!(preserved.len(), 2);
+        assert_eq!(preserved[0].id, "perplexity/pplx-decider-flash-v1.3:free");
+        assert_eq!(preserved[0].protocol, Some(ProtocolKind::SystemOne));
+        assert_eq!(preserved[1].id, "local-decider");
+        assert_eq!(preserved[1].protocol, Some(ProtocolKind::SystemOne));
 
         let openrouter_url =
             resolve_fetch_models_url("https://openrouter.ai/api/v1", ProtocolKind::SystemOne)

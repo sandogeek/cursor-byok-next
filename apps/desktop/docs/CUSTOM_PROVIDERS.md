@@ -260,6 +260,6 @@ nsh test
 |---|---|
 | `providers/adapters/system_one.rs` | 序列化 `{ model, state, questions }`（支持 `noul` 与 `choice`）；兼容解析 OpenRouter `/api/alpha/decisions`、TypeSafe `/api/v1/systemone`（对象或数组形式 `probabilities`）及 Perplexity 直连 `results` 响应与 `usage` |
 | `providers/client.rs` | `resolve_endpoint` 对 `SystemOne` 支持显式 `/systemone` 或 `/decisions` 后缀，其余按 `/v1/systemone`（或 `<path>/systemone`）拼接；`decide_target` 走非流式 JSON POST 并写入 `CallRecorder`；`stream_model` 拒绝 `SystemOne` |
-| `providers/fetch.rs` | 自定义供应商拉取 `/models` 时保留 `kind == "decision"` 或 `output_modalities` 含 `decision(s)` 的模型并自动标记 `protocol = Some(ProtocolKind::SystemOne)`；OpenRouter `SystemOne` 供应商拉取时自动附加 `?output_modalities=decisions`；允许仅含 `prompt` 单价的模型；`fetch_magpie_models` 保持 `DecisionModels::Exclude` |
+| `providers/fetch.rs` | 自定义与 Local Magpie 拉取 `/models` 时均保留 `kind == "decision"` 或 `output_modalities` 含 `decision(s)` 的模型并自动标记 `protocol = Some(ProtocolKind::SystemOne)`；OpenRouter `SystemOne` 供应商拉取时自动附加 `?output_modalities=decisions`；允许仅含 `prompt` 单价的模型；依靠 `providers/mod.rs` 隔离不变量避免进入聊天选择器 |
 | `providers/detect.rs` | 通用 `detect_protocols` / `detect_models` 保持只测三种聊天协议；对显式 `SystemOne` 的 `test_model` 发送 1 题 `noul` 探针校验 `answers`/`results` |
 | `providers/store.rs` & `mod.rs` | **隔离不变量**：有效协议为 `SystemOne` 的模型绝不进入 `configured_models()`、`model()` 或 Cursor `AvailableModels` / `GetUsableModels`；仅通过 `auto_review_model()` 暴露给 Auto-Review 与 `RunReady` 门控 |

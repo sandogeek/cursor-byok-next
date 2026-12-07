@@ -375,11 +375,19 @@ impl InferenceService {
         let model_id = model_id.as_str();
         let local = configured.is_some() || model_id.starts_with(CUSTOM_MODEL_ID_PREFIX);
         let route = if local {
-            let auto_review_active = self
-                .auto_review_model
-                .borrow()
-                .as_deref()
-                .is_some_and(|id| self.providers.auto_review_model(id).is_some());
+            let configured_auto_review = self.auto_review_model.borrow().clone();
+            let auto_review_active = match configured_auto_review.as_deref() {
+                Some(id) if self.providers.auto_review_model(id).is_some() => true,
+                Some(id) => {
+                    tracing::warn!(
+                        request_id,
+                        auto_review_model = id,
+                        "configured Auto-Review model is unavailable; classifier disabled for this run"
+                    );
+                    false
+                }
+                None => false,
+            };
             tracing::info!(
                 request_id,
                 model_id,
