@@ -21,6 +21,8 @@ export function Dialog(props: {
    * border when the form is taller than the window can show. */
   scroll?: boolean;
   subHeader?: () => JSX.Element;
+  /** Pinned directly above the footer buttons, outside the scroll viewport. */
+  footerBanner?: () => JSX.Element;
   children?: JSX.Element;
   cancelLabel?: string;
   cancelTestID?: string;
@@ -139,6 +141,9 @@ export function Dialog(props: {
         {props.children}
       </If>
       <If when={!sheet}>
+        <If when={Boolean(props.footerBanner)}>
+          <View class={`shrink-0 ${gutter}`}>{props.footerBanner?.()}</View>
+        </If>
         <View class={`shrink-0 flex-row justify-end gap-2 ${gutter}`}>
           <Button
             label={props.cancelLabel ?? t("common.cancel")}

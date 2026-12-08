@@ -13,8 +13,9 @@ if (host.params.colorScheme === "light" || host.params.colorScheme === "dark") {
 }
 
 if (host.params.showUpdate) {
+  const downloading = host.params.updateStatus === "downloading";
   updateState.set({
-    status: "available",
+    status: downloading ? "downloading" : "available",
     update: {
       version: "1.1.0",
       notes: `# Cursor-BYOK-Next v1.1.0
@@ -41,8 +42,8 @@ if (host.params.showUpdate) {
       canInstall: true,
       shell: false,
     },
-    received: 0,
-    total: null,
+    received: downloading ? 18_450_000 : 0,
+    total: downloading ? 42_600_000 : null,
     error: "",
   });
   updateDialogOpen.set(true);

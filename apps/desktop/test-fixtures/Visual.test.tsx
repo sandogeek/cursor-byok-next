@@ -16,6 +16,18 @@ for (const colorScheme of ["light", "dark"] as const) {
     expect(app.texts()).toContain("新功能");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-update-dialog.png`);
   });
+
+  visualTest(`${colorScheme} 更新下载进度`, async () => {
+    const app = await open("./Visual.tsx", {
+      width: 1100,
+      height: 800,
+      platform: "macos",
+      locale: "zh-CN" as const,
+      host: { params: { colorScheme, showUpdate: true, updateStatus: "downloading" } },
+    });
+    await app.waitUntil(() => app.texts().includes("正在下载更新…"));
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-update-downloading.png`);
+  });
 }
 
 for (const colorScheme of ["light", "dark"] as const) {

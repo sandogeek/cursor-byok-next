@@ -32,6 +32,7 @@ import {
   setAutoUpdateCheck,
   updateState,
 } from "./updates";
+import { UpdateStatusBanner, updateInstallLabel } from "./UpdateDialog";
 
 /** What the settings page needs of the call log: counts, mode and clearing. */
 export interface SettingsCallLog {
@@ -752,10 +753,10 @@ export function SystemSettings(props: {
                 }
               >
                 <Button
-                  label={updateBusy() ? t("settings.updates.checking") : t("settings.updates.check")}
+                  label={updateState().status === "checking" ? t("settings.updates.checking") : t("settings.updates.check")}
                   testID="settings-check-update"
                   size="sm"
-                  loading={updateBusy()}
+                  loading={updateState().status === "checking"}
                   disabled={updateBusy()}
                   onPress={() => void checkForUpdates()}
                 />
@@ -772,7 +773,7 @@ export function SystemSettings(props: {
                   onChange={({ checked }) => setAutoUpdateCheck(checked)}
                 />
               </SettingRow>
-              <If when={updateState().update !== null && (updateState().status === "available" || updateState().status === "downloading" || updateState().status === "ready")}>
+              <If when={updateState().update !== null && (updateState().status === "available" || updateState().status === "downloading" || updateState().status === "ready" || updateState().status === "failed")}>
                 <View class="gap-1.5 border-t border-border/55 py-3">
                   <Text class="text-sm font-medium text-foreground">
                     {t("settings.updates.available", { version: updateState().update?.version ?? "" })}
@@ -780,20 +781,12 @@ export function SystemSettings(props: {
                   <If when={updateState().update?.shell}>
                     <Text class="text-xs text-muted-foreground">{t("settings.updates.shell")}</Text>
                   </If>
-                  <If when={updateState().status === "downloading"}>
-                    <Text class="text-xs tabular-nums text-muted-foreground">
-                      {t("settings.updates.downloading", {
-                        received: String(updateState().received),
-                        total: updateState().total == null ? "?" : String(updateState().total),
-                      })}
-                    </Text>
-                  </If>
-                  <If when={updateState().status === "ready"}>
-                    <Text class="text-xs text-success">{t("settings.updates.ready")}</Text>
+                  <If when={updateState().status === "downloading" || updateState().status === "ready" || updateState().status === "failed"}>
+                    <UpdateStatusBanner progressTestID="settings-update-progress" />
                   </If>
                   <View class="flex-row items-center gap-2 pt-1">
                     <Button
-                      label={t("settings.updates.install")}
+                      label={updateInstallLabel()}
                       variant="primary"
                       size="sm"
                       testID="settings-install-update"
@@ -819,7 +812,7 @@ export function SystemSettings(props: {
                   </If>
                 </View>
               </If>
-              <If when={updateState().status === "failed"}>
+              <If when={updateState().status === "failed" && updateState().update === null}>
                 <View class="border-t border-border/55 py-2.5">
                   <Text role="alert" class="text-xs text-destructive">
                     {t("settings.updates.failed", { message: updateState().error })}

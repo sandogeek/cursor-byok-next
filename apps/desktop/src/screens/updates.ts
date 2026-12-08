@@ -23,6 +23,8 @@ export interface UpdateState {
   /** The archive's size, when the manifest says it. */
   total: number | null;
   error: string;
+  /** Whether a failure happened during update check or download/install. */
+  failedPhase?: "check" | "install";
 }
 
 export interface UpdateCheckOptions {
@@ -202,6 +204,7 @@ function offerUpdate(update: AppUpdate, openDialog: boolean, persist: boolean) {
     status: "available",
     update,
     error: "",
+    failedPhase: undefined,
   });
   if (openDialog) {
     updateDialogOpen.set(true);
@@ -243,6 +246,7 @@ export async function checkForUpdates(options?: UpdateCheckOptions): Promise<voi
       ...previous,
       status: "checking",
       error: quiet ? previous.error : "",
+      failedPhase: quiet ? previous.failedPhase : undefined,
     });
     try {
       const update = await check();
@@ -256,16 +260,17 @@ export async function checkForUpdates(options?: UpdateCheckOptions): Promise<voi
         status: "idle",
         update: null,
         error: "",
+        failedPhase: undefined,
       });
       updateDialogOpen.set(false);
     } catch (cause) {
       if (quiet) {
         console.warn("background update check failed", cause);
         // Keep an already-offered release intact when a background check fails offline.
-        updateState.set(previous.update ? previous : { ...previous, status: "idle", error: "" });
+        updateState.set(previous.update ? previous : { ...previous, status: "idle", error: "", failedPhase: undefined });
         return;
       }
-      updateState.set({ ...updateState(), status: "failed", error: describe(cause) });
+      updateState.set({ ...updateState(), status: "failed", failedPhase: "check", error: describe(cause) });
     }
   })();
 
@@ -343,20 +348,64 @@ export function startUpdateScheduler(options?: UpdateSchedulerOptions): () => vo
   return schedulerStop;
 }
 
+/** Formats a byte count into a compact human-readable size (B / KB / MB / GB). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(1)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+/** Returns clamped integer download percentage (0–100), or `null` when total is unknown. */
+export function downloadPercent(received: number, total: number | null): number | null {
+  if (total == null || !Number.isFinite(total) || total <= 0) return null;
+  if (!Number.isFinite(received) || received <= 0) return 0;
+  return Math.min(100, Math.max(0, Math.round((received / total) * 100)));
+}
+
+export interface UpdateInstallOptions {
+  /** Downloader override for deterministic tests. */
+  download?: typeof downloadUpdate;
+  /** Restarter override for deterministic tests. */
+  restart?: typeof installAndRestart;
+}
+
 /** Downloads the offered release and restarts into it. The process is replaced on success. */
-export async function installUpdate() {
+export async function installUpdate(options?: UpdateInstallOptions) {
   const update = updateState().update;
   if (!update?.canInstall) return;
   if (updateState().status === "downloading") return;
-  updateState.set({ ...updateState(), status: "downloading", received: 0, total: null, error: "" });
+  const download = options?.download ?? downloadUpdate;
+  const restart = options?.restart ?? installAndRestart;
+  updateState.set({
+    ...updateState(),
+    status: "downloading",
+    received: 0,
+    total: null,
+    error: "",
+    failedPhase: undefined,
+  });
   try {
-    await downloadUpdate(({ received, total }) => {
+    await download(({ received, total }) => {
       updateState.set({ ...updateState(), received, total: total ?? null });
     });
-    updateState.set({ ...updateState(), status: "ready" });
-    await installAndRestart();
+    const current = updateState();
+    updateState.set({
+      ...current,
+      status: "ready",
+      received: current.total ?? current.received,
+    });
+    await restart();
   } catch (cause) {
-    updateState.set({ ...updateState(), status: "failed", error: describe(cause) });
+    updateState.set({
+      ...updateState(),
+      status: "failed",
+      failedPhase: "install",
+      error: describe(cause),
+    });
   }
 }
 

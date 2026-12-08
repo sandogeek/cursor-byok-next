@@ -1374,6 +1374,55 @@ test("检查到更新时弹出带 Markdown 的对话框", async () => {
   expect(app.texts()).toContain("新功能");
 });
 
+test("点击重启以更新后在弹窗底部固定展示实时下载进度，失败后可重试", async () => {
+  let attempt = 0;
+
+  const longNotes = [
+    "## 更新内容",
+    ...Array.from({ length: 40 }, (_, i) => `- 第 ${i + 1} 项长更新说明，用于撑开滚动区域`),
+  ].join("\n");
+
+  const setup: OpenOptions = options(ready);
+  setup.modules = {
+    ...setup.modules,
+    "nsh/updater": {
+      checkForUpdate: async () => ({
+        version: "1.2.0",
+        notes: longNotes,
+        url: "https://example.com/app.zip",
+        canInstall: true,
+        shell: false,
+      }),
+      shellInfo: () => ({ version: "0.1.0", nshVersion: "0.8.1", packages: false }),
+      downloadUpdate: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error("connection reset");
+        }
+      },
+      installAndRestart: async () => {},
+    },
+  };
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.press("id:settings-check-update");
+  await app.waitUntil(() => app.texts().includes("更新到 v1.2.0"));
+
+  // First attempt fails: surfaces the install-specific error above the footer and keeps retry enabled.
+  await app.press("id:update-dialog-install");
+  await app.waitUntil(() => app.texts().includes("下载或安装更新失败：connection reset"));
+  expect(app.texts()).toContain("重启以更新");
+
+  // Retry succeeds and transitions to 100% / restarting with the pinned progress bar.
+  await app.press("id:update-dialog-install");
+  await app.waitUntil(() => app.texts().includes("正在重启以安装更新。"));
+  expect(attempt).toBe(2);
+  expect(app.shows("id:update-dialog-progress")).toBe(true);
+  expect(app.texts()).toContain("100%");
+  expect(app.texts()).toContain("正在重启…");
+});
+
 test("启动或后台发现更新时仅在侧栏与托盘亮红点不弹窗，进入设置页后消隐红点并保留更新卡片", async () => {
   const trayStates: Array<{ tooltip?: string; title?: ReadonlyArray<{ text: string; color?: string }>; menuLabels: string[] }> = [];
   const setup: OpenOptions = options(ready);

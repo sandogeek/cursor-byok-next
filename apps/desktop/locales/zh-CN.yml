@@ -757,11 +757,17 @@ settings:
     viewNotes: 查看更新内容
     emptyNotes: 此版本没有附带更新说明。
     install: 重启以更新
+    preparing: 正在连接下载…
+    downloadingTitle: 正在下载更新…
+    downloadingShort: 正在下载…
+    downloadingPercent: "下载中 %{percent}%"
     downloading: "正在下载… %{received} / %{total}"
+    restarting: 正在重启…
     ready: 正在重启以安装更新。
     unavailable: 当前这份应用无法自我替换，请到 Release 页面下载。
     open: 打开发布页面
     failed: "检查更新失败：%{message}"
+    installFailed: "下载或安装更新失败：%{message}"
     failedShort: 检查失败
     shell: 这次带来的是更新的运行时和应用外壳，你的代码已是最新。
   dialog:

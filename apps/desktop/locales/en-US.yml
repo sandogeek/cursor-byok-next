@@ -757,11 +757,17 @@ settings:
     viewNotes: What's new
     emptyNotes: This release has no notes.
     install: Restart to update
+    preparing: Connecting to download…
+    downloadingTitle: Downloading update…
+    downloadingShort: Downloading…
+    downloadingPercent: "Downloading %{percent}%"
     downloading: "Downloading… %{received} / %{total}"
+    restarting: Restarting…
     ready: Restarting to install the update.
     unavailable: This copy cannot replace itself. Download it from the release page.
     open: Open release page
     failed: "Update check failed: %{message}"
+    installFailed: "Update download failed: %{message}"
     failedShort: Check failed
     shell: This brings a newer runtime and app shell; your code is current.
   dialog:

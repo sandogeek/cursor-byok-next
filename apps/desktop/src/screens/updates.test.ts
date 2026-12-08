@@ -10,10 +10,13 @@ import {
   checkDueUpdates,
   checkForUpdates,
   closeUpdateDialog,
+  downloadPercent,
+  formatBytes,
   formatReleaseNotes,
   hasAvailableUpdate,
   hasCheckedUpdates,
   hasUnreadUpdate,
+  installUpdate,
   isUpdateCheckDue,
   openUpdateDialog,
   resetUpdatesForTest,
@@ -289,4 +292,78 @@ test("formatReleaseNotes picks the active locale section and strips redundant he
 
   // Leading H2 headings are preserved.
   expect(formatReleaseNotes("## 新功能\n\n- 内容", "zh-CN")).toBe("## 新功能\n\n- 内容");
+});
+
+test("formatBytes and downloadPercent format progress for display", () => {
+  expect(formatBytes(0)).toBe("0 B");
+  expect(formatBytes(512)).toBe("512 B");
+  expect(formatBytes(1536)).toBe("1.5 KB");
+  expect(formatBytes(5 * 1024 * 1024)).toBe("5.0 MB");
+  expect(formatBytes(2 * 1024 * 1024 * 1024)).toBe("2.00 GB");
+
+  expect(downloadPercent(0, null)).toBeNull();
+  expect(downloadPercent(100, 0)).toBeNull();
+  expect(downloadPercent(0, 1000)).toBe(0);
+  expect(downloadPercent(250, 1000)).toBe(25);
+  expect(downloadPercent(1500, 1000)).toBe(100);
+});
+
+test("installUpdate streams download progress, transitions to ready, and marks install failures", async () => {
+  updateState.set({
+    status: "available",
+    update: offered,
+    received: 0,
+    total: null,
+    error: "",
+  });
+
+  const snapshots: Array<{ status: string; received: number; total: number | null }> = [];
+  let restarted = false;
+
+  await installUpdate({
+    download: async (onProgress) => {
+      onProgress?.({ received: 2_048, total: 8_192 });
+      snapshots.push({
+        status: updateState().status,
+        received: updateState().received,
+        total: updateState().total,
+      });
+      onProgress?.({ received: 6_144, total: 8_192 });
+      snapshots.push({
+        status: updateState().status,
+        received: updateState().received,
+        total: updateState().total,
+      });
+    },
+    restart: async () => {
+      restarted = true;
+    },
+  });
+
+  expect(snapshots).toEqual([
+    { status: "downloading", received: 2_048, total: 8_192 },
+    { status: "downloading", received: 6_144, total: 8_192 },
+  ]);
+  expect(restarted).toBe(true);
+  expect(updateState().status).toBe("ready");
+  expect(updateState().received).toBe(8_192);
+
+  // Failure during download preserves the offered release and records failedPhase="install".
+  updateState.set({
+    status: "available",
+    update: offered,
+    received: 0,
+    total: null,
+    error: "",
+  });
+  await installUpdate({
+    download: async () => {
+      throw new Error("connection reset");
+    },
+    restart: async () => {},
+  });
+  expect(updateState().status).toBe("failed");
+  expect(updateState().failedPhase).toBe("install");
+  expect(updateState().error).toContain("connection reset");
+  expect(updateState().update?.version).toBe("1.1.0");
 });
