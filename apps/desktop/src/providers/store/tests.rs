@@ -76,7 +76,7 @@ fn normalizes_and_validates_base_urls() {
         normalize_base_url(" https://api.openai.com/v1/ ").unwrap(),
         "https://api.openai.com/v1"
     );
-    assert_eq!(host_label("https://aihub.dog/v1"), "aihub.dog");
+    assert_eq!(host_label("https://acme.test/v1"), "acme.test");
     assert_eq!(host_label("http://127.0.0.1:3425"), "127.0.0.1:3425");
     assert!(normalize_base_url("ftp://example.com").is_err());
     assert!(normalize_base_url("https://user:pass@example.com").is_err());
@@ -88,15 +88,15 @@ fn persists_round_trips_and_rotates_enabled_keys() {
     let (dir, store) = temp_store();
     let (id, snap) = store
         .create_provider(
-            "aihub-openai",
-            "https://aihub.dog/v1/",
+            "acme-openai",
+            "https://acme.test/v1/",
             ProtocolKind::OpenAiChat,
             Some("主密钥"),
             Some("sk-first-key-1111"),
         )
         .unwrap();
     assert_eq!(snap.providers.len(), 1);
-    assert_eq!(snap.providers[0].base_url, "https://aihub.dog/v1");
+    assert_eq!(snap.providers[0].base_url, "https://acme.test/v1");
     assert_eq!(snap.providers[0].keys[0].masked_secret, "sk-f…1111");
 
     let snap = store

@@ -49,7 +49,7 @@ for (const colorScheme of ["light", "dark"] as const) {
     await app.waitUntil(() => app.texts().includes("Local Magpie"));
     expect(app.texts()).toContain("127.0.0.1:3425 · 0 个模型 · 只读同步");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-providers.png`);
-    await app.press("id:provider-row-aihub-openai");
+    await app.press("id:provider-row-acme-openai");
     await app.waitUntil(() => app.texts().includes("1.0M"));
     expect(app.texts()).toContain("其他");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-provider-detail.png`);

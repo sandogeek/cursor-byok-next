@@ -46,11 +46,11 @@ const sampleCall: CallRecord = {
   runId: "run-1",
   conversationId: "conversation-1",
   providerCallIndex: 0,
-  modelHash: "custom:aihub-openai/openai/gpt-5",
+  modelHash: "custom:acme-openai/openai/gpt-5",
   providerType: "custom",
-  providerUrl: "custom://aihub-openai",
+  providerUrl: "custom://acme-openai",
   requestType: "custom",
-  requestUrl: "custom://aihub-openai",
+  requestUrl: "custom://acme-openai",
   modelId: "openai/gpt-5",
   displayName: "GPT-5",
   fast: false,
@@ -911,11 +911,11 @@ test("系统设置页支持选择可用的 Auto-Review 模型并切回关闭", a
   const calls: string[] = [];
   const seed: CustomProviderView[] = [
     {
-      id: "aihub",
-      name: "aihub",
+      id: "acme",
+      name: "acme",
       kind: "custom",
-      baseUrl: "https://aihub.dog/v1",
-      host: "aihub.dog",
+      baseUrl: "https://acme.test/v1",
+      host: "acme.test",
       protocol: "openai-chat",
       enabled: true,
       keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
@@ -987,15 +987,15 @@ test("系统设置页支持选择可用的 Auto-Review 模型并切回关闭", a
   expect(app.texts()).toContain("关闭（转发官方）");
 
   await app.press("id:settings-auto-review-model");
-  expect(app.texts()).not.toContain("Disabled Model · aihub");
+  expect(app.texts()).not.toContain("Disabled Model · acme");
   expect(app.texts()).not.toContain("Orphan Model · nokey");
-  await app.press("GPT-4o Mini · aihub");
-  expect(calls).toEqual(["auto-review:custom:aihub/gpt-4o-mini"]);
-  expect(app.texts()).toContain("GPT-4o Mini · aihub");
+  await app.press("GPT-4o Mini · acme");
+  expect(calls).toEqual(["auto-review:custom:acme/gpt-4o-mini"]);
+  expect(app.texts()).toContain("GPT-4o Mini · acme");
 
   await app.press("id:settings-auto-review-model");
   await app.press("关闭（转发官方）");
-  expect(calls).toEqual(["auto-review:custom:aihub/gpt-4o-mini", "auto-review:off"]);
+  expect(calls).toEqual(["auto-review:custom:acme/gpt-4o-mini", "auto-review:off"]);
   expect(app.texts()).toContain("关闭（转发官方）");
 });
 
@@ -1024,11 +1024,11 @@ test("系统设置页可选择并关闭 Commit Message 模型", async () => {
   const calls: string[] = [];
   const seed: CustomProviderView[] = [
     {
-      id: "aihub",
-      name: "aihub",
+      id: "acme",
+      name: "acme",
       kind: "custom",
-      baseUrl: "https://aihub.dog/v1",
-      host: "aihub.dog",
+      baseUrl: "https://acme.test/v1",
+      host: "acme.test",
       protocol: "openai-chat",
       enabled: true,
       keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
@@ -1072,14 +1072,14 @@ test("系统设置页可选择并关闭 Commit Message 模型", async () => {
   expect(app.texts()).toContain("生成模型");
 
   await app.press("id:settings-commit-message-model");
-  expect(app.texts()).toContain("GPT-4o Mini · aihub");
-  expect(app.texts()).not.toContain("System One Decider · aihub");
-  await app.press("GPT-4o Mini · aihub");
-  expect(calls).toEqual(["commit-message:custom:aihub/gpt-4o-mini"]);
+  expect(app.texts()).toContain("GPT-4o Mini · acme");
+  expect(app.texts()).not.toContain("System One Decider · acme");
+  await app.press("GPT-4o Mini · acme");
+  expect(calls).toEqual(["commit-message:custom:acme/gpt-4o-mini"]);
 
   await app.press("id:settings-commit-message-model");
   await app.press("关闭（转发官方）");
-  expect(calls).toEqual(["commit-message:custom:aihub/gpt-4o-mini", "commit-message:off"]);
+  expect(calls).toEqual(["commit-message:custom:acme/gpt-4o-mini", "commit-message:off"]);
 });
 
 test("已保存的 Commit Message 模型不可用时在设置页展示警告", async () => {
@@ -1546,11 +1546,11 @@ test("数据概览页支持按模型筛选并一键清除筛选", async () => {
   const overviewRequests: Array<{ startMs: number | null; endMs: number | null; modelHashes: string[] }> = [];
   const seed: CustomProviderView[] = [
     {
-      id: "aihub-openai",
-      name: "aihub-openai",
+      id: "acme-openai",
+      name: "acme-openai",
       kind: "custom",
-      baseUrl: "https://aihub.dog/v1",
-      host: "aihub.dog",
+      baseUrl: "https://acme.test/v1",
+      host: "acme.test",
       protocol: "openai-chat",
       enabled: true,
       keys: [{ id: "k-1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
@@ -1595,7 +1595,7 @@ test("数据概览页支持按模型筛选并一键清除筛选", async () => {
   await app.press("GPT-5");
   await app.press("id:overview-custom-apply");
   await app.waitUntil(() => app.texts().includes("已筛选 1 个模型"));
-  expect(overviewRequests.some((req) => req.modelHashes.includes("custom:aihub-openai/gpt-5"))).toBe(true);
+  expect(overviewRequests.some((req) => req.modelHashes.includes("custom:acme-openai/gpt-5"))).toBe(true);
 
   const countBeforeClear = overviewRequests.length;
   await app.press("id:overview-clear-models");
@@ -1875,7 +1875,7 @@ test("添加供应商的候选模型右键菜单可测试、复制、暂存图�
 test("添加供应商时把 /models 的上下文与显示名预填进模型", async () => {
   const fetched: FetchedModelView[] = [
     {
-      id: "runtoken/claude-opus-5-5",
+      id: "tokensmith/claude-opus-5-5",
       displayName: "Claude Opus 5.5",
       contextWindow: 1_000_000,
       maxOutputTokens: 128_000,
@@ -1899,13 +1899,13 @@ test("添加供应商时把 /models 的上下文与显示名预填进模型", as
   );
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
   await app.press("id:providers-add-open");
-  await app.type("id:provider-add-name", "runtoken");
-  await app.type("id:provider-add-base-url", "https://www.runtoken.ai/v1");
+  await app.type("id:provider-add-name", "tokensmith");
+  await app.type("id:provider-add-base-url", "https://www.tokensmith.test/v1");
   await app.press("id:provider-add-fetch-models");
   await app.waitUntil(() => app.texts().includes("已选 0 / 1"));
   // The chip names the model and carries its advertised context window.
   expect(app.texts()).toContain("Claude Opus 5.5 · 1.0M");
-  await app.press("id:provider-add-fetch-chip-runtoken/claude-opus-5-5");
+  await app.press("id:provider-add-fetch-chip-tokensmith/claude-opus-5-5");
   await app.press("id:provider-add-submit");
   await app.waitUntil(() => app.texts().includes("基本信息"));
   // The added model keeps what the response told us, not blanks.
@@ -1915,10 +1915,10 @@ test("添加供应商时把 /models 的上下文与显示名预填进模型", as
 
 test("添加供应商的候选模型可按前缀分组全选与全不选", async () => {
   const fetched: FetchedModelView[] = [
-    { id: "aihub-openai/gpt-6-astra", displayName: "GPT-6 Astra", images: false, fast: true },
-    { id: "aihub-openai/gpt-6.2-sol", displayName: "GPT-6.2 Sol", images: false, fast: true },
-    { id: "codearts/glm-5.3", displayName: "GLM-5.3", images: false, fast: true },
-    { id: "codearts/kimi-k3.1-pro", displayName: "Kimi-K3.1 Pro", images: false, fast: true },
+    { id: "acme-openai/gpt-6-astra", displayName: "GPT-6 Astra", images: false, fast: true },
+    { id: "acme-openai/gpt-6.2-sol", displayName: "GPT-6.2 Sol", images: false, fast: true },
+    { id: "northwind/glm-5.3", displayName: "GLM-5.3", images: false, fast: true },
+    { id: "northwind/kimi-k3.1-pro", displayName: "Kimi-K3.1 Pro", images: false, fast: true },
   ];
   const app = await open(
     "./test-fixtures/App.tsx",
@@ -1932,21 +1932,21 @@ test("添加供应商的候选模型可按前缀分组全选与全不选", async
   await app.waitUntil(() => app.texts().includes("已选 0 / 4"));
 
   // Not all picked: the group name selects the whole group.
-  await app.press("id:provider-add-group-toggle-aihub-openai");
+  await app.press("id:provider-add-group-toggle-acme-openai");
   await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
   // All picked: the same click clears the group.
-  await app.press("id:provider-add-group-toggle-aihub-openai");
+  await app.press("id:provider-add-group-toggle-acme-openai");
   await app.waitUntil(() => app.texts().includes("已选 0 / 4"));
 
   // One of two picked is still "not all": the group name completes it.
-  await app.press("id:provider-add-fetch-chip-aihub-openai/gpt-6-astra");
+  await app.press("id:provider-add-fetch-chip-acme-openai/gpt-6-astra");
   await app.waitUntil(() => app.texts().includes("已选 1 / 4"));
-  await app.press("id:provider-add-group-toggle-aihub-openai");
+  await app.press("id:provider-add-group-toggle-acme-openai");
   await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
 
-  await app.press("id:provider-add-group-toggle-codearts");
+  await app.press("id:provider-add-group-toggle-northwind");
   await app.waitUntil(() => app.texts().includes("已选 4 / 4"));
-  await app.press("id:provider-add-group-toggle-codearts");
+  await app.press("id:provider-add-group-toggle-northwind");
   await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
 });
 
@@ -2062,33 +2062,33 @@ test("创建自定义供应商后进入详情页、展示脱敏密钥并支持�
   expect(app.texts()).toContain("OpenAI 兼容");
   expect(app.texts()).toContain("检测协议");
   expect(app.texts()).toContain("获取模型");
-  await app.type("id:provider-add-name", "aihub-openai");
-  await app.type("id:provider-add-base-url", "https://aihub.dog/v1");
+  await app.type("id:provider-add-name", "acme-openai");
+  await app.type("id:provider-add-base-url", "https://acme.test/v1");
   await app.type("id:provider-add-key-secret", "sk-real-secret-value-9999");
   await app.press("id:provider-add-submit");
 
   await app.waitUntil(() => app.texts().includes("基本信息"));
-  expect(app.texts()).toContain("aihub-openai");
-  expect(app.texts()).toContain("aihub.dog");
+  expect(app.texts()).toContain("acme-openai");
+  expect(app.texts()).toContain("acme.test");
   expect(app.texts()).toContain("默认密钥");
   expect(app.texts()).toContain("sk-r...9999");
   expect(app.texts().join("\n")).not.toContain("sk-real-secret-value-9999");
 
   await app.clear("id:provider-detail-name");
-  await app.type("id:provider-detail-name", "aihub-prod");
+  await app.type("id:provider-detail-name", "acme-prod");
   await app.press("id:provider-detail-save");
   await app.waitUntil(() => app.texts().includes("已保存"));
-  expect(app.texts()).toContain("aihub-prod");
+  expect(app.texts()).toContain("acme-prod");
 });
 
 test("自定义供应商详情支持多密钥添加、启用开关与移除", async () => {
   const seed: CustomProviderView[] = [
     {
       id: "p-seed",
-      name: "runToken",
+      name: "TokenSmith",
       kind: "custom",
-      baseUrl: "https://www.runtoken.ai/v1",
-      host: "www.runtoken.ai",
+      baseUrl: "https://www.tokensmith.test/v1",
+      host: "www.tokensmith.test",
       protocol: "openai-chat",
       enabled: true,
       keys: [
@@ -2098,7 +2098,7 @@ test("自定义供应商详情支持多密钥添加、启用开关与移除", as
     },
   ];
   const app = await open("./test-fixtures/App.tsx", options(ready, [], emptyCalls, seed));
-  await app.waitUntil(() => app.texts().includes("runToken"));
+  await app.waitUntil(() => app.texts().includes("TokenSmith"));
 
   await app.press("id:provider-row-p-seed");
   await app.waitUntil(() => app.texts().includes("启用多个密钥时自动按轮询使用"));
@@ -2220,10 +2220,10 @@ test("供应商模型目录点组名可整组启用与停用", async () => {
       enabled: true,
       keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-g...aaaa", enabled: true }],
       models: [
-        baseModel("aihub-openai/a", "A", true),
-        baseModel("aihub-openai/b", "B", true),
-        baseModel("codearts/x", "X", false),
-        baseModel("codearts/y", "Y", false),
+        baseModel("acme-openai/a", "A", true),
+        baseModel("acme-openai/b", "B", true),
+        baseModel("northwind/x", "X", false),
+        baseModel("northwind/y", "Y", false),
       ],
     },
   ];
@@ -2233,19 +2233,19 @@ test("供应商模型目录点组名可整组启用与停用", async () => {
   await app.waitUntil(() => app.texts().includes("2 / 4 已启用"));
 
   // The whole group is on: the heading switches it off.
-  await app.press("id:provider-model-group-toggle-aihub-openai");
+  await app.press("id:provider-model-group-toggle-acme-openai");
   await app.waitUntil(() => app.texts().includes("0 / 4 已启用"));
   // Not all on: the heading switches the group on.
-  await app.press("id:provider-model-group-toggle-codearts");
+  await app.press("id:provider-model-group-toggle-northwind");
   await app.waitUntil(() => app.texts().includes("2 / 4 已启用"));
   // All on again: another click clears it.
-  await app.press("id:provider-model-group-toggle-codearts");
+  await app.press("id:provider-model-group-toggle-northwind");
   await app.waitUntil(() => app.texts().includes("0 / 4 已启用"));
 });
 
 test("供应商模型列表按 id 前缀分组，超过上限时折叠并可展开", async () => {
   const models: ProviderModelView[] = Array.from({ length: 15 }, (_, index) => ({
-    id: `codearts/deepseek-model-${index}`,
+    id: `northwind/deepseek-model-${index}`,
     displayName: `DeepSeek Model ${index}`,
     protocol: null,
     images: false,
@@ -2276,7 +2276,7 @@ test("供应商模型列表按 id 前缀分组，超过上限时折叠并可展�
   await app.waitUntil(() => app.texts().includes("fold-gateway"));
   await app.press("id:provider-row-p-fold");
   await app.waitUntil(() => app.texts().includes("15 / 15 已启用"));
-  expect(app.texts()).toContain("codearts");
+  expect(app.texts()).toContain("northwind");
   expect(app.texts()).toContain("显示其余 3 个");
   expect(app.texts()).not.toContain("DeepSeek Model 14");
 
@@ -2458,8 +2458,8 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
     enabled: false,
     keys: [],
     models: [{
-      id: "aihub-openai/gpt-6-astra",
-      displayName: "GPT-6 Astra · aihub-openai",
+      id: "acme-openai/gpt-6-astra",
+      displayName: "GPT-6 Astra · acme-openai",
       protocol: "openai-responses",
       images: true,
       maxOutputTokens: 128_000,
@@ -2509,7 +2509,7 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   await app.press("id:provider-row-local-magpie");
   await app.waitUntil(() => app.texts().includes("模型由本地 Magpie 实时同步到内存，不支持修改、开关或删除。"));
   expect(app.texts()).toContain("GPT-6 Astra");
-  expect(app.texts()).not.toContain("GPT-6 Astra · aihub-openai");
+  expect(app.texts()).not.toContain("GPT-6 Astra · acme-openai");
   expect(app.texts()).not.toContain("删除供应商");
   expect(app.texts()).not.toContain("API 密钥");
   expect(app.texts()).not.toContain("拉取模型");
@@ -2534,10 +2534,10 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   expect(app.texts()).toContain("/tmp/custom-magpie-cache");
 
   // 点击芯片不触发启停修改；右键菜单只保留测试与复制 ID。
-  await app.press("id:provider-model-row-aihub-openai/gpt-6-astra");
+  await app.press("id:provider-model-row-acme-openai/gpt-6-astra");
   expect(calls.filter((call) => call.startsWith("setModelEnabled"))).toEqual([]);
 
-  await app.rightClick("id:provider-model-row-aihub-openai/gpt-6-astra");
+  await app.rightClick("id:provider-model-row-acme-openai/gpt-6-astra");
   await app.waitUntil(() => app.texts().includes("测试此模型"));
   expect(app.texts()).toContain("复制模型 ID");
   expect(app.texts()).not.toContain("模型设置…");
@@ -2545,7 +2545,7 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   expect(app.texts()).not.toContain("关闭图片输入");
 
   await app.press("复制模型 ID");
-  expect(clipboard).toEqual(["aihub-openai/gpt-6-astra"]);
+  expect(clipboard).toEqual(["acme-openai/gpt-6-astra"]);
 
   await app.press("id:local-magpie-sync-now");
   await app.waitUntil(() => calls.includes("syncLocalMagpie"));

@@ -68,11 +68,11 @@ const sampleCall: CallRecord = {
   runId: "run-1",
   conversationId: "conversation-1",
   providerCallIndex: 0,
-  modelHash: "custom:aihub-openai/openai/gpt-5",
+  modelHash: "custom:acme-openai/openai/gpt-5",
   providerType: "custom",
-  providerUrl: "custom://aihub-openai",
+  providerUrl: "custom://acme-openai",
   requestType: "custom",
-  requestUrl: "custom://aihub-openai",
+  requestUrl: "custom://acme-openai",
   modelId: "openai/gpt-5",
   displayName: "GPT-5",
   fast: false,
@@ -240,11 +240,11 @@ const models = {
 const sampleProviders: ProvidersSnapshot = {
   providers: [
     {
-      id: "aihub-openai",
-      name: "aihub-openai",
+      id: "acme-openai",
+      name: "acme-openai",
       kind: "custom",
-      baseUrl: "https://aihub.dog/v1",
-      host: "aihub.dog",
+      baseUrl: "https://acme.test/v1",
+      host: "acme.test",
       protocol: "openai-chat",
       enabled: true,
       keys: [
@@ -307,11 +307,11 @@ const sampleProviders: ProvidersSnapshot = {
       ],
     },
     {
-      id: "run-token",
-      name: "runToken",
+      id: "tokensmith",
+      name: "TokenSmith",
       kind: "custom",
-      baseUrl: "https://www.runtoken.ai/v1",
-      host: "www.runtoken.ai",
+      baseUrl: "https://www.tokensmith.test/v1",
+      host: "www.tokensmith.test",
       protocol: "openai-responses",
       enabled: true,
       keys: [
@@ -370,7 +370,7 @@ const sampleProviders: ProvidersSnapshot = {
 
 const providers = {
   snapshot: async () => sampleProviders,
-  createProvider: async () => ({ providerId: "aihub-openai", snapshot: sampleProviders }),
+  createProvider: async () => ({ providerId: "acme-openai", snapshot: sampleProviders }),
   updateLocalMagpie: async () => sampleProviders,
   syncLocalMagpie: async () => sampleProviders,
   updateProvider: async () => sampleProviders,

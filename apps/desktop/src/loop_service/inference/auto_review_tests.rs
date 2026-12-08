@@ -48,8 +48,8 @@ fn setup_test_service() -> (
     let providers = ProviderStore::at(root.path().join("providers.json")).unwrap();
     let (pid, _) = providers
         .create_provider(
-            "aihub",
-            "https://aihub.example/v1",
+            "acme",
+            "https://acme.test/v1",
             crate::providers::ProtocolKind::OpenAiChat,
             Some("k1"),
             Some("sk-custom-secret-1234"),

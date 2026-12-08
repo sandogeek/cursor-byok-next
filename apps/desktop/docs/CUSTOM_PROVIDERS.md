@@ -242,7 +242,7 @@ Cursor 的模型选择器已经按 vendor（`CatalogModel::provider_type`，即�
 
 `ProviderDetail.tsx` 把组前缀传给 `ModelChip`，`ProviderAddDialog.tsx` 由 `prefixOf(item)` 取得同一前缀；两处都走 `modelLabel`，芯片上只留模型自己的名字（添加弹窗仍拼 ` · 上下文`）。不改 Rust：`displayName` 仍是上游原样的显示名，其他按供应商平铺的列表（Auto-Review、图片生成）继续保留后缀。
 
-验证：`providerModelGroups.test.ts` 新增「组内芯片去掉组标题已写过的供应商」「组标题没写到的后缀保留」；`App.test.tsx` 的 Local Magpie 只读模型用例断言芯片为 `GPT-6 Astra`，不再出现 `GPT-6 Astra · aihub-openai`。
+验证：`providerModelGroups.test.ts` 新增「组内芯片去掉组标题已写过的供应商」「组标题没写到的后缀保留」；`App.test.tsx` 的 Local Magpie 只读模型用例断言芯片为 `GPT-6 Astra`，不再出现 `GPT-6 Astra · acme-openai`。
 
 ## 关键不变量
 

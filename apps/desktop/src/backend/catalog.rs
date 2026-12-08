@@ -1151,8 +1151,8 @@ mod tests {
         let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
         let (pid, _) = providers
             .create_provider(
-                "aihub",
-                "https://aihub.dog/v1",
+                "acme",
+                "https://acme.test/v1",
                 crate::providers::ProtocolKind::OpenAiChat,
                 Some("main"),
                 Some("sk-custom-12345678"),
@@ -1188,16 +1188,16 @@ mod tests {
         assert_eq!(*rx.borrow(), None);
 
         settings
-            .set_auto_review_model(Some("  custom:aihub/gpt-4o-mini  ".into()))
+            .set_auto_review_model(Some("  custom:acme/gpt-4o-mini  ".into()))
             .unwrap();
         assert_eq!(
             settings.auto_review_model().as_deref(),
-            Some("custom:aihub/gpt-4o-mini")
+            Some("custom:acme/gpt-4o-mini")
         );
-        assert_eq!(rx.borrow().as_deref(), Some("custom:aihub/gpt-4o-mini"));
+        assert_eq!(rx.borrow().as_deref(), Some("custom:acme/gpt-4o-mini"));
         assert_eq!(
             CatalogSettings::at(path).auto_review_model().as_deref(),
-            Some("custom:aihub/gpt-4o-mini")
+            Some("custom:acme/gpt-4o-mini")
         );
 
         settings.set_auto_review_model(Some("   ".into())).unwrap();
@@ -1213,15 +1213,15 @@ mod tests {
         assert_eq!(settings.commit_message_model(), None);
 
         settings
-            .set_commit_message_model(Some("  custom:aihub/gpt-4o-mini  ".into()))
+            .set_commit_message_model(Some("  custom:acme/gpt-4o-mini  ".into()))
             .unwrap();
         assert_eq!(
             settings.commit_message_model().as_deref(),
-            Some("custom:aihub/gpt-4o-mini")
+            Some("custom:acme/gpt-4o-mini")
         );
         assert_eq!(
             CatalogSettings::at(path).commit_message_model().as_deref(),
-            Some("custom:aihub/gpt-4o-mini")
+            Some("custom:acme/gpt-4o-mini")
         );
 
         settings

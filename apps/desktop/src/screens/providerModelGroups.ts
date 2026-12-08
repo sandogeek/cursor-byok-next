@@ -1,5 +1,5 @@
-//! Models grouped by the vendor prefix their id carries: `aihub-openai` for
-//! `aihub-openai/gpt-6-astra`. Ids without a prefix fall under Other.
+//! Models grouped by the vendor prefix their id carries: `acme-openai` for
+//! `acme-openai/gpt-6-astra`. Ids without a prefix fall under Other.
 
 /** The vendor prefix a model's id carries before its first slash, `""` when it has none. */
 export function prefixOf(model: { id: string }): string {
@@ -24,7 +24,7 @@ export function groupModels<T extends { id: string }>(
   return [...groups.entries()].map(([prefix, models]) => ({ prefix, models }));
 }
 
-/** Letters and digits only, so `AIHub` and `aihub-openai` compare as one vendor. */
+/** Letters and digits only, so `Acme` and `acme-openai` compare as one vendor. */
 function compactVendor(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -32,7 +32,7 @@ function compactVendor(text: string): string {
 /**
  * The model's own name inside a group: drops the trailing ` · <vendor>` that
  * repeats the group heading. The display suffix is the upstream provider's
- * label (`AIHub`), while the heading is its routing id (`aihub-openai`), so
+ * label (`Acme`), while the heading is its routing id (`acme-openai`), so
  * comparison ignores case and separators and accepts a label prefix.
  */
 export function modelLabel(

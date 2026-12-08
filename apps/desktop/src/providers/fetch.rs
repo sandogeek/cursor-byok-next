@@ -762,7 +762,7 @@ mod tests {
     #[test]
     fn reads_the_capabilities_a_model_list_advertises() {
         let payload = br#"{"data":[{
-            "id":"aihub-openai/gpt-6-astra",
+            "id":"acme-openai/gpt-6-astra",
             "display_name":"GPT-6 Astra",
             "context_window":922000,
             "max_output_tokens":128000,

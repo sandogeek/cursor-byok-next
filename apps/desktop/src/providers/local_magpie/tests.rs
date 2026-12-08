@@ -6,8 +6,8 @@ const SAMPLE_PROVIDERS_STATE_JSON: &str = r#"{
         "providers": {
             "providers": [
                 {
-                    "id": "aihub-openai",
-                    "name": "AIHub",
+                    "id": "acme-openai",
+                    "name": "Acme",
                     "baseAPI": "responses",
                     "speaks": ["chat", "responses"],
                     "ready": true,
@@ -50,8 +50,8 @@ const SAMPLE_PROVIDERS_STATE_JSON: &str = r#"{
                     ]
                 },
                 {
-                    "id": "runtoken",
-                    "name": "runToken",
+                    "id": "tokensmith",
+                    "name": "TokenSmith",
                     "ready": true,
                     "off": false,
                     "speaks": ["anthropic"],
@@ -100,7 +100,7 @@ const SAMPLE_PROVIDERS_STATE_JSON: &str = r#"{
                         "images": true,
                         "context": 500000,
                         "output": 64000,
-                        "members": ["aihub-openai/gpt-6-astra"]
+                        "members": ["acme-openai/gpt-6-astra"]
                     }
                 ]
             }
@@ -116,9 +116,9 @@ fn parses_providers_state_filtering_disabled_unlisted_and_media_models() {
         ids,
         vec![
             "group/fast-gpt",
-            "aihub-openai/gpt-6-astra",
-            "aihub-openai/gpt-override",
-            "runtoken/claude-opus-5-5",
+            "acme-openai/gpt-6-astra",
+            "acme-openai/gpt-override",
+            "tokensmith/claude-opus-5-5",
             "decider/jev",
         ]
     );
@@ -129,7 +129,7 @@ fn parses_providers_state_filtering_disabled_unlisted_and_media_models() {
     assert_eq!(group.efforts, Some(vec!["low".into(), "medium".into()]));
 
     let astra = &parsed.models[1];
-    assert_eq!(astra.display_name, "GPT-6 Astra · AIHub");
+    assert_eq!(astra.display_name, "GPT-6 Astra · Acme");
     assert_eq!(astra.protocol, Some(ProtocolKind::OpenAiResponses));
     assert_eq!(astra.context_window, Some(922_000));
     assert_eq!(astra.max_output_tokens, Some(128_000));
@@ -419,7 +419,7 @@ async fn setup_temp_local_magpie_store(
     }
     fs::write(
         cache_dir.join("providers-state.json"),
-        r#"{"version":"1","providers":{"providers":[{"id":"runtoken","name":"runToken","ready":true,"baseAPI":"anthropic","speaks":["anthropic"],"models":[{"id":"claude-opus-5-5","name":"Claude Opus 5.5","on":true}]}],"gateway":{"groups":[]}}}"#,
+        r#"{"version":"1","providers":{"providers":[{"id":"tokensmith","name":"TokenSmith","ready":true,"baseAPI":"anthropic","speaks":["anthropic"],"models":[{"id":"claude-opus-5-5","name":"Claude Opus 5.5","on":true}]}],"gateway":{"groups":[]}}}"#,
     )
     .unwrap();
 
@@ -474,7 +474,7 @@ async fn enforces_read_only_guards_on_local_magpie() {
             .update_models(
                 &pid,
                 vec![ModelUpdate {
-                    model_id: "runtoken/claude-opus-5-5".into(),
+                    model_id: "tokensmith/claude-opus-5-5".into(),
                     display_name: "Edited".into(),
                     protocol: None,
                     images: false,
@@ -492,17 +492,17 @@ async fn enforces_read_only_guards_on_local_magpie() {
     );
     assert!(
         store
-            .set_model_enabled(&pid, "runtoken/claude-opus-5-5", Toggle::Disabled)
+            .set_model_enabled(&pid, "tokensmith/claude-opus-5-5", Toggle::Disabled)
             .is_err()
     );
     assert!(
         store
-            .set_models_enabled(&pid, &["runtoken/claude-opus-5-5".into()], Toggle::Disabled)
+            .set_models_enabled(&pid, &["tokensmith/claude-opus-5-5".into()], Toggle::Disabled)
             .is_err()
     );
     assert!(
         store
-            .remove_model(&pid, "runtoken/claude-opus-5-5")
+            .remove_model(&pid, "tokensmith/claude-opus-5-5")
             .is_err()
     );
     assert!(store.fetch_models(&pid).await.is_err());
@@ -546,7 +546,7 @@ async fn streams_local_magpie_model_via_discovered_gateway() {
     });
 
     let (_dir, store, pid) = setup_temp_local_magpie_store(Some(addr)).await;
-    let full_id = custom_model_id(&pid, "runtoken/claude-opus-5-5");
+    let full_id = custom_model_id(&pid, "tokensmith/claude-opus-5-5");
     let invocation = ModelInvocation {
         call_id: "c1".into(),
         run_id: "r1".into(),
