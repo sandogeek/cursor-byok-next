@@ -1,17 +1,17 @@
 import { Text, View, type JSX } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { colorMotion } from "./motion";
 
 /**
- * One settings section: a muted label above a solid card. The label shares the
- * card's content inset, so the heading and the rows sit on one left spine
- * instead of in separate boxes. The header line keeps the section's own state
- * (the bound port, a count, a version badge) on the trailing edge so it does not
- * become another paragraph.
+ * One settings section: a crisp header row (optional icon, section label, and
+ * trailing state/badge) above a bordered card surface. The label shares the
+ * card's horizontal content spine so headings and rows align cleanly.
  */
 export function SettingGroup(props: {
   label: string;
+  /** Optional Lucide icon anchoring the section header. */
+  icon?: IconName;
   /** Section-wide state shown on the header line, e.g. "Now: not bound". */
   detail?: string;
   trailing?: JSX.Element;
@@ -19,32 +19,50 @@ export function SettingGroup(props: {
 }) {
   return (
     <View class="gap-2">
-      <View class="flex-row items-center justify-between gap-3 px-4">
-        <Text role="header" class="min-w-0 flex-1 text-xs font-medium text-muted-foreground">{props.label}</Text>
-        <If when={props.detail}>
-          <Text class="shrink-0 text-xs text-muted-foreground">{props.detail}</Text>
-        </If>
-        {props.trailing}
+      <View class="flex-row items-center justify-between gap-3 px-1">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+          <If when={props.icon}>
+            {(icon) => (
+              <View class="size-5 shrink-0 items-center justify-center rounded-sm bg-muted/70">
+                <Icon name={icon()} size="xs" tone="muted" />
+              </View>
+            )}
+          </If>
+          <Text role="header" class="min-w-0 truncate text-xs font-semibold text-muted-foreground">
+            {props.label}
+          </Text>
+        </View>
+        <View class="shrink-0 flex-row items-center gap-2">
+          <If when={props.detail}>
+            <Text class="shrink-0 text-xs tabular-nums text-muted-foreground">{props.detail}</Text>
+          </If>
+          {props.trailing}
+        </View>
       </View>
-      <View class="rounded-(--radius-lg) bg-card px-4">{props.children}</View>
+      <View class="rounded-(--radius-lg) border border-border/80 bg-card px-5">
+        {props.children}
+      </View>
     </View>
   );
 }
 
+export type SettingIndicator = "active" | "warning" | "off";
+
 /**
- * One row inside a section: what it changes on the start, its explanation under
- * it, and the control at the end. Rows are separated by their own padding rather
- * than by dividers, so a group reads as one surface. The control owns its own
- * height, so rows with a switch, a button and a field still share one baseline.
- *
- * `status` is the row's own outcome — a saved notice, a validation or approval
- * problem. It stays under the explanation so it cannot drift from its row.
+ * One row inside a `SettingGroup` card: title + optional status dot + muted
+ * explanation on the start, and the interactive control on the trailing lane.
+ * Pass `divided` on rows after the first inside a multi-row card to draw a
+ * subtle hairline separator.
  */
 export function SettingRow(props: {
   title: string;
   description?: string;
   /** Extra classes for the explanation, e.g. monospace for a path. */
   descriptionClass?: string;
+  /** Optional subtle status dot beside the title for active/local/warning modes. */
+  indicator?: SettingIndicator;
+  /** Optional hairline top divider for subsequent rows in a multi-row card. */
+  divided?: boolean;
   status?: string;
   statusTone?: "muted" | "warning" | "destructive";
   children?: JSX.Element;
@@ -53,15 +71,34 @@ export function SettingRow(props: {
     props.statusTone === "warning" ? "text-warning"
       : props.statusTone === "destructive" ? "text-destructive"
         : "text-muted-foreground";
+  const indicatorClass = () =>
+    props.indicator === "active"
+      ? "bg-success"
+      : props.indicator === "warning"
+        ? "bg-warning"
+        : "bg-muted-foreground/35";
   return (
-    <View class="min-h-12 flex-row items-center justify-between gap-4 py-2.5">
+    <View
+      class={`min-h-14 flex-row items-center justify-between gap-6 py-3.5 ${
+        props.divided ? "border-t border-border/55" : ""
+      }`}
+    >
       <View class="min-w-0 flex-1 gap-1">
-        <Text class="text-sm text-foreground">{props.title}</Text>
+        <View class="flex-row items-center gap-2">
+          <Text class="min-w-0 text-sm font-medium text-foreground">{props.title}</Text>
+          <If when={props.indicator !== undefined}>
+            <View class={`size-1.5 shrink-0 rounded-full ${colorMotion} ${indicatorClass()}`} />
+          </If>
+        </View>
         <If when={props.description}>
-          <Text class={`text-xs text-muted-foreground ${props.descriptionClass ?? ""}`}>{props.description}</Text>
+          <Text class={`text-xs leading-relaxed text-muted-foreground ${props.descriptionClass ?? ""}`}>
+            {props.description}
+          </Text>
         </If>
         <If when={props.status}>
-          <Text role={props.statusTone === "muted" ? undefined : "alert"} class={`text-xs ${tone()}`}>{props.status}</Text>
+          <Text role={props.statusTone === "muted" ? undefined : "alert"} class={`text-xs ${tone()}`}>
+            {props.status}
+          </Text>
         </If>
       </View>
       <View class="shrink-0 flex-row items-center gap-2">{props.children}</View>
@@ -84,21 +121,21 @@ export function SettingDisclosure(props: {
   children?: JSX.Element;
 }) {
   return (
-    <View class="border-t border-border/60">
+    <View class="border-t border-border/55">
       <Collapsible
         open={props.open}
         reveal
         content={<View class="pb-1">{props.children}</View>}
       >
-        <View class="py-1">
+        <View class="py-1.5">
           <BaseButton
             expanded={props.open}
             testID={props.testID}
             accessibilityLabel={props.accessibilityLabel ?? props.title}
             onPress={props.onToggle}
-            class={`group -mx-2 min-h-9 flex-row items-center justify-between gap-3 rounded-(--radius) px-2 py-1.5 text-muted-foreground ${colorMotion} hover:bg-muted/70 hover:text-foreground active:bg-accent focus-visible:ring-2 focus-visible:ring-ring`}
+            class={`group -mx-2.5 min-h-9 flex-row items-center justify-between gap-3 rounded-(--radius) px-2.5 py-1.5 text-muted-foreground ${colorMotion} hover:bg-muted/70 hover:text-foreground active:bg-accent focus-visible:ring-2 focus-visible:ring-ring`}
           >
-            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+            <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <View
                 class={`shrink-0 transition-transform duration-180 ease-soft motion-reduce:transition-none ${
                   props.open ? "rotate-90" : "rotate-0"

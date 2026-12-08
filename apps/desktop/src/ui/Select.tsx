@@ -93,7 +93,7 @@ export function SelectField(props: {
         }}
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
-          <View class={`min-h-8 w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted`}>
+          <View class={`min-h-8 w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted active:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring`}>
             <View
               class="min-w-0 flex-1 overflow-hidden"
               onLayout={({ bounds }) => {

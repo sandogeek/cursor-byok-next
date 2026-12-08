@@ -267,10 +267,17 @@ export function ImageGenSettings(props: {
 
   return (
     <>
-      <SettingGroup label={t("settings.imageGen.title")}>
+      <SettingGroup label={t("settings.imageGen.title")} icon="box">
         <SettingRow
           title={t("settings.imageGen.rowTitle")}
           description={summary()}
+          indicator={
+            props.state().mode !== "local"
+              ? "off"
+              : rowStatus().tone === "warning"
+                ? "warning"
+                : "active"
+          }
           status={rowStatus().text}
           statusTone={rowStatus().tone}
         >
@@ -296,10 +303,11 @@ export function ImageGenSettings(props: {
           <SettingRow
             title={t("settings.imageGen.magpieQuickTitle")}
             description={t("settings.imageGen.magpieQuickHint")}
+            divided
             status={quickNotice()}
             statusTone="muted"
           >
-            <View class="w-56">
+            <View class="w-60">
               <SelectField
                 accessibilityLabel={t("settings.imageGen.magpieQuickTitle")}
                 testID="settings-image-gen-magpie-model"

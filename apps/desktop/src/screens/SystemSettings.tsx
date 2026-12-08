@@ -19,6 +19,7 @@ import { SelectField } from "../ui/Select";
 import { SettingGroup, SettingRow } from "../ui/SettingRow";
 import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
+import { Tabs } from "../ui/Tabs";
 import { createPageReveal } from "../ui/motion";
 import { chooseLocale, languageItems, localePreference } from "./Language";
 import {
@@ -76,6 +77,7 @@ const initialModels: ModelsState = {
 };
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
+type SettingsCategory = "all" | "general" | "models" | "tools" | "network" | "about";
 
 const FLASH_MODEL_PATTERN = /(?:^|[^a-z0-9])flash(?:[^a-z0-9]|$)/i;
 
@@ -139,6 +141,7 @@ export function SystemSettings(props: {
   const confirmClear = signal<"details" | "all" | "captures" | null>(null);
   const capture = captureControls(props.takeover);
   const captureEnabled = signal(capture?.captureEnabled() ?? false);
+  const category = signal<SettingsCategory>("all");
   const reveal = createPageReveal();
 
   currentWindow().on("focusChange", ({ focused }) => {
@@ -434,381 +437,439 @@ export function SystemSettings(props: {
       emptyHint: t("settings.commitMessage.emptyHint"),
     });
 
+  const modelIndicator = (
+    saved: string | null,
+    statusTone: "muted" | "warning",
+  ): "active" | "warning" | "off" => {
+    if (!saved) return "off";
+    return statusTone === "warning" ? "warning" : "active";
+  };
+
+  const categoryItems = () => [
+    { value: "all", title: t("settings.categories.all"), testID: "settings-tab-all" },
+    { value: "general", title: t("settings.categories.general"), testID: "settings-tab-general" },
+    { value: "models", title: t("settings.categories.models"), testID: "settings-tab-models" },
+    { value: "tools", title: t("settings.categories.tools"), testID: "settings-tab-tools" },
+    { value: "network", title: t("settings.categories.network"), testID: "settings-tab-network" },
+    { value: "about", title: t("settings.categories.about"), testID: "settings-tab-about" },
+  ];
+
+  const showCategory = (target: Exclude<SettingsCategory, "all">) =>
+    category() === "all" || category() === target;
+
   return (
-    <PageScroll bottomClass="pb-6">
-      <View class="gap-6" style={reveal.style}>
-        <SettingGroup label={t("settings.interface.title")}>
-          <SettingRow title={t("settings.appearance.title")} description={t("settings.appearance.description")}>
-            <ChoiceGroup
-              label={t("settings.appearance.title")}
-              value={appearance()}
-              options={appearanceOptions()}
-              onChange={(next) => applyAppearance(next as Appearance)}
-            />
-          </SettingRow>
-          <SettingRow title={t("settings.language.title")} description={t("settings.language.description")}>
-            <View class="w-36">
-              <SelectField
-                accessibilityLabel={t("settings.language.field")}
-                testID="settings-language"
-                value={localePreference()}
-                items={languageItems()}
-                onChange={(value) => chooseLocale(value === "system" ? null : value)}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.startup.title")}>
-          <SettingRow
-            title={t("settings.autostart.title")}
-            description={isDev() ? t("settings.autostart.devDescription") : t("settings.autostart.description")}
-            status={autostartApprovalPending() && !autostart() ? t("settings.autostart.approvalHint") : undefined}
-            statusTone="warning"
-          >
-            <Switch
-              checked={autostart()}
-              testID="settings-autostart"
-              label={t("settings.autostart.title")}
-              disabled={busy() || autostart.loading() || isDev()}
-              onChange={({ checked }) => toggleAutostart(checked)}
-            />
-          </SettingRow>
-          <SettingRow title={t("settings.silentStart.title")} description={t("settings.silentStart.description")}>
-            <Switch
-              checked={desktop().silentStart}
-              testID="settings-silent-start"
-              label={t("settings.silentStart.title")}
-              disabled={busy() || desktop.loading()}
-              onChange={({ checked }) => toggleSilentStart(checked)}
-            />
-          </SettingRow>
-          <If when={current().platform === "macos"}>
-            <SettingRow title={t("settings.dock.title")} description={t("settings.dock.description")}>
-              <Switch
-                checked={desktop().showDockIcon}
-                testID="settings-dock"
-                label={t("settings.dock.title")}
-                disabled={busy() || desktop.loading()}
-                onChange={({ checked }) => toggleDock(checked)}
-              />
-            </SettingRow>
-          </If>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.models.title")}>
-          <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
-            <View class="w-28">
-              <SelectField
-                accessibilityLabel={t("settings.models.defaultContext")}
-                testID="settings-default-context"
-                value={modelSettings().defaultContext}
-                items={contextItems()}
-                disabled={busy() || models.loading()}
-                onChange={chooseDefaultContext}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.autoReview.title")}>
-          <SettingRow
-            title={t("settings.autoReview.model")}
-            description={t("settings.autoReview.modelHint")}
-            status={autoReviewSelect().status.text}
-            statusTone={autoReviewSelect().status.tone}
-          >
-            <View class="w-56">
-              <SelectField
-                accessibilityLabel={t("settings.autoReview.model")}
-                testID="settings-auto-review-model"
-                value={autoReviewSelect().value}
-                items={autoReviewSelect().items}
-                disabled={busy() || models.loading()}
-                onChange={chooseAutoReviewModel}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.commitMessage.title")}>
-          <SettingRow
-            title={t("settings.commitMessage.model")}
-            description={t("settings.commitMessage.modelHint")}
-            status={commitMessageSelect().status.text}
-            statusTone={commitMessageSelect().status.tone}
-          >
-            <View class="w-56">
-              <SelectField
-                accessibilityLabel={t("settings.commitMessage.model")}
-                testID="settings-commit-message-model"
-                value={commitMessageSelect().value}
-                items={commitMessageSelect().items}
-                disabled={busy() || models.loading()}
-                onChange={chooseCommitMessageModel}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.port.title")} detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}>
-          <SettingRow
-            title={t("settings.port.field")}
-            description={t("settings.port.description")}
-            status={portInvalid() ? t("settings.port.invalid") : portNotice()}
-            statusTone={portInvalid() ? "destructive" : "muted"}
-          >
-            <View class="w-24">
-              <NumberField
-                accessibilityLabel={t("settings.port.title")}
-                testID="settings-port"
-                value={portText()}
-                placeholder="0"
-                invalid={portInvalid()}
-                disabled={busy()}
-                onChange={(value) => {
-                  portNotice.set("");
-                  portDraft.set(value);
-                }}
-              />
-            </View>
-            <Button
-              label={t("settings.port.save")}
-              variant="primary"
-              size="sm"
-              loading={busy()}
-              disabled={!portEdited() || portInvalid()}
-              onPress={savePort}
-            />
-          </SettingRow>
-        </SettingGroup>
-
-        <SettingGroup
-          label={t("settings.calls.title")}
-          detail={t("settings.calls.count", {
-            calls: log().storage.callCount,
-            requests: log().storage.requestCount,
-            chunks: log().storage.chunkCount,
-          })}
-        >
-          <SettingRow title={t("settings.calls.detailed")} description={t("settings.calls.detailedHint")}>
-            <Switch
-              checked={log().detailed}
-              label={t("settings.calls.detailed")}
-              disabled={busy() || calls.loading()}
-              onChange={({ checked }) => toggleDetailed(checked)}
-            />
-          </SettingRow>
-          <SettingRow title={t("settings.calls.cleanup")} description={t("settings.calls.retention")} status={callsNotice()} statusTone="muted">
-            <Button
-              label={t("settings.calls.clearDetails")}
-              size="sm"
-              disabled={busy() || calls.loading() || (log().storage.requestCount === 0 && log().storage.chunkCount === 0)}
-              onPress={() => confirmClear.set("details")}
-            />
-            <Button
-              label={t("settings.calls.clearAll")}
-              size="sm"
-              disabled={busy() || calls.loading() || log().storage.callCount === 0}
-              onPress={() => confirmClear.set("all")}
-            />
-          </SettingRow>
-          <If when={log().degraded}>
-            <Text role="alert" class="pb-2.5 text-xs text-warning">{t("settings.calls.degraded")}</Text>
-          </If>
-        </SettingGroup>
-
-        <AskQuestionSettings
-          value={() => modelSettings().askQuestion}
-          disabled={() => busy() || models.loading()}
-          onChange={saveAskQuestion}
-        />
-
-        <If when={props.webTools !== undefined}>
-          <WebToolsSettings
-            state={() => webTools() ?? defaultWebToolsState}
-            loading={() => webTools.loading()}
-            busy={busy}
-            callableModels={callableChatModels}
-            onSave={saveWebTools}
+    <View class="min-h-0 flex-1">
+      <View class="shrink-0 border-b border-border/60 px-5 pb-3 pt-0.5">
+        <View class="w-full max-w-[820px]">
+          <Tabs
+            label={t("settings.categories.label")}
+            value={category()}
+            items={categoryItems()}
+            onChange={(value) => category.set(value as SettingsCategory)}
           />
-        </If>
-
-        <If when={props.imageGen !== undefined}>
-          <ImageGenSettings
-            state={() => imageGen() ?? defaultImageGenState}
-            loading={() => imageGen.loading()}
-            busy={busy}
-            callableProviders={callableProviders}
-            providersLoaded={() => !providers.loading()}
-            magpieImages={magpieImageSource}
-            onSave={saveImageGen}
-          />
-        </If>
-
-        <SettingGroup
-          label={t("settings.updates.title")}
-          trailing={
-            <If when={updateState().update !== null || updateState().status === "failed"}>
-              <StatusBadge
-                label={updateState().update ? updateState().update!.version : t("settings.updates.failedShort")}
-                tone={updateState().status === "failed" ? "warning" : "success"}
-              />
-            </If>
-          }
-        >
-          <SettingRow
-            title={t("settings.updates.current", { version: version() })}
-            description={
-              updateState().status === "idle" && hasCheckedUpdates()
-                ? t("settings.updates.upToDate")
-                : t("settings.updates.description")
-            }
-          >
-            <Button
-              label={updateBusy() ? t("settings.updates.checking") : t("settings.updates.check")}
-              testID="settings-check-update"
-              size="sm"
-              loading={updateBusy()}
-              disabled={updateBusy()}
-              onPress={() => void checkForUpdates()}
-            />
-          </SettingRow>
-          <SettingRow
-            title={t("settings.updates.autoCheckTitle")}
-            description={t("settings.updates.autoCheckDescription")}
-          >
-            <Switch
-              checked={autoUpdateCheck()}
-              testID="settings-auto-update"
-              label={t("settings.updates.autoCheckTitle")}
-              onChange={({ checked }) => setAutoUpdateCheck(checked)}
-            />
-          </SettingRow>
-          <If when={updateState().update !== null && (updateState().status === "available" || updateState().status === "downloading" || updateState().status === "ready")}>
-            <View class="gap-1 py-2.5">
-              <Text class="text-sm text-foreground">
-                {t("settings.updates.available", { version: updateState().update?.version ?? "" })}
-              </Text>
-              <If when={updateState().update?.shell}>
-                <Text class="text-xs text-muted-foreground">{t("settings.updates.shell")}</Text>
-              </If>
-              <If when={updateState().status === "downloading"}>
-                <Text class="text-xs text-muted-foreground">
-                  {t("settings.updates.downloading", {
-                    received: String(updateState().received),
-                    total: updateState().total == null ? "?" : String(updateState().total),
-                  })}
-                </Text>
-              </If>
-              <If when={updateState().status === "ready"}>
-                <Text class="text-xs text-success">{t("settings.updates.ready")}</Text>
-              </If>
-              <View class="flex-row items-center gap-2 pt-1">
-                <Button
-                  label={t("settings.updates.install")}
-                  variant="primary"
-                  size="sm"
-                  testID="settings-install-update"
-                  disabled={!updateState().update?.canInstall || updateBusy() || updateState().status === "ready"}
-                  onPress={() => void installUpdate()}
-                />
-                <If when={!updateState().update?.canInstall}>
-                  <Button
-                    label={t("settings.updates.open")}
-                    size="sm"
-                    onPress={() => void openReleasePage()}
-                  />
-                </If>
-                <Button
-                  label={t("settings.updates.viewNotes")}
-                  size="sm"
-                  testID="settings-view-update"
-                  onPress={openUpdateDialog}
-                />
-              </View>
-              <If when={!updateState().update?.canInstall}>
-                <Text class="text-xs text-muted-foreground">{t("settings.updates.unavailable")}</Text>
-              </If>
-            </View>
-          </If>
-          <If when={updateState().status === "failed"}>
-            <Text role="alert" class="pb-2.5 text-xs text-destructive">
-              {t("settings.updates.failed", { message: updateState().error })}
-            </Text>
-          </If>
-        </SettingGroup>
-
-        <If when={capture !== null}>
-          <SettingGroup label={t("settings.debug.title")}>
-            <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
-              <Switch
-                checked={captureEnabled()}
-                testID="settings-capture"
-                label={t("settings.debug.capture_enabled")}
-                disabled={busy()}
-                onChange={({ checked }) => toggleCapture(checked)}
-              />
-            </SettingRow>
-            <SettingRow title={t("settings.debug.open_debugger")}>
-              <Button
-                label={t("settings.debug.open_debugger")}
-                size="sm"
-                testID="settings-open-debugger"
-                disabled={busy() || !captureEnabled()}
-                onPress={() => void openDebugger()}
-              />
-            </SettingRow>
-            <SettingRow title={t("settings.debug.clear_captures")}>
-              <Button
-                label={t("settings.debug.clear_captures")}
-                size="sm"
-                testID="settings-clear-captures"
-                disabled={busy()}
-                onPress={() => confirmClear.set("captures")}
-              />
-            </SettingRow>
-          </SettingGroup>
-        </If>
-
-        <SettingGroup label={t("settings.about.title")} trailing={<StatusBadge label={current().platform} tone="neutral" />}>
-          <SettingRow title={t("settings.about.dataDir")} description={current().dataDir || t("calls.none")} descriptionClass="font-mono" status={aboutNotice()} statusTone="muted">
-            <Button label={t("settings.about.copy")} size="sm" disabled={!current().dataDir} onPress={() => void copyDataDir()} />
-          </SettingRow>
-          <Text class="pb-3 text-xs text-muted-foreground">{t("settings.about.body")}</Text>
-        </SettingGroup>
-
-        <If when={error()}>
-          <Text role="alert" class="px-4 text-sm text-warning">{error()}</Text>
-        </If>
+        </View>
       </View>
 
-      <Dialog
-        open={confirmClear() === "details"}
-        title={t("settings.dialog.details.title")}
-        description={t("settings.dialog.details.body")}
-        cancelLabel={t("common.cancel")}
-        confirmLabel={t("settings.dialog.details.confirm")}
-        onCancel={() => confirmClear.set(null)}
-        onConfirm={() => clear("details")}
-      />
-      <Dialog
-        open={confirmClear() === "all"}
-        title={t("settings.dialog.all.title")}
-        description={t("settings.dialog.all.body")}
-        cancelLabel={t("common.cancel")}
-        confirmLabel={t("settings.dialog.all.confirm")}
-        onCancel={() => confirmClear.set(null)}
-        onConfirm={() => clear("all")}
-      />
-      <Dialog
-        open={confirmClear() === "captures"}
-        title={t("settings.debug.clear_captures_confirm")}
-        cancelLabel={t("common.cancel")}
-        confirmLabel={t("settings.debug.clear_captures")}
-        onCancel={() => confirmClear.set(null)}
-        onConfirm={clearCaptures}
-      />
-    </PageScroll>
+      <PageScroll contentClass="px-5" bottomClass="pb-8">
+        <View class="w-full max-w-[820px] gap-6 pt-4" style={reveal.style}>
+          <If when={showCategory("general")}>
+            <SettingGroup label={t("settings.interface.title")} icon="settings">
+              <SettingRow title={t("settings.appearance.title")} description={t("settings.appearance.description")}>
+                <ChoiceGroup
+                  label={t("settings.appearance.title")}
+                  value={appearance()}
+                  options={appearanceOptions()}
+                  onChange={(next) => applyAppearance(next as Appearance)}
+                />
+              </SettingRow>
+              <SettingRow title={t("settings.language.title")} description={t("settings.language.description")} divided>
+                <View class="w-36">
+                  <SelectField
+                    accessibilityLabel={t("settings.language.field")}
+                    testID="settings-language"
+                    value={localePreference()}
+                    items={languageItems()}
+                    onChange={(value) => chooseLocale(value === "system" ? null : value)}
+                  />
+                </View>
+              </SettingRow>
+            </SettingGroup>
+
+            <SettingGroup label={t("settings.startup.title")} icon="cursor">
+              <SettingRow
+                title={t("settings.autostart.title")}
+                description={isDev() ? t("settings.autostart.devDescription") : t("settings.autostart.description")}
+                status={autostartApprovalPending() && !autostart() ? t("settings.autostart.approvalHint") : undefined}
+                statusTone="warning"
+              >
+                <Switch
+                  checked={autostart()}
+                  testID="settings-autostart"
+                  label={t("settings.autostart.title")}
+                  disabled={busy() || autostart.loading() || isDev()}
+                  onChange={({ checked }) => toggleAutostart(checked)}
+                />
+              </SettingRow>
+              <SettingRow title={t("settings.silentStart.title")} description={t("settings.silentStart.description")} divided>
+                <Switch
+                  checked={desktop().silentStart}
+                  testID="settings-silent-start"
+                  label={t("settings.silentStart.title")}
+                  disabled={busy() || desktop.loading()}
+                  onChange={({ checked }) => toggleSilentStart(checked)}
+                />
+              </SettingRow>
+              <If when={current().platform === "macos"}>
+                <SettingRow title={t("settings.dock.title")} description={t("settings.dock.description")} divided>
+                  <Switch
+                    checked={desktop().showDockIcon}
+                    testID="settings-dock"
+                    label={t("settings.dock.title")}
+                    disabled={busy() || desktop.loading()}
+                    onChange={({ checked }) => toggleDock(checked)}
+                  />
+                </SettingRow>
+              </If>
+            </SettingGroup>
+          </If>
+
+          <If when={showCategory("models")}>
+            <SettingGroup label={t("settings.models.title")} icon="layers">
+              <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
+                <View class="w-28">
+                  <SelectField
+                    accessibilityLabel={t("settings.models.defaultContext")}
+                    testID="settings-default-context"
+                    value={modelSettings().defaultContext}
+                    items={contextItems()}
+                    disabled={busy() || models.loading()}
+                    onChange={chooseDefaultContext}
+                  />
+                </View>
+              </SettingRow>
+            </SettingGroup>
+
+            <SettingGroup label={t("settings.autoReview.title")} icon="zap">
+              <SettingRow
+                title={t("settings.autoReview.model")}
+                description={t("settings.autoReview.modelHint")}
+                indicator={modelIndicator(modelSettings().autoReviewModel ?? null, autoReviewSelect().status.tone)}
+                status={autoReviewSelect().status.text}
+                statusTone={autoReviewSelect().status.tone}
+              >
+                <View class="w-60">
+                  <SelectField
+                    accessibilityLabel={t("settings.autoReview.model")}
+                    testID="settings-auto-review-model"
+                    value={autoReviewSelect().value}
+                    items={autoReviewSelect().items}
+                    disabled={busy() || models.loading()}
+                    onChange={chooseAutoReviewModel}
+                  />
+                </View>
+              </SettingRow>
+            </SettingGroup>
+
+            <SettingGroup label={t("settings.commitMessage.title")} icon="pencil">
+              <SettingRow
+                title={t("settings.commitMessage.model")}
+                description={t("settings.commitMessage.modelHint")}
+                indicator={modelIndicator(modelSettings().commitMessageModel ?? null, commitMessageSelect().status.tone)}
+                status={commitMessageSelect().status.text}
+                statusTone={commitMessageSelect().status.tone}
+              >
+                <View class="w-60">
+                  <SelectField
+                    accessibilityLabel={t("settings.commitMessage.model")}
+                    testID="settings-commit-message-model"
+                    value={commitMessageSelect().value}
+                    items={commitMessageSelect().items}
+                    disabled={busy() || models.loading()}
+                    onChange={chooseCommitMessageModel}
+                  />
+                </View>
+              </SettingRow>
+            </SettingGroup>
+
+            <AskQuestionSettings
+              value={() => modelSettings().askQuestion}
+              disabled={() => busy() || models.loading()}
+              onChange={saveAskQuestion}
+            />
+          </If>
+
+          <If when={showCategory("tools")}>
+            <If when={props.webTools !== undefined}>
+              <WebToolsSettings
+                state={() => webTools() ?? defaultWebToolsState}
+                loading={() => webTools.loading()}
+                busy={busy}
+                callableModels={callableChatModels}
+                onSave={saveWebTools}
+              />
+            </If>
+
+            <If when={props.imageGen !== undefined}>
+              <ImageGenSettings
+                state={() => imageGen() ?? defaultImageGenState}
+                loading={() => imageGen.loading()}
+                busy={busy}
+                callableProviders={callableProviders}
+                providersLoaded={() => !providers.loading()}
+                magpieImages={magpieImageSource}
+                onSave={saveImageGen}
+              />
+            </If>
+          </If>
+
+          <If when={showCategory("network")}>
+            <SettingGroup
+              label={t("settings.port.title")}
+              icon="settings"
+              detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}
+            >
+              <SettingRow
+                title={t("settings.port.field")}
+                description={t("settings.port.description")}
+                status={portInvalid() ? t("settings.port.invalid") : portNotice()}
+                statusTone={portInvalid() ? "destructive" : "muted"}
+              >
+                <View class="w-24">
+                  <NumberField
+                    accessibilityLabel={t("settings.port.title")}
+                    testID="settings-port"
+                    value={portText()}
+                    placeholder="0"
+                    invalid={portInvalid()}
+                    disabled={busy()}
+                    onChange={(value) => {
+                      portNotice.set("");
+                      portDraft.set(value);
+                    }}
+                  />
+                </View>
+                <Button
+                  label={t("settings.port.save")}
+                  variant="primary"
+                  size="sm"
+                  loading={busy()}
+                  disabled={!portEdited() || portInvalid()}
+                  onPress={savePort}
+                />
+              </SettingRow>
+            </SettingGroup>
+
+            <SettingGroup
+              label={t("settings.calls.title")}
+              icon="list"
+              detail={t("settings.calls.count", {
+                calls: log().storage.callCount,
+                requests: log().storage.requestCount,
+                chunks: log().storage.chunkCount,
+              })}
+            >
+              <SettingRow title={t("settings.calls.detailed")} description={t("settings.calls.detailedHint")}>
+                <Switch
+                  checked={log().detailed}
+                  label={t("settings.calls.detailed")}
+                  disabled={busy() || calls.loading()}
+                  onChange={({ checked }) => toggleDetailed(checked)}
+                />
+              </SettingRow>
+              <SettingRow title={t("settings.calls.cleanup")} description={t("settings.calls.retention")} divided status={callsNotice()} statusTone="muted">
+                <Button
+                  label={t("settings.calls.clearDetails")}
+                  size="sm"
+                  disabled={busy() || calls.loading() || (log().storage.requestCount === 0 && log().storage.chunkCount === 0)}
+                  onPress={() => confirmClear.set("details")}
+                />
+                <Button
+                  label={t("settings.calls.clearAll")}
+                  size="sm"
+                  disabled={busy() || calls.loading() || log().storage.callCount === 0}
+                  onPress={() => confirmClear.set("all")}
+                />
+              </SettingRow>
+              <If when={log().degraded}>
+                <View class="border-t border-border/55 py-2.5">
+                  <Text role="alert" class="text-xs text-warning">{t("settings.calls.degraded")}</Text>
+                </View>
+              </If>
+            </SettingGroup>
+
+            <If when={capture !== null}>
+              <SettingGroup label={t("settings.debug.title")} icon="search">
+                <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
+                  <Switch
+                    checked={captureEnabled()}
+                    testID="settings-capture"
+                    label={t("settings.debug.capture_enabled")}
+                    disabled={busy()}
+                    onChange={({ checked }) => toggleCapture(checked)}
+                  />
+                </SettingRow>
+                <SettingRow title={t("settings.debug.open_debugger")} divided>
+                  <Button
+                    label={t("settings.debug.open_debugger")}
+                    size="sm"
+                    testID="settings-open-debugger"
+                    disabled={busy() || !captureEnabled()}
+                    onPress={() => void openDebugger()}
+                  />
+                </SettingRow>
+                <SettingRow title={t("settings.debug.clear_captures")} divided>
+                  <Button
+                    label={t("settings.debug.clear_captures")}
+                    size="sm"
+                    testID="settings-clear-captures"
+                    disabled={busy()}
+                    onPress={() => confirmClear.set("captures")}
+                  />
+                </SettingRow>
+              </SettingGroup>
+            </If>
+          </If>
+
+          <If when={showCategory("about")}>
+            <SettingGroup
+              label={t("settings.updates.title")}
+              icon="refresh"
+              trailing={
+                <If when={updateState().update !== null || updateState().status === "failed"}>
+                  <StatusBadge
+                    label={updateState().update ? updateState().update!.version : t("settings.updates.failedShort")}
+                    tone={updateState().status === "failed" ? "warning" : "success"}
+                  />
+                </If>
+              }
+            >
+              <SettingRow
+                title={t("settings.updates.current", { version: version() })}
+                description={
+                  updateState().status === "idle" && hasCheckedUpdates()
+                    ? t("settings.updates.upToDate")
+                    : t("settings.updates.description")
+                }
+              >
+                <Button
+                  label={updateBusy() ? t("settings.updates.checking") : t("settings.updates.check")}
+                  testID="settings-check-update"
+                  size="sm"
+                  loading={updateBusy()}
+                  disabled={updateBusy()}
+                  onPress={() => void checkForUpdates()}
+                />
+              </SettingRow>
+              <SettingRow
+                title={t("settings.updates.autoCheckTitle")}
+                description={t("settings.updates.autoCheckDescription")}
+                divided
+              >
+                <Switch
+                  checked={autoUpdateCheck()}
+                  testID="settings-auto-update"
+                  label={t("settings.updates.autoCheckTitle")}
+                  onChange={({ checked }) => setAutoUpdateCheck(checked)}
+                />
+              </SettingRow>
+              <If when={updateState().update !== null && (updateState().status === "available" || updateState().status === "downloading" || updateState().status === "ready")}>
+                <View class="gap-1.5 border-t border-border/55 py-3">
+                  <Text class="text-sm font-medium text-foreground">
+                    {t("settings.updates.available", { version: updateState().update?.version ?? "" })}
+                  </Text>
+                  <If when={updateState().update?.shell}>
+                    <Text class="text-xs text-muted-foreground">{t("settings.updates.shell")}</Text>
+                  </If>
+                  <If when={updateState().status === "downloading"}>
+                    <Text class="text-xs tabular-nums text-muted-foreground">
+                      {t("settings.updates.downloading", {
+                        received: String(updateState().received),
+                        total: updateState().total == null ? "?" : String(updateState().total),
+                      })}
+                    </Text>
+                  </If>
+                  <If when={updateState().status === "ready"}>
+                    <Text class="text-xs text-success">{t("settings.updates.ready")}</Text>
+                  </If>
+                  <View class="flex-row items-center gap-2 pt-1">
+                    <Button
+                      label={t("settings.updates.install")}
+                      variant="primary"
+                      size="sm"
+                      testID="settings-install-update"
+                      disabled={!updateState().update?.canInstall || updateBusy() || updateState().status === "ready"}
+                      onPress={() => void installUpdate()}
+                    />
+                    <If when={!updateState().update?.canInstall}>
+                      <Button
+                        label={t("settings.updates.open")}
+                        size="sm"
+                        onPress={() => void openReleasePage()}
+                      />
+                    </If>
+                    <Button
+                      label={t("settings.updates.viewNotes")}
+                      size="sm"
+                      testID="settings-view-update"
+                      onPress={openUpdateDialog}
+                    />
+                  </View>
+                  <If when={!updateState().update?.canInstall}>
+                    <Text class="text-xs text-muted-foreground">{t("settings.updates.unavailable")}</Text>
+                  </If>
+                </View>
+              </If>
+              <If when={updateState().status === "failed"}>
+                <View class="border-t border-border/55 py-2.5">
+                  <Text role="alert" class="text-xs text-destructive">
+                    {t("settings.updates.failed", { message: updateState().error })}
+                  </Text>
+                </View>
+              </If>
+            </SettingGroup>
+
+            <SettingGroup label={t("settings.about.title")} icon="info" trailing={<StatusBadge label={current().platform} tone="neutral" />}>
+              <SettingRow title={t("settings.about.dataDir")} description={current().dataDir || t("calls.none")} descriptionClass="font-mono" status={aboutNotice()} statusTone="muted">
+                <Button label={t("settings.about.copy")} size="sm" disabled={!current().dataDir} onPress={() => void copyDataDir()} />
+              </SettingRow>
+              <View class="border-t border-border/55 py-3">
+                <Text class="text-xs leading-relaxed text-muted-foreground">{t("settings.about.body")}</Text>
+              </View>
+            </SettingGroup>
+          </If>
+
+          <If when={error()}>
+            <Text role="alert" class="px-1 text-sm text-warning">{error()}</Text>
+          </If>
+        </View>
+
+        <Dialog
+          open={confirmClear() === "details"}
+          title={t("settings.dialog.details.title")}
+          description={t("settings.dialog.details.body")}
+          cancelLabel={t("common.cancel")}
+          confirmLabel={t("settings.dialog.details.confirm")}
+          onCancel={() => confirmClear.set(null)}
+          onConfirm={() => clear("details")}
+        />
+        <Dialog
+          open={confirmClear() === "all"}
+          title={t("settings.dialog.all.title")}
+          description={t("settings.dialog.all.body")}
+          cancelLabel={t("common.cancel")}
+          confirmLabel={t("settings.dialog.all.confirm")}
+          onCancel={() => confirmClear.set(null)}
+          onConfirm={() => clear("all")}
+        />
+        <Dialog
+          open={confirmClear() === "captures"}
+          title={t("settings.debug.clear_captures_confirm")}
+          cancelLabel={t("common.cancel")}
+          confirmLabel={t("settings.debug.clear_captures")}
+          onCancel={() => confirmClear.set(null)}
+          onConfirm={clearCaptures}
+        />
+      </PageScroll>
+    </View>
   );
 }

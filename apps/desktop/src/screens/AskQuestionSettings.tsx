@@ -107,11 +107,11 @@ export function AskQuestionSettings(props: {
 
   return (
     <>
-      <SettingGroup label={t("settings.askQuestion.title")} detail={summary()}>
-        <View class="gap-2 py-2.5">
+      <SettingGroup label={t("settings.askQuestion.title")} icon="info" detail={summary()}>
+        <View class="gap-2.5 py-3.5">
           <View class="gap-1">
-            <Text class="text-sm text-foreground">{t("settings.askQuestion.modes")}</Text>
-            <Text class="text-xs text-muted-foreground">{t("settings.askQuestion.modesHint")}</Text>
+            <Text class="text-sm font-medium text-foreground">{t("settings.askQuestion.modes")}</Text>
+            <Text class="text-xs leading-relaxed text-muted-foreground">{t("settings.askQuestion.modesHint")}</Text>
           </View>
           <View class="flex-row flex-wrap gap-1.5">
             {MODE_ORDER.map((mode) => (
@@ -149,6 +149,7 @@ export function AskQuestionSettings(props: {
           <SettingRow
             title={t("settings.askQuestion.antiToolDescription")}
             description={t("settings.askQuestion.antiToolDescriptionHint")}
+            divided
           >
             <Switch
               checked={current().antiToolDescription}
@@ -164,6 +165,7 @@ export function AskQuestionSettings(props: {
           <SettingRow
             title={t("settings.askQuestion.antiUserRule")}
             description={t("settings.askQuestion.antiUserRuleHint")}
+            divided
           >
             <Switch
               checked={current().antiUserRule}
@@ -179,6 +181,7 @@ export function AskQuestionSettings(props: {
           <SettingRow
             title={t("settings.askQuestion.antiSystemReminder")}
             description={t("settings.askQuestion.antiSystemReminderHint")}
+            divided
           >
             <Switch
               checked={current().antiSystemReminder}
@@ -192,6 +195,7 @@ export function AskQuestionSettings(props: {
           <SettingRow
             title={t("settings.askQuestion.autoRejectFirst")}
             description={t("settings.askQuestion.autoRejectFirstHint")}
+            divided
           >
             <Switch
               checked={current().autoRejectFirst}

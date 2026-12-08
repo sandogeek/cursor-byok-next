@@ -487,6 +487,14 @@ tray:
   tooltipUpdate: "Cursor-BYOK-Next — 有新版本 %{version}"
   updateAvailable: "发现新版本 v%{version}…"
 settings:
+  categories:
+    label: 设置分类
+    all: 全部
+    general: 常规
+    models: 模型
+    tools: 工具
+    network: 网络与数据
+    about: 关于
   port:
     title: 代理端口
     field: 本地端口

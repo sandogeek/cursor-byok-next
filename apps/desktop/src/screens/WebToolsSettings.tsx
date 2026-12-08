@@ -400,10 +400,11 @@ export function WebToolsSettings(props: {
 
   return (
     <>
-      <SettingGroup label={t("settings.webTools.title")}>
+      <SettingGroup label={t("settings.webTools.title")} icon="search">
         <SettingRow
           title={t("settings.webTools.search.title")}
           description={searchSummary()}
+          indicator={props.state().searchMode === "local" ? "active" : "off"}
           status={notice()}
           statusTone="muted"
         >
@@ -428,6 +429,8 @@ export function WebToolsSettings(props: {
         <SettingRow
           title={t("settings.webTools.fetch.title")}
           description={fetchSummary()}
+          indicator={props.state().fetchMode === "local" ? "active" : "off"}
+          divided
         >
           <View class="w-32">
             <SelectField

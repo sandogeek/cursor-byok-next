@@ -2950,3 +2950,31 @@ test("Local Magpie 未启用或无图像模型时不显示快捷生图选择器"
   await app.waitUntil(() => app.texts().includes("图片生成"));
   expect(app.shows("id:settings-image-gen-magpie-model")).toBe(false);
 });
+
+test("系统设置顶部分类标签可按分类筛选并在切回全部时恢复", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("Auto-Review"));
+  expect(app.accessibility("id:settings-tab-all")?.selected).toBe(true);
+  expect(app.texts()).toContain("界面");
+  expect(app.texts()).toContain("联网工具");
+
+  await app.press("id:settings-tab-tools");
+  expect(app.accessibility("id:settings-tab-tools")?.selected).toBe(true);
+  expect(app.texts()).toContain("联网工具");
+  expect(app.texts()).toContain("图片生成");
+  expect(app.texts()).not.toContain("Auto-Review");
+  expect(app.texts()).not.toContain("界面");
+
+  await app.press("id:settings-tab-models");
+  expect(app.accessibility("id:settings-tab-models")?.selected).toBe(true);
+  expect(app.texts()).toContain("Auto-Review");
+  expect(app.texts()).toContain("Commit Message");
+  expect(app.texts()).not.toContain("联网工具");
+
+  await app.press("id:settings-tab-all");
+  expect(app.accessibility("id:settings-tab-all")?.selected).toBe(true);
+  expect(app.texts()).toContain("界面");
+  expect(app.texts()).toContain("Auto-Review");
+  expect(app.texts()).toContain("联网工具");
+});

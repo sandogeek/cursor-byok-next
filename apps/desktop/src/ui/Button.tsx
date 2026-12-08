@@ -27,7 +27,7 @@ export function Button(props: ButtonProps) {
       tooltip={props.tooltip}
       testID={props.testID}
       onPress={props.onPress}
-      class={`min-h-8 min-w-0 shrink flex-row items-center justify-center gap-2 rounded-(--radius) px-3 text-sm ${controlMotion} active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100 ${variant() === "primary" ? "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-active" : variant() === "ghost" ? "bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground active:bg-accent" : "border border-border bg-card text-card-foreground hover:bg-muted active:bg-secondary"}`}
+      class={`min-h-8 min-w-0 shrink flex-row items-center justify-center gap-2 rounded-(--radius) px-3 text-sm ${controlMotion} active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100 ${variant() === "primary" ? "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-active" : variant() === "ghost" ? "bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground active:bg-accent" : "border border-input bg-secondary/45 text-foreground hover:bg-secondary/80 active:bg-secondary"}`}
     >
       {props.children ?? <Text class={`min-w-0 truncate ${props.size === "sm" ? "text-xs" : "text-sm"}`}>{props.loading ? t("common.loading") : props.label}</Text>}
     </BaseButton>

@@ -487,6 +487,14 @@ tray:
   tooltipUpdate: "Cursor-BYOK-Next — Update %{version} available"
   updateAvailable: "Update available (v%{version})…"
 settings:
+  categories:
+    label: Settings categories
+    all: All
+    general: General
+    models: Models
+    tools: Tools
+    network: Network & data
+    about: About
   port:
     title: Proxy port
     field: Local port
