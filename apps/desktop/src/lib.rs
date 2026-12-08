@@ -458,6 +458,13 @@ impl Desktop {
         *inner.applied.lock() = Some(appearance);
         Ok(())
     }
+
+    /// Opens the native folder picker and returns the chosen path, or `null`
+    /// when the user cancels or the platform does not support it.
+    pub async fn pick_directory(this: Instance<Self>) -> Option<String> {
+        let _ = this;
+        desktop::pick_directory().await
+    }
 }
 
 /// Whether the system trusts the local CA.

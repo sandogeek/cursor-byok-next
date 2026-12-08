@@ -115,6 +115,7 @@ function ProviderRow(props: {
 
 export function Providers(props: {
   catalog: CustomProvidersCatalog;
+  pickDirectory: () => Promise<string | null>;
   takeover: TakeoverController;
   selectedId: () => string | null;
   onSelectId: (id: string | null) => void;
@@ -388,6 +389,7 @@ export function Providers(props: {
           provider={() => selectedProvider()}
           catalog={props.catalog}
           masked={() => masked()}
+          pickDirectory={props.pickDirectory}
           onSnapshot={applySnapshot}
           onClose={() => props.onSelectId(null)}
         />

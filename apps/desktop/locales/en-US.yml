@@ -11,6 +11,7 @@ common:
   clipboardRefused: The system refused to write to the clipboard
   show: Show
   hide: Hide
+  browse: Browse
   yes: Yes
   no: No
 
@@ -216,13 +217,13 @@ providers:
     syncNow: Sync now
     notSyncedYet: Waiting to sync
     errorShort: Sync error
-    configDir: Magpie config dir (optional)
+    configDir: Config directory
     configDirPlaceholder: Leave blank to auto-detect ~/.config/magpie
-    cacheDir: Magpie cache dir (optional)
+    cacheDir: Cache directory
     cacheDirPlaceholder: Leave blank to auto-detect ~/.cache/magpie
+    browseConfigDir: Choose config directory
+    browseCacheDir: Choose cache directory
     gatewayUrl: Local gateway URL
-    monitoredConfigDir: Config directory
-    monitoredCacheDir: Cache directory
     lastSynced: Last synced
     modelsHint: Models are synced live into memory from local Magpie and cannot be edited, toggled, or removed.
     deleteBody: Removes the sync connection to local Magpie without changing Magpie's own files.

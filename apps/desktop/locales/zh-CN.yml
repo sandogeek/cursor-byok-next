@@ -11,6 +11,7 @@ common:
   clipboardRefused: 系统拒绝写入剪贴板
   show: 显示
   hide: 隐藏
+  browse: 浏览
   yes: 是
   no: 否
 
@@ -216,13 +217,13 @@ providers:
     syncNow: 立即同步
     notSyncedYet: 等待同步
     errorShort: 同步异常
-    configDir: Magpie 配置目录（可选）
+    configDir: 配置目录
     configDirPlaceholder: 留空自动检测 ~/.config/magpie
-    cacheDir: Magpie 缓存目录（可选）
+    cacheDir: 缓存目录
     cacheDirPlaceholder: 留空自动检测 ~/.cache/magpie
+    browseConfigDir: 选择配置目录
+    browseCacheDir: 选择缓存目录
     gatewayUrl: 本地网关地址
-    monitoredConfigDir: 监控配置目录
-    monitoredCacheDir: 监控缓存目录
     lastSynced: 最近同步
     modelsHint: 模型由本地 Magpie 实时同步到内存，不支持修改、开关或删除。
     deleteBody: 将移除对本地 Magpie 的同步接入，不会修改或删除 Magpie 本身的配置。

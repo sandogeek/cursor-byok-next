@@ -16,7 +16,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { GroupHeading } from "../ui/GroupHeading";
 import { Dialog } from "../ui/Dialog";
-import { Field, SearchField } from "../ui/Field";
+import { Field, SearchField, DirField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { ContextMenu, MenuItem, MenuSeparator } from "../ui/Menu";
 import { NumberField } from "../ui/NumberField";
@@ -306,6 +306,8 @@ export function ProviderDetail(props: {
   masked: () => boolean;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
   onClose: () => void;
+  /** Opens the native folder picker; `null` when the user cancels. */
+  pickDirectory: () => Promise<string | null>;
   /** A counter the host dialog bumps when its close control is pressed. The
    * dirty check runs through the same path as closing the detail. */
   closeTick?: () => number;
@@ -512,6 +514,14 @@ export function ProviderDetail(props: {
     } finally {
       syncingMagpie.set(false);
     }
+  };
+
+  const browseDir = async (which: "config" | "cache") => {
+    const dir = await props.pickDirectory();
+    if (!dir) return;
+    if (which === "config") magpieConfigDir.set(dir);
+    else magpieCacheDir.set(dir);
+    saved.set(false);
   };
 
   const requestClose = () => {
@@ -890,22 +900,36 @@ export function ProviderDetail(props: {
                   {props.provider().localMagpie?.gatewayUrl || props.provider().baseUrl}
                 </Text>
               </View>
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-muted-foreground">
-                  {t("providers.localMagpie.monitoredConfigDir")}
-                </Text>
-                <Text class="truncate font-mono text-xs text-foreground">
-                  {props.provider().localMagpie?.configDir || "—"}
-                </Text>
-              </View>
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-xs text-muted-foreground">
-                  {t("providers.localMagpie.monitoredCacheDir")}
-                </Text>
-                <Text class="truncate font-mono text-xs text-foreground">
-                  {props.provider().localMagpie?.cacheDir || "—"}
-                </Text>
-              </View>
+              <DirField
+                label={t("providers.localMagpie.configDir")}
+                value={magpieConfigDir()}
+                placeholder={
+                  props.provider().localMagpie?.configDir ||
+                  t("providers.localMagpie.configDirPlaceholder")
+                }
+                testID="local-magpie-detail-config-dir"
+                browseLabel={t("providers.localMagpie.browseConfigDir")}
+                onChange={(value) => {
+                  magpieConfigDir.set(value);
+                  saved.set(false);
+                }}
+                onBrowse={() => void browseDir("config")}
+              />
+              <DirField
+                label={t("providers.localMagpie.cacheDir")}
+                value={magpieCacheDir()}
+                placeholder={
+                  props.provider().localMagpie?.cacheDir ||
+                  t("providers.localMagpie.cacheDirPlaceholder")
+                }
+                testID="local-magpie-detail-cache-dir"
+                browseLabel={t("providers.localMagpie.browseCacheDir")}
+                onChange={(value) => {
+                  magpieCacheDir.set(value);
+                  saved.set(false);
+                }}
+                onBrowse={() => void browseDir("cache")}
+              />
               <View class="flex-row items-center justify-between gap-2">
                 <Text class="text-xs text-muted-foreground">
                   {t("providers.localMagpie.lastSynced")}
@@ -922,32 +946,6 @@ export function ProviderDetail(props: {
                 </Text>
               </If>
             </View>
-            <Field
-              label={t("providers.localMagpie.configDir")}
-              value={magpieConfigDir()}
-              placeholder={
-                props.provider().localMagpie?.configDir ||
-                t("providers.localMagpie.configDirPlaceholder")
-              }
-              testID="local-magpie-detail-config-dir"
-              onChange={(value) => {
-                magpieConfigDir.set(value);
-                saved.set(false);
-              }}
-            />
-            <Field
-              label={t("providers.localMagpie.cacheDir")}
-              value={magpieCacheDir()}
-              placeholder={
-                props.provider().localMagpie?.cacheDir ||
-                t("providers.localMagpie.cacheDirPlaceholder")
-              }
-              testID="local-magpie-detail-cache-dir"
-              onChange={(value) => {
-                magpieCacheDir.set(value);
-                saved.set(false);
-              }}
-            />
           </If>
           <View class="flex-row items-center justify-between pt-1">
             <If when={saved()}>
@@ -1394,6 +1392,7 @@ export function ProviderDetailDialog(props: {
   provider: () => CustomProviderView | null;
   catalog: CustomProvidersCatalog;
   masked: () => boolean;
+  pickDirectory: () => Promise<string | null>;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
   onClose: () => void;
 }) {
@@ -1427,6 +1426,7 @@ export function ProviderDetailDialog(props: {
           provider={() => shown()!}
           catalog={props.catalog}
           masked={props.masked}
+          pickDirectory={props.pickDirectory}
           onSnapshot={props.onSnapshot}
           onClose={props.onClose}
           closeTick={() => closeTick()}

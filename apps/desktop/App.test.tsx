@@ -249,6 +249,10 @@ function options(
         "desktop.setAppearance": ({ appearance }: { appearance: string }) => {
           calls.push(`appearance:${appearance}`);
         },
+        "desktop.pickDirectory": () => {
+          calls.push("pickDirectory");
+          return null;
+        },
         "models.snapshot": () => models,
         "models.setDefaultContext": ({ preset }: { preset: string }) => {
           calls.push(`context:${preset}`);
@@ -2342,6 +2346,10 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
       },
     },
   };
+  setup.host!.handlers!["desktop.pickDirectory"] = () => {
+    calls.push("pickDirectory");
+    return "/tmp/custom-magpie-config";
+  };
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.waitUntil(() => app.texts().includes("Local Magpie"));
   expect(app.texts()).toContain("已关闭的供应商 1");
@@ -2363,6 +2371,17 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   expect(app.texts()).not.toContain("API 密钥");
   expect(app.texts()).not.toContain("拉取模型");
   expect(app.texts()).not.toContain("手动添加");
+  expect(app.shows("id:local-magpie-detail-config-dir")).toBe(true);
+  expect(app.shows("id:local-magpie-detail-cache-dir")).toBe(true);
+  expect(app.shows("id:local-magpie-detail-config-dir-browse")).toBe(true);
+  expect(app.shows("id:local-magpie-detail-cache-dir-browse")).toBe(true);
+  expect(app.texts()).toContain("配置目录");
+  expect(app.texts()).toContain("缓存目录");
+
+  await app.press("id:local-magpie-detail-config-dir-browse");
+  await app.waitUntil(() => calls.includes("pickDirectory"));
+  await app.press("id:provider-detail-save");
+  await app.waitUntil(() => calls.some((call) => call.startsWith("updateLocalMagpie")));
 
   // 点击芯片不触发启停修改；右键菜单只保留测试与复制 ID。
   await app.press("id:provider-model-row-aihub-openai/gpt-6-astra");

@@ -44,6 +44,7 @@ export interface DesktopPreferences {
   setSilentStart(enabled: boolean): Promise<DesktopState>;
   setWindowPresence(presence: "open" | "closed"): Promise<void>;
   setAppearance(appearance: Appearance): Promise<void>;
+  pickDirectory(): Promise<string | null>;
 }
 
 export interface ModelPreferences {
@@ -286,6 +287,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         <If when={page() === "providers"}>
           <Providers
             catalog={props.providers}
+            pickDirectory={() => props.desktop.pickDirectory()}
             takeover={takeoverController}
             selectedId={selectedProviderId}
             onSelectId={(id) => selectedProviderId.set(id)}

@@ -90,6 +90,7 @@ const desktop = {
   setSilentStart: (enabled: boolean) => host.call<DesktopState>("desktop.setSilentStart", { enabled }),
   setWindowPresence: (presence: "open" | "closed") => host.call<void>("desktop.setWindowPresence", { presence }),
   setAppearance: (appearance: string) => host.call<void>("desktop.setAppearance", { appearance }),
+  pickDirectory: () => host.call<string | null>("desktop.pickDirectory"),
 };
 
 const models = {

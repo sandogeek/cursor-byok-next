@@ -289,6 +289,24 @@ pub async fn set_app_appearance(appearance: AppAppearance) -> Result<()> {
     platform::set_app_appearance(appearance)
 }
 
+/// Opens a native folder picker and returns the chosen path.
+///
+/// Returns [`None`] when the user cancels, the dialog cannot be shown, or the
+/// platform has no picker (everything except macOS).
+pub async fn pick_directory() -> Option<String> {
+    platform::pick_directory().await
+}
+
+/// Strips the trailing newline and slash `choose folder` appends to a POSIX
+/// path. Empty output is treated as a cancel.
+fn normalize_picked_path(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.trim_end_matches('/').to_owned())
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use nsh_core::element::run_on_main_thread;
@@ -375,6 +393,21 @@ mod platform {
         .await
         .map_err(|error| Error::Runtime(error.to_string()))?
     }
+
+    pub async fn pick_directory() -> Option<String> {
+        let output = tokio::process::Command::new("osascript")
+            .args(["-e", "POSIX path of (choose folder)"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let path = String::from_utf8(output.stdout).ok()?;
+        super::normalize_picked_path(&path)
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -399,6 +432,14 @@ mod platform {
     )]
     pub(super) fn set_app_appearance(_appearance: AppAppearance) -> Result<()> {
         Ok(())
+    }
+
+    #[expect(
+        clippy::unused_async,
+        reason = "the TSX binding has one signature on every platform; only macOS shows a folder picker"
+    )]
+    pub async fn pick_directory() -> Option<String> {
+        None
     }
 }
 
@@ -478,6 +519,16 @@ mod tests {
     fn the_policy_reports_the_visibility_the_toggle_binds_to() {
         assert!(DockIcon::Visible.is_visible());
         assert!(!DockIcon::Hidden.is_visible());
+    }
+
+    #[test]
+    fn a_chosen_folder_path_drops_the_trailing_slash_and_newline() {
+        assert_eq!(
+            normalize_picked_path("/Users/me/.config/magpie/\n"),
+            Some("/Users/me/.config/magpie".into())
+        );
+        assert_eq!(normalize_picked_path("  \n"), None);
+        assert_eq!(normalize_picked_path(""), None);
     }
 
     #[test]

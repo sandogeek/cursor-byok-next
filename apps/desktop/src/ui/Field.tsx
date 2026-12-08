@@ -1,7 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Input } from "nsh/base";
-import { Button } from "./Button";
+import { Button, IconButton } from "./Button";
 import { Icon } from "./Icon";
 import { colorMotion } from "./motion";
 
@@ -35,6 +35,45 @@ export function Field(props: {
         onChange={({ value }) => props.onChange(value)}
         class={fieldInputClass(props.invalid)}
       />
+    </View>
+  );
+}
+
+/** A path field with a trailing folder-picker control. */
+export function DirField(props: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  testID?: string;
+  disabled?: boolean;
+  browseLabel?: string;
+  onBrowse: () => void;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <View class="gap-1.5">
+      <Text class="text-xs text-muted-foreground">{props.label}</Text>
+      <View class="flex-row items-center gap-2">
+        <Input
+          value={props.value}
+          placeholder={props.placeholder}
+          testID={props.testID}
+          disabled={props.disabled}
+          autoCorrect={false}
+          autoCapitalize="none"
+          accessibilityLabel={props.label}
+          onChange={({ value }) => props.onChange(value)}
+          class={`${fieldInputClass()} flex-1`}
+        />
+        <IconButton
+          label={props.browseLabel ?? t("common.browse")}
+          icon="folderOpen"
+          size="md"
+          testID={`${props.testID ?? "dir"}-browse`}
+          disabled={props.disabled}
+          onPress={props.onBrowse}
+        />
+      </View>
     </View>
   );
 }

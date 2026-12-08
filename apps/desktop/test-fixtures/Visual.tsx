@@ -201,6 +201,7 @@ const desktop = {
   setSilentStart: async () => ({ showDockIcon: true, silentStart: false }),
   setWindowPresence: async () => {},
   setAppearance: async () => {},
+  pickDirectory: async () => null,
 };
 
 const models = {
