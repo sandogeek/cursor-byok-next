@@ -82,7 +82,7 @@ apps/desktop/src/
 
 ## 供应商详情改为对话框（2026-12-07）
 
-列表行点击不再切换整页，改为打开 `ui/Dialog` 的 sheet：`ProviderDetailDialog`（`ProviderDetail.tsx`）以 `size="sheet"` 给出 680×640 的有界框架，`ProviderDetail` 自带的 `PageScroll` 在框内滚动，标题区与底部「关闭」按钮固定。上一节的页头保留在对话框内容顶部：名称 / 主机 / 开关 / 删除仍随详情一起展示，返回箭头移除，关闭统一交给对话框按钮（testID `provider-detail-close`；按 Escape / 点背景同样走这个按钮的路径）。
+列表行点击不再切换整页，改为打开 `ui/Dialog` 的 sheet：`ProviderDetailDialog`（`ProviderDetail.tsx`）以 `size="sheet"` 给出 860×640 的有界框架，`ProviderDetail` 自带的 `PageScroll` 在框内滚动，标题区与底部「关闭」按钮固定。上一节的页头保留在对话框内容顶部：名称 / 主机 / 开关 / 删除仍随详情一起展示，返回箭头移除，关闭统一交给对话框按钮（testID `provider-detail-close`；按 Escape / 点背景同样走这个按钮的路径）。
 
 关闭仍先过脏检查：`ProviderDetailDialog` 的关闭入口只 bump `closeTick`，`ProviderDetail` 的 effect 收到后调用原来的 `requestBack()`，有草稿就弹「放弃未保存的更改？」，确认后才 `onBack()` 关对话框。`Dialog` 同时设 `closeOnEscape={false}` / `closeOnBackdropPress={false}`，避免原生关闭绕过确认。
 

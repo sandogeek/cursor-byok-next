@@ -39,8 +39,10 @@ export function Dialog(props: {
   // full detail surface that brings its own scroll viewport.
   const sheet = props.size === "sheet";
   const framed = wide || sheet;
+  // The changelog / form dialogs and the provider detail sheet both get a
+  // wider frame than the old 680px, so long Markdown and detail rows breathe.
   const width = () =>
-    framed ? "w-[680px]" : props.size === "lg" ? "w-[460px]" : "w-96";
+    wide ? "w-[760px]" : sheet ? "w-[860px]" : props.size === "lg" ? "w-[460px]" : "w-96";
   // A sheet's child keeps the page's own `px-4` gutter, so the title and the
   // buttons share that edge instead of adding a second 20px inset.
   const gutter = sheet ? "px-4" : wide ? "px-5" : "";
