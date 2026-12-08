@@ -12,7 +12,7 @@ import type {
   ProviderModelView,
   ProvidersSnapshot,
 } from "cursor-byok-next/native";
-import { Button, IconButton } from "../ui/Button";
+import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { GroupHeading } from "../ui/GroupHeading";
 import { Dialog } from "../ui/Dialog";
@@ -305,7 +305,10 @@ export function ProviderDetail(props: {
   catalog: CustomProvidersCatalog;
   masked: () => boolean;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
-  onBack: () => void;
+  onClose: () => void;
+  /** A counter the host dialog bumps when its close control is pressed. The
+   * dirty check runs through the same path as closing the detail. */
+  closeTick?: () => number;
 }) {
   const name = signal(props.provider().name);
   const baseUrl = signal(props.provider().baseUrl);
@@ -511,13 +514,25 @@ export function ProviderDetail(props: {
     }
   };
 
-  const requestBack = () => {
+  const requestClose = () => {
     if (dirty()) {
       modal.set({ kind: "discard" });
       return;
     }
-    props.onBack();
+    props.onClose();
   };
+
+  // The host dialog's close control is outside this component, so it bumps a
+  // counter instead of calling `requestClose` directly; discarding a draft
+  // must run through the same confirmation.
+  let lastCloseTick = props.closeTick?.() ?? 0;
+  effect(() => {
+    const tick = props.closeTick?.() ?? 0;
+    if (tick !== lastCloseTick) {
+      lastCloseTick = tick;
+      requestClose();
+    }
+  });
 
   const effectiveModel = (model: ProviderModelView): ProviderModelView =>
     draftModels()[model.id] ?? model;
@@ -599,7 +614,7 @@ export function ProviderDetail(props: {
     try {
       const next = await props.catalog.deleteProvider(props.provider().id);
       modal.set(null);
-      props.onBack();
+      props.onClose();
       props.onSnapshot(next);
     } catch (cause) {
       modalError.set(errorText(cause));
@@ -760,18 +775,11 @@ export function ProviderDetail(props: {
 
   return (
     <View class="min-h-0 flex-1">
-      {/* The page header stays outside the scroll view so Back, the enable
-          switch and Delete remain reachable at any scroll offset. */}
-      <View class="gap-2 border-b border-border/60 px-4 pb-3 pt-4">
+      {/* The detail header stays outside the scroll view so the enable switch
+          and Delete remain reachable at any scroll offset inside the sheet. */}
+      <View class="gap-2 border-b border-border/60 px-4 pb-3 pt-1">
         <View class="flex-row items-center justify-between gap-3">
           <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
-            <IconButton
-              size="md"
-              icon="arrowLeft"
-              label={t("common.back")}
-              testID="provider-detail-back"
-              onPress={requestBack}
-            />
             <Text role="header" class="truncate text-base font-semibold text-foreground">
               {props.provider().name}
             </Text>
@@ -1368,9 +1376,61 @@ export function ProviderDetail(props: {
         onConfirm={() => {
           modal.set(null);
           discardAll();
-          props.onBack();
+          props.onClose();
         }}
       />
     </View>
+  );
+}
+
+/**
+ * The provider's detail lives in a sheet dialog: the dialog title names the
+ * surface, the close control keeps the detail's dirty confirmation, and the
+ * detail fills the sheet with its own scroll viewport.
+ */
+export function ProviderDetailDialog(props: {
+  open: boolean;
+  provider: () => CustomProviderView | null;
+  catalog: CustomProvidersCatalog;
+  masked: () => boolean;
+  onSnapshot: (snapshot: ProvidersSnapshot) => void;
+  onClose: () => void;
+}) {
+  const closeTick = signal(0);
+  const mounted = signal(false);
+  let lastProvider: CustomProviderView | null = null;
+  // The dialog stays mounted on the providers screen, so its detail mounts
+  // once instead of once per snapshot. A transient null while the snapshot
+  // updates then cannot reset a draft that just saved.
+  const shown = () => {
+    const provider = props.provider();
+    if (provider) lastProvider = provider;
+    return lastProvider;
+  };
+  effect(() => {
+    if (!mounted() && props.provider() !== null) mounted.set(true);
+  });
+  return (
+    <Dialog
+      open={props.open}
+      title={t("providers.detail.title")}
+      size="sheet"
+      cancelLabel={t("common.close")}
+      cancelTestID="provider-detail-close"
+      closeOnEscape={false}
+      closeOnBackdropPress={false}
+      onCancel={() => closeTick.update((tick) => tick + 1)}
+    >
+      <If when={mounted()}>
+        <ProviderDetail
+          provider={() => shown()!}
+          catalog={props.catalog}
+          masked={props.masked}
+          onSnapshot={props.onSnapshot}
+          onClose={props.onClose}
+          closeTick={() => closeTick()}
+        />
+      </If>
+    </Dialog>
   );
 }

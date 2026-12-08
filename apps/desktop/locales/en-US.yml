@@ -91,6 +91,7 @@ providers:
     apiKey: API key
     apiKeyPlaceholder: paste an API key
   detail:
+    title: Provider details
     basicTitle: Basic settings
     save: Save changes
     saved: Saved

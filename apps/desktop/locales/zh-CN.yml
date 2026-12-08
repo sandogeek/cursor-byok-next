@@ -91,6 +91,7 @@ providers:
     apiKey: API 密钥
     apiKeyPlaceholder: 粘贴 API 密钥
   detail:
+    title: 供应商详情
     basicTitle: 基本信息
     save: 保存更改
     saved: 已保存

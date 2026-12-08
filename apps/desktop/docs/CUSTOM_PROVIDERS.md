@@ -28,7 +28,7 @@ apps/desktop/src/
     ├── Providers.tsx         # 供应商列表页（搜索/打码工具栏、启用列表、可折叠已关闭区）
     ├── ProviderAddDialog.tsx # Magpie 式添加表单：两列、协议芯片、检测协议、字母图标、获取模型
     ├── providerForm.ts       # Base URL 按协议改写、模型 ID 拆分
-    ├── ProviderDetail.tsx    # 供应商详情页（基本信息、多密钥轮询、分组模型芯片、草稿与右键菜单）
+    ├── ProviderDetail.tsx    # 供应商详情对话框（基本信息、多密钥轮询、分组模型芯片、草稿与右键菜单）
     ├── providerModelGroups.ts # 模型按厂商分组的固定顺序与启发式识别
     └── ModelSettingsDialog.tsx # 单个模型的完整设置对话框（只写草稿，不直接落盘）
 ```
@@ -79,6 +79,16 @@ apps/desktop/src/
 `IconButton` 的 `size` 只决定命中框与字形（24pt / 14pt 与 32pt / 18pt），观感由新增的 `variant`（默认 `ghost`，`outline` 保留原来的描边方块）决定：图标按钮放页头时与旁边的开关、删除同一行高，却不会多画一个边框。`Overview` 的刷新按钮显式写 `variant="outline"` 维持原样。
 
 验证：`nsh check`、`nsh test`；`test-fixtures/Visual.test.tsx` 改为滚到模型目录后直接点 `provider-detail-back`，不再先滚回顶部。
+
+## 供应商详情改为对话框（2026-12-07）
+
+列表行点击不再切换整页，改为打开 `ui/Dialog` 的 sheet：`ProviderDetailDialog`（`ProviderDetail.tsx`）以 `size="sheet"` 给出 680×640 的有界框架，`ProviderDetail` 自带的 `PageScroll` 在框内滚动，标题区与底部「关闭」按钮固定。上一节的页头保留在对话框内容顶部：名称 / 主机 / 开关 / 删除仍随详情一起展示，返回箭头移除，关闭统一交给对话框按钮（testID `provider-detail-close`；按 Escape / 点背景同样走这个按钮的路径）。
+
+关闭仍先过脏检查：`ProviderDetailDialog` 的关闭入口只 bump `closeTick`，`ProviderDetail` 的 effect 收到后调用原来的 `requestBack()`，有草稿就弹「放弃未保存的更改？」，确认后才 `onBack()` 关对话框。`Dialog` 同时设 `closeOnEscape={false}` / `closeOnBackdropPress={false}`，避免原生关闭绕过确认。
+
+一个必须记住的坑：对话框的 `open` 只能绑定稳定的选择状态（`selectedId !== null`），**不能绑定 `selectedProvider() !== null`**。后者依赖供应商快照，保存或启用开关都会重算 `open`；NSH 会因此重建对话框的 children，`ProviderDetail` 随之重新挂载，刚写入的「已保存」与草稿一起丢失（表现为保存后按钮已禁用、却没有“已保存”）。同一原因下 `ProviderDetailDialog` 常驻在列表页，`ProviderDetail` 在第一次选中供应商后锁存挂载（`mounted` 只从 false 变 true 一次），供应商快照的后续更新不会再让它重挂载。
+
+验证：`nsh check`、`nsh test`（创建供应商后保存、脏草稿关闭确认、Local Magpie 同步后关闭、列表删除确认全部覆盖）；`nsh test test-fixtures/Visual.test.tsx --target macos` 的红/亮两套截图确认 sheet 内滚动、固定标题与关闭按钮。
 
 ## 协议探测的请求形态（2026-12-04，对齐 Magpie `probe`）
 

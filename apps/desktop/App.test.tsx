@@ -1759,6 +1759,9 @@ test("自定义供应商详情支持多密钥添加、启用开关与移除", as
 
   await app.press("id:provider-row-p-seed");
   await app.waitUntil(() => app.texts().includes("启用多个密钥时自动按轮询使用"));
+  // 详情现在是对话框：它的关闭按钮在对话框底部，列表页仍在背后。
+  expect(app.shows("id:provider-detail-close")).toBe(true);
+  expect(app.texts()).toContain("供应商详情");
 
   await app.press("id:provider-keys-add");
   await app.type("id:provider-key-label", "备用密钥");
@@ -2071,11 +2074,11 @@ test("模型行右键菜单提供测试、复制、图片开关与模型设置�
   await app.rightClick("id:provider-model-row-gpt-5");
   await app.press("开启图片输入");
   await app.waitUntil(() => app.texts().includes("未保存"));
-  await app.press("id:provider-detail-back");
+  await app.press("id:provider-detail-close");
   await app.waitUntil(() => app.texts().includes("放弃未保存的更改？"));
   await app.press("取消");
   expect(app.texts()).toContain("未保存");
-  await app.press("id:provider-detail-back");
+  await app.press("id:provider-detail-close");
   await app.press("放弃");
   await app.waitUntil(() => !app.texts().includes("删除供应商"));
 });
@@ -2162,7 +2165,7 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   await app.press("id:local-magpie-sync-now");
   await app.waitUntil(() => calls.includes("syncLocalMagpie"));
 
-  await app.press("id:provider-detail-back");
+  await app.press("id:provider-detail-close");
   await app.waitUntil(() => app.texts().includes("已同步"));
   await app.press("id:provider-switch-local-magpie");
   await app.waitUntil(() => app.texts().includes("已关闭的供应商 1"));

@@ -13,7 +13,7 @@ import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { motion } from "../ui/motion";
 import {
-  ProviderDetail,
+  ProviderDetailDialog,
   protocolTitle,
   type CustomProvidersCatalog,
 } from "./ProviderDetail";
@@ -189,13 +189,10 @@ export function Providers(props: {
   }, 2000);
   cleanup(() => clearInterval(pollTimer));
 
-  let lastSelected: CustomProviderView | null = null;
   const selectedProvider = () => {
     const id = props.selectedId();
     if (!id) return null;
-    const found = current().providers.find((p) => p.id === id) ?? null;
-    if (found) lastSelected = found;
-    return found;
+    return current().providers.find((p) => p.id === id) ?? null;
   };
 
   effect(() => {
@@ -234,17 +231,6 @@ export function Providers(props: {
 
   return (
     <View class="min-h-0 flex-1">
-      <If when={selectedProvider() !== null}>
-        <ProviderDetail
-          provider={() => selectedProvider() ?? lastSelected!}
-          catalog={props.catalog}
-          masked={() => masked()}
-          onSnapshot={applySnapshot}
-          onBack={() => props.onSelectId(null)}
-        />
-      </If>
-
-      <If when={selectedProvider() === null}>
         <PageScroll contentClass="grow gap-4">
           <TakeoverBanner controller={props.takeover} />
 
@@ -396,21 +382,29 @@ export function Providers(props: {
             </If>
           </If>
         </PageScroll>
-      </If>
 
-      <ProviderAddDialog
-        open={props.addOpen()}
-        busy={() => busy()}
-        catalog={props.catalog}
-        onBusy={(next) => busy.set(next)}
-        onCancel={() => props.onAddOpenChange(false)}
-        onCreated={(created) => {
-          applySnapshot(created.snapshot);
-          props.onAddOpenChange(false);
-          props.onSelectId(created.providerId);
-          busy.set(false);
-        }}
-      />
+        <ProviderDetailDialog
+          open={props.selectedId() !== null}
+          provider={() => selectedProvider()}
+          catalog={props.catalog}
+          masked={() => masked()}
+          onSnapshot={applySnapshot}
+          onClose={() => props.onSelectId(null)}
+        />
+
+        <ProviderAddDialog
+          open={props.addOpen()}
+          busy={() => busy()}
+          catalog={props.catalog}
+          onBusy={(next) => busy.set(next)}
+          onCancel={() => props.onAddOpenChange(false)}
+          onCreated={(created) => {
+            applySnapshot(created.snapshot);
+            props.onAddOpenChange(false);
+            props.onSelectId(created.providerId);
+            busy.set(false);
+          }}
+        />
     </View>
   );
 }
