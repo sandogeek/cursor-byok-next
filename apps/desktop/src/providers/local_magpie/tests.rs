@@ -497,7 +497,11 @@ async fn enforces_read_only_guards_on_local_magpie() {
     );
     assert!(
         store
-            .set_models_enabled(&pid, &["tokensmith/claude-opus-5-5".into()], Toggle::Disabled)
+            .set_models_enabled(
+                &pid,
+                &["tokensmith/claude-opus-5-5".into()],
+                Toggle::Disabled
+            )
             .is_err()
     );
     assert!(
