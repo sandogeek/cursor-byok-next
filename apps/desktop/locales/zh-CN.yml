@@ -654,6 +654,8 @@ settings:
     title: AskQuestion 工具
     summaryOff: 已关闭
     summaryModes: "已开启：%{modes}"
+    advanced: 高级选项
+    advancedSummary: "引导：%{guidance} · 约束 %{enabled}/%{total}"
     modes: 启用模式
     modesHint: 选择向模型开放 AskQuestion 交互提问卡片的模式；Plan 模式未开启时改为在正文内直接提问。
     modeNames:

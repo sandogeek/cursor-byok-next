@@ -1109,7 +1109,10 @@ test("系统设置页可配置 AskQuestion 模式与防滥用选项，默认开�
   await app.press("系统设置");
   expect(app.texts()).toContain("AskQuestion 工具");
   expect(app.texts()).toContain("已开启：Plan · Agent");
-  expect(app.enabled("id:settings-ask-question-anti-description")).toBe(true);
+  expect(app.texts()).toContain("高级选项");
+  expect(app.texts()).toContain("引导：仅决策 · 约束 1/4");
+  expect(app.texts()).not.toContain("提示词引导");
+  expect(app.texts()).not.toContain("严格工具描述");
 
   // 修改可能破坏前缀缓存的项会弹出二次确认；取消后不写入
   await app.press("id:settings-ask-question-mode-debug");
@@ -1124,6 +1127,11 @@ test("系统设置页可配置 AskQuestion 模式与防滥用选项，默认开�
   expect(calls).toEqual(["ask-question:plan,agent,debug:decisions:true:false:false:false"]);
   expect(app.texts()).toContain("已开启：Plan · Agent · Debug");
 
+  // 点击高级选项展开提示词引导与防滥用开关
+  await app.press("id:settings-ask-question-advanced-toggle");
+  expect(app.texts()).toContain("提示词引导");
+  expect(app.enabled("id:settings-ask-question-anti-description")).toBe(true);
+
   await app.press("id:settings-ask-question-guidance-full");
   await app.press("id:settings-ask-question-cache-confirm");
   await app.press("id:settings-ask-question-anti-description");
@@ -1137,6 +1145,7 @@ test("系统设置页可配置 AskQuestion 模式与防滥用选项，默认开�
   await app.press("id:settings-ask-question-auto-reject-first");
   expect(app.texts()).not.toContain("修改此项将重建提示词缓存？");
   expect(calls.at(-1)).toBe("ask-question:plan,agent,debug:full:false:true:true:true");
+  expect(app.texts()).toContain("引导：完整 · 约束 3/4");
 
   // 关闭所有模式后，标题摘要显示已关闭且提示词/强约束选项禁用
   await app.press("id:settings-ask-question-mode-plan");
@@ -1148,6 +1157,10 @@ test("系统设置页可配置 AskQuestion 模式与防滥用选项，默认开�
   expect(app.texts()).toContain("已关闭");
   expect(app.enabled("id:settings-ask-question-anti-description")).toBe(false);
   expect(app.enabled("id:settings-ask-question-auto-reject-first")).toBe(false);
+
+  // 再次点击可折叠高级选项
+  await app.press("id:settings-ask-question-advanced-toggle");
+  expect(app.texts()).not.toContain("提示词引导");
 });
 
 test("系统设置页保存端口与清理存储都走真实边界", async () => {

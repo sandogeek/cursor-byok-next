@@ -27,7 +27,7 @@ apps/desktop/src-tauri/src/desktop.rs  窗口 / 外观   apps/desktop/src/
 └── （WebView 前端自己画顶栏）                              App.tsx    25  启动顺序：外观 → 原生 → 语言 → 挂载
 
 新增本仓库自有控件（上游用 SCSS 模块手写）：
-src/ui/SettingRow.tsx    54  分区（标题在卡片外）+ 设置行（标题 / 说明 / 尾部控件）
+src/ui/SettingRow.tsx   122  分区（标题在卡片外）+ 设置行（标题 / 说明 / 尾部控件）+ SettingDisclosure（折叠高级区）
 src/ui/NumberField.tsx   38  数字框（nsh/base Input 的应用层样式）
 src/ui/Select.tsx       116  下拉框（表单字段外观；标题超出触发器时来回滚动而不是溢出）
 src/ui/ChoiceGroup.tsx   35  分段选择（RadioGroup，三类外观选项）
@@ -51,7 +51,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── Models.setDefaultContext                  持久化默认上下文档位
 │   ├── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
 │   ├── Models.setCommitMessageModel(id | null)   持久化 commitMessageModel；设为关闭时清空为 null（转发官方）；已保存模型不可用时行内显示 warning 提示
-│   └── Models.setAskQuestion(config)             持久化 askQuestion（默认开启 Plan + Agent、决策引导、严格工具描述）并经 watch 广播给 RunReady；修改会改变提示词前缀的项（启用模式、提示词引导、严格工具描述、用户规则）前弹出二次确认，系统提醒与首轮自动拒绝直接生效；全关闭时摘要显示「已关闭」并禁用提示词与强约束开关（`AskQuestionSettings.tsx`）
+│   └── Models.setAskQuestion(config)             持久化 askQuestion（默认开启 Plan + Agent、决策引导、严格工具描述）并经 watch 广播给 RunReady；5 个提示词与防滥用选项默认折叠在「高级选项」内（摘要实时展示引导强度与约束计数），点击后展开；修改会改变提示词前缀的项（启用模式、提示词引导、严格工具描述、用户规则）前弹出二次确认，系统提醒与首轮自动拒绝直接生效；全关闭时摘要显示「已关闭」并禁用提示词与强约束开关（`AskQuestionSettings.tsx`）
 ├── 调用记录（详细模式与清理只在这里；调用列表页只读）
 │   ├── resource(() => calls.snapshot())        detailed / storage 计数 / degraded
 │   ├── 详细记录开关 → Calls.setDetailed → CallsSnapshot

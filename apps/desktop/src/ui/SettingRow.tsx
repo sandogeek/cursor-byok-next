@@ -1,4 +1,7 @@
 import { Text, View, type JSX } from "nsh";
+import { Button as BaseButton, Collapsible } from "nsh/base";
+import { Icon } from "./Icon";
+import { colorMotion } from "./motion";
 
 /**
  * One settings section: a muted label above a solid card. The label shares the
@@ -62,6 +65,61 @@ export function SettingRow(props: {
         </If>
       </View>
       <View class="shrink-0 flex-row items-center gap-2">{props.children}</View>
+    </View>
+  );
+}
+
+/**
+ * A collapsible sub-section inside a `SettingGroup` card for less-frequent
+ * options. Keeps the card spine aligned while giving the trigger a full-row
+ * hover/pressed wash and a native critically-damped height reveal.
+ */
+export function SettingDisclosure(props: {
+  title: string;
+  summary?: string;
+  open: boolean;
+  testID?: string;
+  accessibilityLabel?: string;
+  onToggle: () => void;
+  children?: JSX.Element;
+}) {
+  return (
+    <View class="border-t border-border/60">
+      <Collapsible
+        open={props.open}
+        reveal
+        content={<View class="pb-1">{props.children}</View>}
+      >
+        <View class="py-1">
+          <BaseButton
+            expanded={props.open}
+            testID={props.testID}
+            accessibilityLabel={props.accessibilityLabel ?? props.title}
+            onPress={props.onToggle}
+            class={`group -mx-2 min-h-9 flex-row items-center justify-between gap-3 rounded-(--radius) px-2 py-1.5 text-muted-foreground ${colorMotion} hover:bg-muted/70 hover:text-foreground active:bg-accent focus-visible:ring-2 focus-visible:ring-ring`}
+          >
+            <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+              <View
+                class={`shrink-0 transition-transform duration-180 ease-soft motion-reduce:transition-none ${
+                  props.open ? "rotate-90" : "rotate-0"
+                }`}
+              >
+                <Icon name="chevronRight" size="xs" tone="muted" />
+              </View>
+              <Text
+                class={`text-xs font-medium ${
+                  props.open ? "text-foreground" : "text-muted-foreground group-hover:text-foreground"
+                }`}
+              >
+                {props.title}
+              </Text>
+            </View>
+            <If when={props.summary}>
+              <Text class="min-w-0 truncate text-xs text-muted-foreground">{props.summary}</Text>
+            </If>
+          </BaseButton>
+        </View>
+      </Collapsible>
     </View>
   );
 }

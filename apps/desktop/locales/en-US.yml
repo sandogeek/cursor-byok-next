@@ -654,6 +654,8 @@ settings:
     title: AskQuestion
     summaryOff: Off
     summaryModes: "Enabled: %{modes}"
+    advanced: Advanced options
+    advancedSummary: "Guidance: %{guidance} · Guardrails %{enabled}/%{total}"
     modes: Enabled modes
     modesHint: Modes that advertise the AskQuestion interactive prompt; when Plan is off, clarifying questions are asked inline instead.
     modeNames:
