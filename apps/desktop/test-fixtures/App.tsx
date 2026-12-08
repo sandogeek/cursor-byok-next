@@ -2,6 +2,7 @@ import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import { Harness } from "cursor-byok-next/native";
 import type {
+  AskQuestionSettings,
   CallDetail,
   CallsSnapshot,
   DesktopState,
@@ -98,6 +99,8 @@ const models = {
     host.call<ModelsState>("models.setAutoReviewModel", { modelId }),
   setCommitMessageModel: (modelId: string | null) =>
     host.call<ModelsState>("models.setCommitMessageModel", { modelId }),
+  setAskQuestion: (config: AskQuestionSettings) =>
+    host.call<ModelsState>("models.setAskQuestion", { config }),
 };
 const providers = {
   snapshot: () => host.call<ProvidersSnapshot>("providers.snapshot"),

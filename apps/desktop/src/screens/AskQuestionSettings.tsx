@@ -1,0 +1,165 @@
+import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import type {
+  AskQuestionGuidance,
+  AskQuestionMode,
+  AskQuestionSettings as AskQuestionConfig,
+} from "cursor-byok-next/native";
+import { Chip } from "../ui/Chip";
+import { ChoiceGroup } from "../ui/ChoiceGroup";
+import { SettingGroup, SettingRow } from "../ui/SettingRow";
+import { Switch } from "../ui/Switch";
+
+export const defaultAskQuestionSettings: AskQuestionConfig = {
+  enabledModes: ["agent", "plan"],
+  antiToolDescription: true,
+  guidance: "decisions",
+  antiUserRule: false,
+  antiSystemReminder: false,
+  autoRejectFirst: false,
+};
+
+const MODE_ORDER: AskQuestionMode[] = ["plan", "agent", "chat", "debug", "triage", "multitask"];
+
+function modeLabel(mode: AskQuestionMode): string {
+  return t(`settings.askQuestion.modeNames.${mode}`);
+}
+
+export function AskQuestionSettings(props: {
+  value: () => AskQuestionConfig;
+  disabled: () => boolean;
+  onChange: (next: AskQuestionConfig) => void;
+}) {
+  const current = () => props.value();
+
+  const summary = () => {
+    const enabled = MODE_ORDER.filter((mode) => current().enabledModes.includes(mode));
+    if (enabled.length === 0) return t("settings.askQuestion.summaryOff");
+    return t("settings.askQuestion.summaryModes", {
+      modes: enabled.map(modeLabel).join(" · "),
+    });
+  };
+
+  const toggleMode = (mode: AskQuestionMode) => {
+    const existing = current();
+    const active = existing.enabledModes.includes(mode);
+    const nextModes = active
+      ? existing.enabledModes.filter((item) => item !== mode)
+      : MODE_ORDER.filter((item) => item === mode || existing.enabledModes.includes(item));
+    props.onChange({ ...existing, enabledModes: nextModes });
+  };
+
+  const setGuidance = (value: string) => {
+    const next = value as AskQuestionGuidance;
+    const existing = current();
+    if (next === existing.guidance) return;
+    props.onChange({ ...existing, guidance: next });
+  };
+
+  const guidanceOptions = () => [
+    {
+      value: "off",
+      title: t("settings.askQuestion.guidanceOptions.off"),
+      testID: "settings-ask-question-guidance-off",
+    },
+    {
+      value: "decisions",
+      title: t("settings.askQuestion.guidanceOptions.decisions"),
+      testID: "settings-ask-question-guidance-decisions",
+    },
+    {
+      value: "full",
+      title: t("settings.askQuestion.guidanceOptions.full"),
+      testID: "settings-ask-question-guidance-full",
+    },
+  ];
+
+  const promptTuningDisabled = () => props.disabled() || current().enabledModes.length === 0;
+
+  return (
+    <SettingGroup label={t("settings.askQuestion.title")} detail={summary()}>
+      <View class="gap-2 py-2.5">
+        <View class="gap-1">
+          <Text class="text-sm text-foreground">{t("settings.askQuestion.modes")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("settings.askQuestion.modesHint")}</Text>
+        </View>
+        <View class="flex-row flex-wrap gap-1.5">
+          {MODE_ORDER.map((mode) => (
+            <Chip
+              label={modeLabel(mode)}
+              selected={current().enabledModes.includes(mode)}
+              disabled={props.disabled()}
+              testID={`settings-ask-question-mode-${mode}`}
+              onPress={() => toggleMode(mode)}
+            />
+          ))}
+        </View>
+      </View>
+
+      <SettingRow
+        title={t("settings.askQuestion.guidance")}
+        description={t("settings.askQuestion.guidanceHint")}
+      >
+        <ChoiceGroup
+          label={t("settings.askQuestion.guidance")}
+          value={current().guidance}
+          options={guidanceOptions()}
+          disabled={promptTuningDisabled()}
+          onChange={setGuidance}
+        />
+      </SettingRow>
+
+      <SettingRow
+        title={t("settings.askQuestion.antiToolDescription")}
+        description={t("settings.askQuestion.antiToolDescriptionHint")}
+      >
+        <Switch
+          checked={current().antiToolDescription}
+          testID="settings-ask-question-anti-description"
+          label={t("settings.askQuestion.antiToolDescription")}
+          disabled={promptTuningDisabled()}
+          onChange={({ checked }) => props.onChange({ ...current(), antiToolDescription: checked })}
+        />
+      </SettingRow>
+
+      <SettingRow
+        title={t("settings.askQuestion.antiUserRule")}
+        description={t("settings.askQuestion.antiUserRuleHint")}
+      >
+        <Switch
+          checked={current().antiUserRule}
+          testID="settings-ask-question-anti-user-rule"
+          label={t("settings.askQuestion.antiUserRule")}
+          disabled={promptTuningDisabled()}
+          onChange={({ checked }) => props.onChange({ ...current(), antiUserRule: checked })}
+        />
+      </SettingRow>
+
+      <SettingRow
+        title={t("settings.askQuestion.antiSystemReminder")}
+        description={t("settings.askQuestion.antiSystemReminderHint")}
+      >
+        <Switch
+          checked={current().antiSystemReminder}
+          testID="settings-ask-question-anti-sys-reminder"
+          label={t("settings.askQuestion.antiSystemReminder")}
+          disabled={promptTuningDisabled()}
+          onChange={({ checked }) => props.onChange({ ...current(), antiSystemReminder: checked })}
+        />
+      </SettingRow>
+
+      <SettingRow
+        title={t("settings.askQuestion.autoRejectFirst")}
+        description={t("settings.askQuestion.autoRejectFirstHint")}
+      >
+        <Switch
+          checked={current().autoRejectFirst}
+          testID="settings-ask-question-auto-reject-first"
+          label={t("settings.askQuestion.autoRejectFirst")}
+          disabled={promptTuningDisabled()}
+          onChange={({ checked }) => props.onChange({ ...current(), autoRejectFirst: checked })}
+        />
+      </SettingRow>
+    </SettingGroup>
+  );
+}

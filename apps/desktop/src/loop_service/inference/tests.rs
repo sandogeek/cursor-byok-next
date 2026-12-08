@@ -13,13 +13,14 @@ fn prompt_model_metadata_family_bits_follow_the_folded_vendor() {
         ("google", "gemini-3-pro", "Gemini 3 Pro", false, false),
         ("xai", "grok-4.6", "Grok 4.6", false, false),
     ];
+    let ask_question = AskQuestionSettings::default();
     for (provider_type, model_id, display_name, claude, gpt5) in cases {
         let local = LocalModel {
             display_name: display_name.into(),
             model_id: model_id.into(),
             provider_type: provider_type.into(),
         };
-        let metadata = run_setup(Some(&local), &[])
+        let metadata = run_setup(Some(&local), &[], &ask_question)
             .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
         assert_eq!(metadata.is_claude_4x, claude, "{display_name}");
         assert_eq!(metadata.is_sonnet4, claude && model_id.contains("sonnet"));
@@ -73,13 +74,14 @@ fn prompt_model_metadata_advertises_generation_bits() {
             ],
         ),
     ];
+    let ask_question = AskQuestionSettings::default();
     for (model_id, display_name, expected) in cases {
         let local = LocalModel {
             display_name: display_name.into(),
             model_id: model_id.into(),
             provider_type: "magpie".into(),
         };
-        let metadata = run_setup(Some(&local), &[])
+        let metadata = run_setup(Some(&local), &[], &ask_question)
             .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
         let got = [
             metadata.is_sonnet45,
@@ -121,13 +123,14 @@ fn prompt_model_metadata_sends_allowlisted_vendors_and_prompt_versions() {
         ("zai", "GLM-5.3", "latest"),
         ("magpie", "DeepSeek V4.1", "latest"),
     ];
+    let ask_question = AskQuestionSettings::default();
     for (model_id, display_name, prompt_version) in cases {
         let local = LocalModel {
             display_name: display_name.into(),
             model_id: model_id.into(),
             provider_type: "plugin".into(),
         };
-        let metadata = run_setup(Some(&local), &[])
+        let metadata = run_setup(Some(&local), &[], &ask_question)
             .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
         assert!(
             ["anthropic", "openai", "google", "xai", "zai"].contains(&metadata.vendor.as_str()),
@@ -156,13 +159,14 @@ fn prompt_model_metadata_keeps_the_identity_fields_constant() {
         ("magpie", "matterhorn", "Matterhorn"),
         ("", "", ""),
     ];
+    let ask_question = AskQuestionSettings::default();
     for (provider_type, model_id, display_name) in models {
         let local = LocalModel {
             display_name: display_name.into(),
             model_id: model_id.into(),
             provider_type: provider_type.into(),
         };
-        let metadata = run_setup(Some(&local), &[])
+        let metadata = run_setup(Some(&local), &[], &ask_question)
             .prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
         assert_eq!(metadata.persona, "auto", "{display_name}");
         assert_eq!(metadata.self_identity_name, "Cursor", "{display_name}");
@@ -424,7 +428,11 @@ fn custom_run_message() -> pb::RunInferenceClientMessage {
 
 const SERVED_MODEL_ID: &str = "custom:missing/model";
 
-fn run_setup<'a>(model: Option<&'a LocalModel>, models: &'a [CatalogModel]) -> RunSetup<'a> {
+fn run_setup<'a>(
+    model: Option<&'a LocalModel>,
+    models: &'a [CatalogModel],
+    ask_question: &'a AskQuestionSettings,
+) -> RunSetup<'a> {
     RunSetup {
         run_id: "run",
         conversation_id: "conversation",
@@ -432,6 +440,7 @@ fn run_setup<'a>(model: Option<&'a LocalModel>, models: &'a [CatalogModel]) -> R
         models,
         model,
         auto_review_active: false,
+        ask_question,
     }
 }
 
@@ -464,7 +473,8 @@ fn run_ready_declares_the_served_model_not_the_requested_display_name() {
         }),
         ..Default::default()
     };
-    let ready = run_setup(Some(&local), &[]).run_ready_defaults(&request);
+    let ask_question = AskQuestionSettings::default();
+    let ready = run_setup(Some(&local), &[], &ask_question).run_ready_defaults(&request);
     let resolved = ready.resolved_model.expect("RunReady must carry a model");
     assert_eq!(resolved.model_id, SERVED_MODEL_ID);
     // The client derives context window and reasoning effort from these
@@ -484,7 +494,9 @@ fn run_ready_declares_the_served_model_not_the_requested_display_name() {
 /// missing `resolved_model` as a failed attempt.
 #[test]
 fn run_ready_always_names_the_served_model() {
-    let ready = run_setup(None, &[]).run_ready_defaults(&pb::RunInferenceRunRequest::default());
+    let ask_question = AskQuestionSettings::default();
+    let ready = run_setup(None, &[], &ask_question)
+        .run_ready_defaults(&pb::RunInferenceRunRequest::default());
     assert_eq!(
         ready.resolved_model.map(|model| model.model_id),
         Some(SERVED_MODEL_ID.into())
@@ -509,6 +521,7 @@ fn run_ready_advertises_allowlisted_self_summary_flavor_and_transcript() {
         ("deepseek-v4.1-flash", "Deepseek V4.1 Flash", "generic"),
         ("gemini-3-pro", "Gemini 3 Pro", "generic"),
     ];
+    let ask_question = AskQuestionSettings::default();
     let request = pb::RunInferenceRunRequest::default();
     for (model_id, display_name, expected) in cases {
         let local = LocalModel {
@@ -516,7 +529,7 @@ fn run_ready_advertises_allowlisted_self_summary_flavor_and_transcript() {
             model_id: model_id.into(),
             provider_type: "magpie".into(),
         };
-        let ready = run_setup(Some(&local), &[]).run_ready_defaults(&request);
+        let ready = run_setup(Some(&local), &[], &ask_question).run_ready_defaults(&request);
         assert!(ready.supports_self_summary, "{model_id}");
         assert!(ready.self_summary_include_transcript, "{model_id}");
         assert_eq!(
@@ -525,7 +538,7 @@ fn run_ready_advertises_allowlisted_self_summary_flavor_and_transcript() {
             "{model_id}"
         );
     }
-    let fallback = run_setup(None, &[]).run_ready_defaults(&request);
+    let fallback = run_setup(None, &[], &ask_question).run_ready_defaults(&request);
     assert!(fallback.supports_self_summary);
     assert!(fallback.self_summary_include_transcript);
     assert_eq!(fallback.self_summary_flavor.as_deref(), Some("generic"));
@@ -553,7 +566,8 @@ fn run_ready_never_advertises_compression_delta_or_refill() {
         speculative_invocations: true,
         ..Default::default()
     };
-    let ready = run_setup(None, &[]).run_ready_defaults(&request);
+    let ask_question = AskQuestionSettings::default();
+    let ready = run_setup(None, &[], &ask_question).run_ready_defaults(&request);
     assert!(ready.request_compression.is_none());
     assert!(!ready.accepts_delta_invocations);
     assert!(ready.prompt_cache_refill.is_none());
@@ -577,13 +591,14 @@ fn prompt_model_metadata_never_claims_a_composer_family() {
         "Grok 4.6",
         "Matterhorn",
     ];
+    let ask_question = AskQuestionSettings::default();
     for display_name in models {
         let local = LocalModel {
             display_name: display_name.into(),
             model_id: format!("{display_name}-plugin-id"),
             provider_type: "plugin".into(),
         };
-        let setup = run_setup(Some(&local), &[]);
+        let setup = run_setup(Some(&local), &[], &ask_question);
         let request = pb::RunInferenceRunRequest::default();
         let metadata = setup.prompt_model_metadata(&request, Some(200_000));
         // `vendor` now follows the family, so assert the allowlist instead
@@ -646,11 +661,15 @@ fn prompt_model_metadata_advertises_the_run_ready_flags() {
         model_id: "deepseek-v4.1-flash".into(),
         provider_type: "magpie".into(),
     };
-    let setup = run_setup(Some(&local), &[]);
+    let ask_question = AskQuestionSettings::default();
+    let setup = run_setup(Some(&local), &[], &ask_question);
     let request = pb::RunInferenceRunRequest::default();
     let metadata = setup.prompt_model_metadata(&request, Some(200_000));
 
-    assert_eq!(metadata.feature_flags, run_ready::prompt_feature_flags());
+    assert_eq!(
+        metadata.feature_flags,
+        run_ready::prompt_feature_flags(&ask_question)
+    );
 
     // `promptConfig` now exists, so the client reads these instead of its
     // `true / false` fallback. Pin them so a flag-less regression can't
@@ -1770,7 +1789,8 @@ fn prompt_model_metadata_advertises_smart_mode_classifier_only_when_active() {
         model_id: "gpt-5".into(),
         provider_type: "openai".into(),
     };
-    let mut setup = run_setup(Some(&local), &[]);
+    let ask_question = AskQuestionSettings::default();
+    let mut setup = run_setup(Some(&local), &[], &ask_question);
     let disabled = setup.prompt_model_metadata(&pb::RunInferenceRunRequest::default(), None);
     assert_eq!(disabled.smart_mode_classifier_mode, None);
     assert_eq!(disabled.smart_mode_classifier_shadow_mode, None);

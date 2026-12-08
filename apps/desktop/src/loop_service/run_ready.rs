@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use super::handshake::{AskQuestionGuidance, AskQuestionSettings};
 use crate::model::CatalogModel;
 use crate::protocol::proto::inference::v1 as pb;
 use crate::saturating;
@@ -80,8 +81,10 @@ const TRUE_FEATURE_FLAGS: &[&str] = &[
 /// Because the client does `metadata.featureFlags ?? MANAGED_LOCAL_FEATURE_FLAGS`
 /// with no merge, this map has to include the fallback baseline or those
 /// tools and retries silently disappear.
-pub(super) fn prompt_feature_flags() -> HashMap<String, pb::RunInferenceFlagValue> {
-    let mut flags = HashMap::with_capacity(TRUE_FEATURE_FLAGS.len() + 3);
+pub(super) fn prompt_feature_flags(
+    ask_question: &AskQuestionSettings,
+) -> HashMap<String, pb::RunInferenceFlagValue> {
+    let mut flags = HashMap::with_capacity(TRUE_FEATURE_FLAGS.len() + 7);
     for key in TRUE_FEATURE_FLAGS {
         flags.insert((*key).into(), flag_true());
     }
@@ -97,6 +100,26 @@ pub(super) fn prompt_feature_flags() -> HashMap<String, pb::RunInferenceFlagValu
         "dynamicToolProfile".into(),
         string_flag(DYNAMIC_TOOL_PROFILE),
     );
+    if !ask_question.enabled_modes.is_empty() {
+        if ask_question.anti_tool_description {
+            flags.insert("enableAntiAskQuestionToolDescription".into(), flag_true());
+        }
+        match ask_question.guidance {
+            AskQuestionGuidance::Off => {}
+            AskQuestionGuidance::DecisionsOnly => {
+                flags.insert("askQuestionDecisionGuidance".into(), flag_true());
+            }
+            AskQuestionGuidance::Full => {
+                flags.insert("askQuestionSystemPromptGuidance".into(), flag_true());
+            }
+        }
+        if ask_question.anti_user_rule {
+            flags.insert("enableAntiAskQuestionUserRule".into(), flag_true());
+        }
+        if ask_question.anti_system_reminder {
+            flags.insert("enableAntiAskQuestionSysReminder".into(), flag_true());
+        }
+    }
     flags
 }
 
@@ -275,16 +298,18 @@ mod tests {
     /// silently drop Await / Task / empty-response retry.
     #[test]
     fn prompt_feature_flags_are_the_advertised_set() {
-        let flags = prompt_feature_flags();
+        let flags = prompt_feature_flags(&AskQuestionSettings::default());
         let mut keys: Vec<&str> = flags.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(
             keys,
             [
+                "askQuestionDecisionGuidance",
                 "closeStdin",
                 "compactShellDescription",
                 "disableBackgroundTaskFollowUp",
                 "dynamicToolProfile",
+                "enableAntiAskQuestionToolDescription",
                 "enableAwaitForSubagents",
                 "enableBackgroundTaskProgress",
                 "enableBoundedSubagentAwait",
@@ -316,6 +341,14 @@ mod tests {
             );
         }
         assert_eq!(
+            flags["askQuestionDecisionGuidance"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+        assert_eq!(
+            flags["enableAntiAskQuestionToolDescription"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+        assert_eq!(
             flags["disableBackgroundTaskFollowUp"].value,
             Some(pb::run_inference_flag_value::Value::BoolValue(false)),
         );
@@ -337,10 +370,56 @@ mod tests {
             "enableComposer2CustomUserRules",
             "enableBrowserSubagent",
             "enableShellSubagent",
+            "askQuestionSystemPromptGuidance",
+            "enableAntiAskQuestionUserRule",
+            "enableAntiAskQuestionSysReminder",
+        ] {
+            assert!(!flags.contains_key(key), "{key} stays off by default");
+        }
+    }
+
+    #[test]
+    fn ask_question_feature_flags_follow_settings_and_disabled_modes() {
+        let full = prompt_feature_flags(&AskQuestionSettings {
+            anti_tool_description: false,
+            guidance: AskQuestionGuidance::Full,
+            anti_user_rule: true,
+            anti_system_reminder: true,
+            ..AskQuestionSettings::default()
+        });
+        assert!(!full.contains_key("enableAntiAskQuestionToolDescription"));
+        assert!(!full.contains_key("askQuestionDecisionGuidance"));
+        assert_eq!(
+            full["askQuestionSystemPromptGuidance"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+        assert_eq!(
+            full["enableAntiAskQuestionUserRule"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+        assert_eq!(
+            full["enableAntiAskQuestionSysReminder"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+
+        let all_modes_off = prompt_feature_flags(&AskQuestionSettings {
+            enabled_modes: Vec::new(),
+            anti_tool_description: true,
+            guidance: AskQuestionGuidance::Full,
+            anti_user_rule: true,
+            anti_system_reminder: true,
+            auto_reject_first: true,
+        });
+        for key in [
+            "askQuestionDecisionGuidance",
+            "askQuestionSystemPromptGuidance",
+            "enableAntiAskQuestionToolDescription",
+            "enableAntiAskQuestionUserRule",
+            "enableAntiAskQuestionSysReminder",
         ] {
             assert!(
-                !flags.contains_key(key),
-                "{key} stays off: it is not in the managed-local fallback"
+                !all_modes_off.contains_key(key),
+                "{key} must stay omitted when no mode enables AskQuestion"
             );
         }
     }

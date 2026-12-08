@@ -16,6 +16,7 @@ use crate::{
     Result,
     backend::proxy::{self, CursorProxy},
     backend::{ContextChoice, ContextPreset},
+    loop_service::AskQuestionSettings,
     model::CatalogModel,
     protocol::{self, proto::agent::v1 as agent},
     providers::ProviderStore,
@@ -251,6 +252,8 @@ struct CatalogState {
     auto_review_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     commit_message_model: Option<String>,
+    #[serde(default)]
+    ask_question: AskQuestionSettings,
 }
 
 /// The app's model picker settings, persisted next to the takeover state.
@@ -260,6 +263,7 @@ pub struct CatalogSettings {
     path: PathBuf,
     state: RwLock<CatalogState>,
     auto_review_tx: watch::Sender<Option<String>>,
+    ask_question_tx: watch::Sender<AskQuestionSettings>,
 }
 
 fn normalize_optional_model(model: Option<String>) -> Option<String> {
@@ -307,11 +311,14 @@ impl CatalogSettings {
         };
         state.auto_review_model = normalize_optional_model(state.auto_review_model);
         state.commit_message_model = normalize_optional_model(state.commit_message_model);
+        state.ask_question = state.ask_question.normalize();
         let (auto_review_tx, _) = watch::channel(state.auto_review_model.clone());
+        let (ask_question_tx, _) = watch::channel(state.ask_question.clone());
         Self {
             path,
             state: RwLock::new(state),
             auto_review_tx,
+            ask_question_tx,
         }
     }
 
@@ -335,6 +342,16 @@ impl CatalogSettings {
     /// Live subscription to the selected Auto-Review model id.
     pub fn subscribe_auto_review(&self) -> watch::Receiver<Option<String>> {
         self.auto_review_tx.subscribe()
+    }
+
+    /// The configured `AskQuestion` tool policy for the local loop.
+    pub fn ask_question(&self) -> AskQuestionSettings {
+        self.state.read().ask_question.clone()
+    }
+
+    /// Live subscription to the `AskQuestion` tool policy.
+    pub fn subscribe_ask_question(&self) -> watch::Receiver<AskQuestionSettings> {
+        self.ask_question_tx.subscribe()
     }
 
     /// Remembers the preset, atomically, keeping it only once the write landed.
@@ -371,6 +388,19 @@ impl CatalogSettings {
     pub fn set_commit_message_model(&self, model: Option<String>) -> Result<()> {
         let normalized = normalize_optional_model(model);
         self.update_state(|state| state.commit_message_model = normalized)
+    }
+
+    /// Saves the `AskQuestion` tool policy and broadcasts it to future local runs.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_ask_question(&self, config: AskQuestionSettings) -> Result<()> {
+        let normalized = config.normalize();
+        self.update_state(|state| state.ask_question.clone_from(&normalized))?;
+        let _ = self.ask_question_tx.send(normalized);
+        Ok(())
     }
 
     fn update_state(&self, mutate: impl FnOnce(&mut CatalogState)) -> Result<()> {
@@ -1198,6 +1228,44 @@ mod tests {
             .set_commit_message_model(Some("   ".into()))
             .unwrap();
         assert_eq!(settings.commit_message_model(), None);
+    }
+
+    #[test]
+    fn ask_question_settings_default_normalize_persist_and_broadcast() {
+        use crate::loop_service::{AskQuestionGuidance, AskQuestionMode};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        let settings = CatalogSettings::at(path.clone());
+        let rx = settings.subscribe_ask_question();
+        assert_eq!(settings.ask_question(), AskQuestionSettings::default());
+        assert_eq!(*rx.borrow(), AskQuestionSettings::default());
+
+        let updated = AskQuestionSettings {
+            enabled_modes: vec![
+                AskQuestionMode::Multitask,
+                AskQuestionMode::Plan,
+                AskQuestionMode::Multitask,
+            ],
+            anti_tool_description: false,
+            guidance: AskQuestionGuidance::Full,
+            anti_user_rule: true,
+            anti_system_reminder: true,
+            auto_reject_first: true,
+        };
+        settings.set_ask_question(updated).unwrap();
+
+        let expected = AskQuestionSettings {
+            enabled_modes: vec![AskQuestionMode::Plan, AskQuestionMode::Multitask],
+            anti_tool_description: false,
+            guidance: AskQuestionGuidance::Full,
+            anti_user_rule: true,
+            anti_system_reminder: true,
+            auto_reject_first: true,
+        };
+        assert_eq!(settings.ask_question(), expected);
+        assert_eq!(*rx.borrow(), expected);
+        assert_eq!(CatalogSettings::at(path).ask_question(), expected);
     }
 
     #[test]

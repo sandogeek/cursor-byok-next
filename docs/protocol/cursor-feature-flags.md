@@ -150,9 +150,9 @@ isDynamicToolProfileEnabled(profile)
   `dynamicToolsDirectToolRecovery` / `mcpConnectorTextFormatting` / `allowInteractiveMcpAuth` ——
   装饰动态命名空间或 DSV3 MCP 文件系统，**不**是 `dynamicToolProfile: "final"` 的前置。`final` 已开，这族仍暂不开。
 - **git / workspace / 提醒族**：`enableTrackedGitRepoState` / `workspaceFolderAdditions` / `enhancedBranchChangeReminder` /
-  `frameSteeredUserTurns` / `overlapPreTurnStateSnapshot` / `askQuestionSystemPromptGuidance` / `planModePromptCitation` ——
+  `frameSteeredUserTurns` / `overlapPreTurnStateSnapshot` / `planModePromptCitation` ——
   依赖客户端 workspace/git 状态或产品交互，按本仓库形态再定。
-  `rerenderUserInfoOnSummarization` / `rerenderUserInfoOnRequestContextRecovery` 已按 §3.2 打开。
+  `rerenderUserInfoOnSummarization` / `rerenderUserInfoOnRequestContextRecovery` 已按 §3.2 打开；`askQuestionDecisionGuidance` / `askQuestionSystemPromptGuidance` / `enableAntiAskQuestionToolDescription` / `enableAntiAskQuestionUserRule` / `enableAntiAskQuestionSysReminder` 已接入 `AskQuestionSettings`（默认仅开 `askQuestionDecisionGuidance` + `enableAntiAskQuestionToolDescription`，所有模式全关时一并省略）。
 
 ### 3.5 不对齐（local loop 走不到 / 纯遥测实验 / 无本地读取点）
 

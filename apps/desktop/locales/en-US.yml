@@ -648,6 +648,33 @@ settings:
       noProvider: No provider selected. Open Configure to pick an enabled provider or switch to a custom endpoint.
       providerUnavailable: The selected provider is disabled, missing enabled keys, or no longer exists.
       noApiKey: An API key is required for the default official endpoint unless a custom Base URL is set.
+  askQuestion:
+    title: AskQuestion
+    summaryOff: Off
+    summaryModes: "Enabled: %{modes}"
+    modes: Enabled modes
+    modesHint: Modes that advertise the AskQuestion interactive prompt; when Plan is off, clarifying questions are asked inline instead.
+    modeNames:
+      agent: Agent
+      plan: Plan
+      chat: Ask
+      debug: Debug
+      triage: Triage
+      multitask: Multitask
+    guidance: Prompt guidance
+    guidanceHint: Controls how strongly the system prompt encourages using AskQuestion.
+    guidanceOptions:
+      off: Off
+      decisions: Decisions only
+      full: Full
+    antiToolDescription: Strict tool description
+    antiToolDescriptionHint: Use the restrained tool description that requires context discovery first and reserves AskQuestion for consequential user decisions.
+    antiUserRule: Anti-overuse user rule
+    antiUserRuleHint: Append a user rule forbidding AskQuestion for routine confirmations or minor details.
+    antiSystemReminder: Anti-overuse system reminder
+    antiSystemReminderHint: Reinforce the anti-overuse rule in system reminders to curb frequent prompts.
+    autoRejectFirst: Auto-reject first call
+    autoRejectFirstHint: Automatically reject the first AskQuestion call in a turn on the client as a hard guardrail against premature questions.
   startup:
     title: Startup & window
   interface:

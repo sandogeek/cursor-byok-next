@@ -648,6 +648,33 @@ settings:
       noProvider: 尚未选择供应商，请点击「配置后端…」选择一个已启用的供应商或改用自定义端点。
       providerUnavailable: 当前所选供应商已禁用、缺少可用密钥或已删除，请重新配置。
       noApiKey: 使用默认官方端点需要填写 API Key，或填写自建代理 Base URL。
+  askQuestion:
+    title: AskQuestion 工具
+    summaryOff: 已关闭
+    summaryModes: "已开启：%{modes}"
+    modes: 启用模式
+    modesHint: 选择向模型开放 AskQuestion 交互提问卡片的模式；Plan 模式未开启时改为在正文内直接提问。
+    modeNames:
+      agent: Agent
+      plan: Plan
+      chat: Ask
+      debug: Debug
+      triage: Triage
+      multitask: Multitask
+    guidance: 提示词引导
+    guidanceHint: 控制在系统提示词中对 AskQuestion 的推荐强度；关闭表示不额外注入引导段落。
+    guidanceOptions:
+      off: 关闭
+      decisions: 仅决策
+      full: 完整
+    antiToolDescription: 严格工具描述
+    antiToolDescriptionHint: 使用克制版工具说明，要求先充分检索上下文，仅在重大且无法自行决定的分歧时才提问。
+    antiUserRule: 用户规则防滥用
+    antiUserRuleHint: 在用户规则中追加约束，禁止用 AskQuestion 求确认或询问细节。
+    antiSystemReminder: 系统提醒防滥用
+    antiSystemReminderHint: 在系统提醒中重申防滥用规则，进一步压低频繁弹窗倾向。
+    autoRejectFirst: 首轮调用自动拒绝
+    autoRejectFirstHint: 每轮首次调用 AskQuestion 时由客户端自动拦截拒绝，仅作为抑制偷懒反问的强约束。
   startup:
     title: 启动与窗口
   interface:

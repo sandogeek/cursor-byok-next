@@ -46,6 +46,7 @@ use self::harness::{
     CaState as HarnessCa, CursorHarness, Error as HarnessError, HarnessPaths, HarnessStatus,
     IntegrationState as HarnessIntegration,
 };
+pub use self::loop_service::{AskQuestionGuidance, AskQuestionMode, AskQuestionSettings};
 pub use self::providers::{
     CallIdPolicy, CustomProviderView, DetectModelsView, DetectionView, FetchedModelView,
     LocalMagpieStatusView, ModelDetectionView, ProtocolKind, ProviderCreateResult,
@@ -77,6 +78,8 @@ pub struct ModelsState {
     /// The configured BYOK model id (`custom:<provider>/<model>`) used for
     /// local Git commit message generation, or `null` when disabled.
     pub commit_message_model: Option<String>,
+    /// Per-mode enablement and prompt/behavior options for `AskQuestion`.
+    pub ask_question: AskQuestionSettings,
 }
 
 /// Model picker settings shared with the local loop.
@@ -94,6 +97,7 @@ impl Models {
             default_context: settings.default_context(),
             auto_review_model: settings.auto_review_model(),
             commit_message_model: settings.commit_message_model(),
+            ask_question: settings.ask_question(),
         }
     }
 }
@@ -107,6 +111,7 @@ impl std::fmt::Debug for Models {
                 "commit_message_model",
                 &self.settings.commit_message_model(),
             )
+            .field("ask_question", &self.settings.ask_question())
             .finish()
     }
 }
@@ -159,7 +164,7 @@ impl Models {
     }
 
     /// Sets the BYOK model used for local Git commit message generation, or
-    /// `null` to disable local generation and forward upstream.
+    /// `null` to turn local generation off and forward upstream.
     pub async fn set_commit_message_model(
         this: Instance<Self>,
         model_id: Option<String>,
@@ -167,6 +172,19 @@ impl Models {
         let settings = this.with(|models| Arc::clone(&models.settings));
         let worker = Arc::clone(&settings);
         blocking(move || worker.set_commit_message_model(model_id))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
+    }
+
+    /// Saves the `AskQuestion` tool mode enablement and prompt options.
+    pub async fn set_ask_question(
+        this: Instance<Self>,
+        config: AskQuestionSettings,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_ask_question(config))
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
         Ok(Self::state_from(&settings))

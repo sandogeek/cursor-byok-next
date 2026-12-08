@@ -45,12 +45,13 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── 编辑 → signal 草稿（null = 未编辑，空串 = 清掉选择）
 │   └── 保存 → Harness.setPreferredPort(number | null) → HarnessStatus → signal 镜像
 │                 └── harness.json preferredPort（下次 enable 时优先尝试）
-├── 模型选择器 / Auto-Review / Commit Message
-│   ├── resource(() => models.snapshot())         读 defaultContext / autoReviewModel / commitMessageModel（来自 catalog.json）
+├── 模型选择器 / Auto-Review / Commit Message / AskQuestion
+│   ├── resource(() => models.snapshot())         读 defaultContext / autoReviewModel / commitMessageModel / askQuestion（来自 catalog.json）
 │   ├── resource(() => providers.snapshot())      筛选已启用且具备可用密钥或 Local Magpie 的模型供 Auto-Review（含 `system-one` 决策模型）与 Commit Message（仅对话模型）下拉选择
 │   ├── Models.setDefaultContext                  持久化默认上下文档位
 │   ├── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
-│   └── Models.setCommitMessageModel(id | null)   持久化 commitMessageModel；设为关闭时清空为 null（转发官方）；已保存模型不可用时行内显示 warning 提示
+│   ├── Models.setCommitMessageModel(id | null)   持久化 commitMessageModel；设为关闭时清空为 null（转发官方）；已保存模型不可用时行内显示 warning 提示
+│   └── Models.setAskQuestion(config)             持久化 askQuestion（默认开启 Plan + Agent、决策引导、严格工具描述）并经 watch 广播给 RunReady；全关闭时摘要显示「已关闭」并禁用提示词与强约束开关（`AskQuestionSettings.tsx`）
 ├── 调用记录（详细模式与清理只在这里；调用列表页只读）
 │   ├── resource(() => calls.snapshot())        detailed / storage 计数 / degraded
 │   ├── 详细记录开关 → Calls.setDetailed → CallsSnapshot

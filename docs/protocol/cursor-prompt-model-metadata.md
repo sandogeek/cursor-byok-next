@@ -303,14 +303,15 @@ modeConfigForTurn(modeConfig, turnMode, …)
 
 ### 8.4 本地 loop 的取值决定
 
-`apps/desktop/src/loop_service/handshake.rs` 的 `agent_mode_configs()` 照抄该表（`inference/mod.rs` 只在 `run_ready_message()` 里调用）：
+`apps/desktop/src/loop_service/handshake.rs` 的 `agent_mode_configs(&AskQuestionSettings)` 沿用 6 行与 `["plan","agent"]` 切换规则，而各模式的 `enable_ask_question_tool` 改为由 `catalog.json` 的 `askQuestion`（`AskQuestionSettings`）驱动并在系统设置中可配：
 
 - 6 行齐全（缺行即 turn 失败）；
 - 只有 `agent` 与 `plan` 带切换配置，目标固定 `["plan","agent"]`；`multitask` 由客户端在 root 会话里再过滤一次；
-- `enable_ask_question_tool` 显式 `false`：wire 上等价于缺省，但显式写出来，避免读者以为漏填；
+- `enable_ask_question_tool` 默认开启 `agent` 与 `plan`（其余 4 个模式为 `false`），同时在 `feature_flags` 中配套默认开启 `enableAntiAskQuestionToolDescription` 与 `askQuestionDecisionGuidance` 抑制 `Agent` 滥问；当全部模式均关闭时省略所有 `AskQuestion` 相关 flag 并让 `plan` 退回 inline 提问；
+- `ask_question_config.auto_reject_first` 同样由 `AskQuestionSettings.auto_reject_first` 控制（默认 `false`）；
 - `use_new_plan_mode_prompts = Some(false)`，与官方一致。
 
-这不是“少广告一个工具”的取舍：`AskQuestion` 是否出现决定 plan turn 会不会走 inline 提问（`askQuestionsInline`），`SwitchMode` 目标决定模型能跳到哪些模式。三者必须按官方组合一起给，混搭会得到上游不存在的工具面。字段位于 prompt 前缀的 mode 段，取值只依赖常量，不随请求变化，prefix cache 不受影响。
+这不是“少广告一个工具”的取舍：`AskQuestion` 是否出现决定 plan turn 会不会走 inline 提问（`askQuestionsInline`），`SwitchMode` 目标决定模型能跳到哪些模式。字段位于 prompt 前缀的 mode 段，在一次 run 内固定不变，prefix cache 不受影响。
 
 ### 8.5 验证
 

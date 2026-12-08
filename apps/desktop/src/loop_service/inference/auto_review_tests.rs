@@ -35,8 +35,15 @@ async fn next_prompt_metadata(
     ready.prompt_model_metadata.unwrap()
 }
 
-#[tokio::test]
-async fn active_auto_review_model_enables_smart_mode_classifier_in_run_ready() {
+fn setup_test_service() -> (
+    tempfile::TempDir,
+    ProviderStore,
+    String,
+    String,
+    tokio::sync::watch::Sender<Option<String>>,
+    tokio::sync::watch::Sender<AskQuestionSettings>,
+    InferenceService,
+) {
     let root = tempfile::tempdir().unwrap();
     let providers = ProviderStore::at(root.path().join("providers.json")).unwrap();
     let (pid, _) = providers
@@ -60,12 +67,20 @@ async fn active_auto_review_model_enables_smart_mode_classifier_in_run_ready() {
         .unwrap();
     let full_id = format!("custom:{pid}/gpt-5");
     let (tx, rx) = tokio::sync::watch::channel(Some(full_id.clone()));
-    let service = InferenceService::with_auto_review(
+    let (ask_tx, ask_rx) = tokio::sync::watch::channel(AskQuestionSettings::default());
+    let service = InferenceService::with_settings(
         providers.clone(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
         rx,
+        ask_rx,
     );
+    (root, providers, pid, full_id, tx, ask_tx, service)
+}
+
+#[tokio::test]
+async fn active_auto_review_model_enables_smart_mode_classifier_in_run_ready() {
+    let (_root, providers, pid, full_id, tx, _ask_tx, service) = setup_test_service();
 
     let metadata = next_prompt_metadata(&service, &full_id, "ar-enabled").await;
     assert_eq!(metadata.smart_mode_classifier_mode, Some(true));
@@ -94,4 +109,73 @@ async fn active_auto_review_model_enables_smart_mode_classifier_in_run_ready() {
     assert_eq!(metadata3.smart_mode_classifier_mode, Some(true));
     assert_eq!(metadata3.smart_mode_classifier_shadow_mode, Some(false));
     assert_eq!(metadata3.smart_mode_classifier_invoked_files, Some(true));
+}
+
+#[tokio::test]
+async fn live_ask_question_settings_update_takes_effect_on_next_run() {
+    let (_root, _providers, _pid, full_id, _tx, ask_tx, service) = setup_test_service();
+
+    let metadata = next_prompt_metadata(&service, &full_id, "ask-default").await;
+    assert_eq!(
+        metadata
+            .agent_mode_configs
+            .iter()
+            .filter(|c| c.enable_ask_question_tool)
+            .map(|c| c.mode_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["agent", "plan"]
+    );
+    assert!(
+        !metadata
+            .ask_question_config
+            .as_ref()
+            .unwrap()
+            .auto_reject_first
+    );
+
+    let _ = ask_tx.send(AskQuestionSettings {
+        enabled_modes: vec![crate::loop_service::AskQuestionMode::Plan],
+        anti_tool_description: false,
+        guidance: crate::loop_service::AskQuestionGuidance::Full,
+        anti_user_rule: true,
+        anti_system_reminder: true,
+        auto_reject_first: true,
+    });
+    let ask_updated = next_prompt_metadata(&service, &full_id, "ask-updated").await;
+    assert_eq!(
+        ask_updated
+            .agent_mode_configs
+            .iter()
+            .filter(|c| c.enable_ask_question_tool)
+            .map(|c| c.mode_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["plan"]
+    );
+    assert!(
+        ask_updated
+            .ask_question_config
+            .as_ref()
+            .unwrap()
+            .auto_reject_first
+    );
+    assert!(
+        ask_updated
+            .feature_flags
+            .contains_key("askQuestionSystemPromptGuidance")
+    );
+    assert!(
+        ask_updated
+            .feature_flags
+            .contains_key("enableAntiAskQuestionUserRule")
+    );
+    assert!(
+        ask_updated
+            .feature_flags
+            .contains_key("enableAntiAskQuestionSysReminder")
+    );
+    assert!(
+        !ask_updated
+            .feature_flags
+            .contains_key("enableAntiAskQuestionToolDescription")
+    );
 }

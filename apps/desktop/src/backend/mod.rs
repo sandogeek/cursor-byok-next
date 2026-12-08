@@ -94,11 +94,12 @@ impl Backend {
         let web_tools_settings = web_tools::shared_settings()?;
         let web_tools_runtime = web_tools::WebToolsRuntime::new()?;
         let image_gen_settings = image_gen::shared_settings()?;
-        let inference = InferenceService::with_auto_review(
+        let inference = InferenceService::with_settings(
             providers.clone(),
             knowledge.clone(),
             calls.clone(),
             catalog.subscribe_auto_review(),
+            catalog.subscribe_ask_question(),
         );
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -578,11 +579,12 @@ pub(crate) fn router_for_test(knowledge: KnowledgeService, proxy: proxy::CursorP
     let web_tools_settings = web_tools::WebToolsSettings::at(directory.join("web-tools.json"));
     let web_tools_runtime = web_tools::WebToolsRuntime::new().expect("temporary web tools runtime");
     let image_gen_settings = image_gen::ImageGenSettings::at(directory.join("image-gen.json"));
-    let inference = InferenceService::with_auto_review(
+    let inference = InferenceService::with_settings(
         providers.clone(),
         knowledge.clone(),
         calls.clone(),
         catalog.subscribe_auto_review(),
+        catalog.subscribe_ask_question(),
     );
     router(
         RouterServices {

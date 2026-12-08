@@ -1,7 +1,7 @@
 import { cleanup, effect, platform, Scroll, signal, Text, token, View } from "nsh";
 import { Application, Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import type { DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
+import type { AskQuestionSettings as AskQuestionConfig, DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
 import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import { Button, IconButton } from "../ui/Button";
@@ -51,6 +51,7 @@ export interface ModelPreferences {
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
   setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
   setCommitMessageModel(modelId: string | null): Promise<ModelsState>;
+  setAskQuestion(config: AskQuestionConfig): Promise<ModelsState>;
 }
 
 export type { ImageGenPreferences, WebToolsPreferences };

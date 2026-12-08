@@ -2,6 +2,7 @@ import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, Overview, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
+import { defaultAskQuestionSettings } from "../src/screens/AskQuestionSettings";
 import { defaultWebToolsState } from "../src/screens/WebToolsSettings";
 import { restoreLocale } from "../src/screens/Language";
 import { updateDialogOpen, updateState } from "../src/screens/updates";
@@ -207,21 +208,31 @@ const models = {
     defaultContext: "200k" as const,
     autoReviewModel: null,
     commitMessageModel: null,
+    askQuestion: defaultAskQuestionSettings,
   }),
   setDefaultContext: async () => ({
     defaultContext: "200k" as const,
     autoReviewModel: null,
     commitMessageModel: null,
+    askQuestion: defaultAskQuestionSettings,
   }),
   setAutoReviewModel: async (modelId: string | null) => ({
     defaultContext: "200k" as const,
     autoReviewModel: modelId,
     commitMessageModel: null,
+    askQuestion: defaultAskQuestionSettings,
   }),
   setCommitMessageModel: async (modelId: string | null) => ({
     defaultContext: "200k" as const,
     autoReviewModel: null,
     commitMessageModel: modelId,
+    askQuestion: defaultAskQuestionSettings,
+  }),
+  setAskQuestion: async (askQuestion = defaultAskQuestionSettings) => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: null,
+    commitMessageModel: null,
+    askQuestion,
   }),
 };
 

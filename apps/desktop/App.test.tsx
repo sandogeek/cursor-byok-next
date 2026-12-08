@@ -1,6 +1,7 @@
 import { expect, open, test, type OpenOptions } from "nsh/test";
 import { Harness } from "cursor-byok-next/native";
 import type {
+  AskQuestionSettings,
   CallDetail,
   CallRecord,
   CallsSnapshot,
@@ -152,7 +153,19 @@ function options(
   let log = records;
   let showDockIcon = true;
   let silentStart = false;
-  let models: ModelsState = { defaultContext: "200k", autoReviewModel: null, commitMessageModel: null };
+  let models: ModelsState = {
+    defaultContext: "200k",
+    autoReviewModel: null,
+    commitMessageModel: null,
+    askQuestion: {
+      enabledModes: ["agent", "plan"],
+      antiToolDescription: true,
+      guidance: "decisions",
+      antiUserRule: false,
+      antiSystemReminder: false,
+      autoRejectFirst: false,
+    },
+  };
   let webTools: WebToolsState = {
     searchMode: "local",
     searchProviders: [
@@ -250,6 +263,11 @@ function options(
         "models.setCommitMessageModel": ({ modelId }: { modelId: string | null }) => {
           calls.push(`commit-message:${modelId ?? "off"}`);
           models = { ...models, commitMessageModel: modelId };
+          return models;
+        },
+        "models.setAskQuestion": ({ config }: { config: AskQuestionSettings }) => {
+          calls.push(`ask-question:${config.enabledModes.join(",")}:${config.guidance}:${config.antiToolDescription}:${config.antiUserRule}:${config.antiSystemReminder}:${config.autoRejectFirst}`);
+          models = { ...models, askQuestion: config };
           return models;
         },
         "webTools.snapshot": () => webTools,
@@ -983,6 +1001,14 @@ test("已保存的 Auto-Review 模型不可用时在设置页展示警告", asyn
     defaultContext: "200k" as const,
     autoReviewModel: "custom:removed/model",
     commitMessageModel: null,
+    askQuestion: {
+      enabledModes: ["agent", "plan"],
+      antiToolDescription: true,
+      guidance: "decisions",
+      antiUserRule: false,
+      antiSystemReminder: false,
+      autoRejectFirst: false,
+    },
   });
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");
@@ -1058,11 +1084,47 @@ test("已保存的 Commit Message 模型不可用时在设置页展示警告", a
     defaultContext: "200k" as const,
     autoReviewModel: null,
     commitMessageModel: "custom:removed/commit-model",
+    askQuestion: {
+      enabledModes: ["agent", "plan"],
+      antiToolDescription: true,
+      guidance: "decisions",
+      antiUserRule: false,
+      antiSystemReminder: false,
+      autoRejectFirst: false,
+    },
   });
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");
   expect(app.texts()).toContain("custom:removed/commit-model (不可用)");
   expect(app.texts()).toContain("当前保存的模型已禁用或缺少可用密钥，生成提交信息将失败，请改选模型或设为关闭。");
+});
+
+test("系统设置页可配置 AskQuestion 模式与防滥用选项，默认开启 Plan 与 Agent", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  await app.press("系统设置");
+  expect(app.texts()).toContain("AskQuestion 工具");
+  expect(app.texts()).toContain("已开启：Plan · Agent");
+  expect(app.enabled("id:settings-ask-question-anti-description")).toBe(true);
+
+  await app.press("id:settings-ask-question-mode-debug");
+  expect(calls).toEqual(["ask-question:plan,agent,debug:decisions:true:false:false:false"]);
+  expect(app.texts()).toContain("已开启：Plan · Agent · Debug");
+
+  await app.press("id:settings-ask-question-guidance-full");
+  await app.press("id:settings-ask-question-anti-description");
+  await app.press("id:settings-ask-question-anti-user-rule");
+  await app.press("id:settings-ask-question-anti-sys-reminder");
+  await app.press("id:settings-ask-question-auto-reject-first");
+  expect(calls.at(-1)).toBe("ask-question:plan,agent,debug:full:false:true:true:true");
+
+  // 关闭所有模式后，标题摘要显示已关闭且提示词/强约束选项禁用
+  await app.press("id:settings-ask-question-mode-plan");
+  await app.press("id:settings-ask-question-mode-agent");
+  await app.press("id:settings-ask-question-mode-debug");
+  expect(app.texts()).toContain("已关闭");
+  expect(app.enabled("id:settings-ask-question-anti-description")).toBe(false);
+  expect(app.enabled("id:settings-ask-question-auto-reject-first")).toBe(false);
 });
 
 test("系统设置页保存端口与清理存储都走真实边界", async () => {

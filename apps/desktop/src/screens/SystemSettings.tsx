@@ -2,9 +2,10 @@ import { appInfo, openUrl, createMotion, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { CallsSnapshot, CustomProviderView, HarnessState, ImageGenPatch, ImageGenState, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
+import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, HarnessState, ImageGenPatch, ImageGenState, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
 import type { CursorTakeover, DesktopPreferences, ImageGenPreferences, ModelPreferences, WebToolsPreferences } from "./Cursor";
 import type { CustomProvidersCatalog } from "./Providers";
+import { AskQuestionSettings, defaultAskQuestionSettings } from "./AskQuestionSettings";
 import { defaultImageGenState, ImageGenSettings } from "./ImageGenSettings";
 import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
 import { chooseAppearance, readAppearance, type Appearance } from "../ui/appearance";
@@ -67,7 +68,12 @@ const emptyCalls: CallsSnapshot = {
   degraded: false,
 };
 
-const initialModels: ModelsState = { defaultContext: "200k", autoReviewModel: null, commitMessageModel: null };
+const initialModels: ModelsState = {
+  defaultContext: "200k",
+  autoReviewModel: null,
+  commitMessageModel: null,
+  askQuestion: defaultAskQuestionSettings,
+};
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
 
@@ -256,6 +262,12 @@ export function SystemSettings(props: {
     if (next === saved) return;
     void perform(async () => {
       models.mutate(await props.models.setCommitMessageModel(next));
+    });
+  };
+
+  const saveAskQuestion = (next: AskQuestionConfig) => {
+    void perform(async () => {
+      models.mutate(await props.models.setAskQuestion(next));
     });
   };
 
@@ -602,6 +614,12 @@ export function SystemSettings(props: {
             onSave={saveImageGen}
           />
         </If>
+
+        <AskQuestionSettings
+          value={() => modelSettings().askQuestion}
+          disabled={() => busy() || models.loading()}
+          onChange={saveAskQuestion}
+        />
 
         <SettingGroup label={t("settings.startup.title")}>
           <SettingRow
