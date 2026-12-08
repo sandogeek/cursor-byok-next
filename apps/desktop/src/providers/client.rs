@@ -103,19 +103,40 @@ fn is_loopback_host(url: &Url) -> bool {
     }
 }
 
-pub(crate) fn auth_headers(protocol: ProtocolKind, secret: &str) -> HashMap<String, String> {
+pub(crate) fn auth_headers(
+    protocol: ProtocolKind,
+    secret: &str,
+    url: &Url,
+) -> HashMap<String, String> {
     match protocol {
         ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses | ProtocolKind::SystemOne => {
             HashMap::from([("authorization".into(), format!("Bearer {secret}"))])
         }
         ProtocolKind::Anthropic => HashMap::from([("x-api-key".into(), secret.to_owned())]),
+        ProtocolKind::Gemini => {
+            let mut headers = HashMap::from([("x-goog-api-key".into(), secret.to_owned())]);
+            let official = url
+                .host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("generativelanguage.googleapis.com"));
+            if !official {
+                headers.insert("authorization".into(), format!("Bearer {secret}"));
+            }
+            headers
+        }
     }
 }
 
-pub(crate) fn resolve_endpoint(base_url: &str, protocol: ProtocolKind) -> Result<String> {
+pub(crate) fn resolve_endpoint(
+    base_url: &str,
+    protocol: ProtocolKind,
+    model: &str,
+) -> Result<String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     let parsed = Url::parse(trimmed)
         .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+    if protocol == ProtocolKind::Gemini {
+        return resolve_gemini_endpoint(&parsed, model);
+    }
     if protocol == ProtocolKind::SystemOne
         && (trimmed.ends_with("/systemone") || trimmed.ends_with("/decisions"))
     {
@@ -126,6 +147,7 @@ pub(crate) fn resolve_endpoint(base_url: &str, protocol: ProtocolKind) -> Result
         ProtocolKind::OpenAiResponses => "/responses",
         ProtocolKind::Anthropic => "/messages",
         ProtocolKind::SystemOne => "/systemone",
+        ProtocolKind::Gemini => unreachable!("Gemini returned above"),
     };
     if trimmed.ends_with(suffix) {
         return Ok(trimmed.to_owned());
@@ -138,10 +160,74 @@ pub(crate) fn resolve_endpoint(base_url: &str, protocol: ProtocolKind) -> Result
     }
 }
 
-pub(crate) fn resolve_models_url(base_url: &str) -> Result<String> {
+fn resolve_gemini_endpoint(parsed: &Url, model: &str) -> Result<String> {
+    let model = model.trim().strip_prefix("models/").unwrap_or(model.trim());
+    if model.is_empty() {
+        return Err(Error::Config("Gemini model ID must not be empty".into()));
+    }
+    let mut url = parsed.clone();
+    let path = parsed.path().trim_end_matches('/').to_owned();
+    if path.ends_with(":generateContent") {
+        url.set_path(&format!(
+            "{}:streamGenerateContent",
+            path.strip_suffix(":generateContent").unwrap_or(&path)
+        ));
+    } else if path.ends_with(":streamGenerateContent") {
+        // A complete endpoint already names its model and operation.
+    } else if path.contains("/models/") && !path.ends_with("/models") {
+        url.set_path(&format!("{path}:streamGenerateContent"));
+    } else {
+        let versioned =
+            path.ends_with("/v1beta") || path.ends_with("/v1") || path.ends_with("/v1alpha");
+        let models = path.ends_with("/models");
+        let resource = format!("{model}:streamGenerateContent");
+        let mut segments = url.path_segments_mut().map_err(|()| {
+            Error::Config("Gemini provider base URL cannot contain path segments".into())
+        })?;
+        segments.pop_if_empty();
+        if !versioned && !models {
+            segments.push("v1beta").push("models");
+        } else if versioned {
+            segments.push("models");
+        }
+        segments.push(&resource);
+    }
+    if !url.query_pairs().any(|(name, _)| name == "alt") {
+        url.query_pairs_mut().append_pair("alt", "sse");
+    }
+    Ok(url.into())
+}
+
+fn resolve_gemini_models_url(parsed: &Url) -> String {
+    let path = parsed.path().trim_end_matches('/');
+    let root = match path.split_once("/models/") {
+        Some((prefix, _)) => prefix,
+        None => path.strip_suffix("/models").unwrap_or(path),
+    };
+    let root = root
+        .strip_suffix(":streamGenerateContent")
+        .or_else(|| root.strip_suffix(":generateContent"))
+        .unwrap_or(root);
+    let versioned =
+        root.ends_with("/v1beta") || root.ends_with("/v1") || root.ends_with("/v1alpha");
+    let models_path = if versioned {
+        format!("{root}/models")
+    } else {
+        format!("{root}/v1beta/models")
+    };
+    let mut url = parsed.clone();
+    url.set_path(&models_path);
+    url.set_query(None);
+    url.into()
+}
+
+pub(crate) fn resolve_models_url(base_url: &str, protocol: ProtocolKind) -> Result<String> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    let _parsed = Url::parse(trimmed)
+    let parsed = Url::parse(trimmed)
         .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
+    if protocol == ProtocolKind::Gemini {
+        return Ok(resolve_gemini_models_url(&parsed));
+    }
     if trimmed.ends_with("/models") {
         return Ok(trimmed.to_owned());
     }
@@ -156,8 +242,6 @@ pub(crate) fn resolve_models_url(base_url: &str) -> Result<String> {
             return Ok(format!("{prefix}/models"));
         }
     }
-    let parsed = Url::parse(trimmed)
-        .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
     let path = parsed.path().trim_end_matches('/');
     if path.is_empty() {
         Ok(format!("{trimmed}/v1/models"))
@@ -175,7 +259,7 @@ pub(super) fn stream_target(
 ) -> ProviderStream {
     Box::pin(async_stream::try_stream! {
         let target = target?;
-        let endpoint = resolve_endpoint(&target.base_url, target.protocol)?;
+        let endpoint = resolve_endpoint(&target.base_url, target.protocol, &target.upstream_model_id)?;
         let url = Url::parse(&endpoint)
             .map_err(|error| Error::Config(format!("invalid provider endpoint URL: {error}")))?;
         let client = http.client_for(&url)?;
@@ -196,7 +280,7 @@ pub(super) fn stream_target(
                 format!("{prompt}\n\n{instructions}")
             };
         }
-        let mut headers = auth_headers(target.protocol, &target.secret);
+        let mut headers = auth_headers(target.protocol, &target.secret, &url);
         for header in &target.headers {
             headers.insert(header.name.clone(), header.value.clone());
         }
@@ -264,7 +348,7 @@ pub(super) async fn decide_target(
             target.upstream_model_id
         )));
     }
-    let endpoint = resolve_endpoint(&target.base_url, target.protocol)?;
+    let endpoint = resolve_endpoint(&target.base_url, target.protocol, &target.upstream_model_id)?;
     let url = Url::parse(&endpoint)
         .map_err(|error| Error::Config(format!("invalid provider endpoint URL: {error}")))?;
     let client = http.client_for(&url)?;
@@ -278,7 +362,7 @@ pub(super) async fn decide_target(
         ("accept".into(), "application/json".into()),
         ("content-type".into(), "application/json".into()),
     ]);
-    for (name, value) in auth_headers(target.protocol, &target.secret) {
+    for (name, value) in auth_headers(target.protocol, &target.secret, &url) {
         headers.insert(name, value);
     }
     for header in &target.headers {
@@ -381,60 +465,141 @@ mod tests {
     #[test]
     fn resolves_protocol_endpoints_and_models_urls() {
         assert_eq!(
-            resolve_endpoint("https://api.openai.com", ProtocolKind::OpenAiChat).unwrap(),
+            resolve_endpoint("https://api.openai.com", ProtocolKind::OpenAiChat, "gpt-5").unwrap(),
             "https://api.openai.com/v1/chat/completions"
         );
         assert_eq!(
-            resolve_endpoint("https://api.openai.com/v1", ProtocolKind::OpenAiResponses).unwrap(),
+            resolve_endpoint(
+                "https://api.openai.com/v1",
+                ProtocolKind::OpenAiResponses,
+                "gpt-5"
+            )
+            .unwrap(),
             "https://api.openai.com/v1/responses"
         );
         assert_eq!(
-            resolve_endpoint("https://gateway.example/proxy", ProtocolKind::Anthropic).unwrap(),
+            resolve_endpoint(
+                "https://gateway.example/proxy",
+                ProtocolKind::Anthropic,
+                "claude"
+            )
+            .unwrap(),
             "https://gateway.example/proxy/messages"
         );
         assert_eq!(
             resolve_endpoint(
                 "https://gateway.example/custom/chat/completions",
-                ProtocolKind::OpenAiChat
+                ProtocolKind::OpenAiChat,
+                "gpt-5",
             )
             .unwrap(),
             "https://gateway.example/custom/chat/completions"
         );
         assert_eq!(
-            resolve_models_url("https://api.openai.com").unwrap(),
+            resolve_models_url("https://api.openai.com", ProtocolKind::OpenAiChat).unwrap(),
             "https://api.openai.com/v1/models"
         );
         assert_eq!(
-            resolve_models_url("https://api.openai.com/v1").unwrap(),
+            resolve_models_url("https://api.openai.com/v1", ProtocolKind::OpenAiChat).unwrap(),
             "https://api.openai.com/v1/models"
         );
         assert_eq!(
-            resolve_models_url("https://api.anthropic.com/v1/messages").unwrap(),
+            resolve_models_url(
+                "https://api.anthropic.com/v1/messages",
+                ProtocolKind::Anthropic
+            )
+            .unwrap(),
             "https://api.anthropic.com/v1/models"
         );
         assert_eq!(
-            resolve_endpoint("https://openrouter.ai/api/v1", ProtocolKind::SystemOne).unwrap(),
+            resolve_endpoint(
+                "https://openrouter.ai/api/v1",
+                ProtocolKind::SystemOne,
+                "model"
+            )
+            .unwrap(),
             "https://openrouter.ai/api/v1/systemone"
         );
         assert_eq!(
             resolve_endpoint(
                 "https://openrouter.ai/api/alpha/decisions",
-                ProtocolKind::SystemOne
+                ProtocolKind::SystemOne,
+                "model",
             )
             .unwrap(),
             "https://openrouter.ai/api/alpha/decisions"
         );
         assert_eq!(
-            resolve_endpoint("https://api.typesafe.ai", ProtocolKind::SystemOne).unwrap(),
+            resolve_endpoint("https://api.typesafe.ai", ProtocolKind::SystemOne, "model").unwrap(),
             "https://api.typesafe.ai/v1/systemone"
         );
         assert_eq!(
-            resolve_models_url("https://openrouter.ai/api/v1/systemone").unwrap(),
+            resolve_models_url(
+                "https://openrouter.ai/api/v1/systemone",
+                ProtocolKind::SystemOne
+            )
+            .unwrap(),
             "https://openrouter.ai/api/v1/models"
         );
         assert_eq!(
-            resolve_models_url("https://openrouter.ai/api/alpha/decisions").unwrap(),
+            resolve_models_url(
+                "https://openrouter.ai/api/alpha/decisions",
+                ProtocolKind::SystemOne
+            )
+            .unwrap(),
             "https://openrouter.ai/api/alpha/models"
+        );
+    }
+
+    #[test]
+    fn resolves_gemini_endpoints_and_authentication() {
+        let official = Url::parse("https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse").unwrap();
+        assert_eq!(
+            resolve_endpoint(
+                "https://generativelanguage.googleapis.com",
+                ProtocolKind::Gemini,
+                "models/gemini-3-pro",
+            )
+            .unwrap(),
+            official.as_str()
+        );
+        assert_eq!(
+            resolve_endpoint(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+                ProtocolKind::Gemini,
+                "gemini-3-pro",
+            )
+            .unwrap(),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(
+            resolve_endpoint(
+                "https://relay.example/v1beta/models",
+                ProtocolKind::Gemini,
+                "gemini-3-flash"
+            )
+            .unwrap(),
+            "https://relay.example/v1beta/models/gemini-3-flash:streamGenerateContent?alt=sse"
+        );
+        assert_eq!(
+            resolve_models_url(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse",
+                ProtocolKind::Gemini,
+            )
+            .unwrap(),
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+        let official_headers = auth_headers(ProtocolKind::Gemini, "secret", &official);
+        assert_eq!(
+            official_headers.get("x-goog-api-key").map(String::as_str),
+            Some("secret")
+        );
+        assert!(!official_headers.contains_key("authorization"));
+        let relay = Url::parse("https://relay.example/v1beta/models").unwrap();
+        let relay_headers = auth_headers(ProtocolKind::Gemini, "secret", &relay);
+        assert_eq!(
+            relay_headers.get("authorization").map(String::as_str),
+            Some("Bearer secret")
         );
     }
 
@@ -539,6 +704,84 @@ mod tests {
             raw_req
                 .to_ascii_lowercase()
                 .contains("x-api-key: sk-custom-secret-1234")
+        );
+    }
+
+    #[tokio::test]
+    async fn streams_native_gemini_with_model_in_the_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n\n\
+                   data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"lookup\",\"args\":{\"q\":\"rust\"}}}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":2,\"totalTokenCount\":6}}\n\n";
+        let (origin, req_rx) = mock_sse_server(
+            "/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse",
+            sse,
+        )
+        .await;
+        let (pid, _) = store
+            .create_provider(
+                "gemini",
+                &origin,
+                ProtocolKind::Gemini,
+                Some("k1"),
+                Some("sk-gemini-secret"),
+            )
+            .unwrap();
+        store
+            .add_models(
+                &pid,
+                vec![AddModelInput {
+                    id: "models/gemini-3-pro".into(),
+                    ..AddModelInput::default()
+                }],
+            )
+            .unwrap();
+        let full_id = custom_model_id(&pid, "models/gemini-3-pro");
+        let mut invocation = sample_invocation(&full_id);
+        invocation.request.prompt.tools = vec![crate::model::ToolDefinition {
+            name: "lookup".into(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object"}),
+        }];
+        let events: Vec<ModelEvent> = store
+            .stream_model(invocation, CancellationToken::new(), None)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ModelEvent::TextDelta(text) if text == "hello"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ModelEvent::ToolCallEnd { index: 0 }))
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ModelEvent::Done(crate::provider::FinishReason::ToolUse)
+        )));
+        let (_line, raw_req) = req_rx.await.unwrap();
+        let lower = raw_req.to_ascii_lowercase();
+        assert!(
+            lower.contains("x-goog-api-key: sk-gemini-secret"),
+            "{raw_req}"
+        );
+        assert!(
+            lower.contains("authorization: bearer sk-gemini-secret"),
+            "{raw_req}"
+        );
+        let body = raw_req.split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert!(body.get("model").is_none());
+        assert!(body.get("stream").is_none());
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "hi");
+        assert_eq!(
+            body["tools"][0]["functionDeclarations"][0]["name"],
+            "lookup"
         );
     }
 

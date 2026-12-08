@@ -30,7 +30,7 @@ providers:
     status: Could not read custom providers
   empty:
     title: Add custom provider
-    body: Supports OpenAI Chat, OpenAI Responses, and Anthropic protocols with multi-key rotation and model discovery.
+    body: Supports OpenAI Chat, OpenAI Responses, Anthropic, and Gemini protocols with multi-key rotation and model discovery.
   add:
     open: Add provider
     title: Custom provider
@@ -80,6 +80,7 @@ providers:
     openaiChat: OpenAI compatible
     openaiResponses: OpenAI Responses
     anthropic: Anthropic compatible
+    gemini: Gemini GenerateContent
     systemOne: System One (Decisions)
     inherit: Use provider default
   fields:

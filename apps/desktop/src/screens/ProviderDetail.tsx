@@ -115,12 +115,14 @@ export const protocolOptions = (): SelectItem[] => [
   { value: "openai-chat", title: t("providers.protocol.openaiChat") },
   { value: "openai-responses", title: t("providers.protocol.openaiResponses") },
   { value: "anthropic", title: t("providers.protocol.anthropic") },
+  { value: "gemini", title: t("providers.protocol.gemini") },
   { value: "system-one", title: t("providers.protocol.systemOne") },
 ];
 
 export const protocolTitle = (protocol: ProtocolKind): string => {
   if (protocol === "openai-responses") return t("providers.protocol.openaiResponses");
   if (protocol === "anthropic") return t("providers.protocol.anthropic");
+  if (protocol === "gemini") return t("providers.protocol.gemini");
   if (protocol === "system-one") return t("providers.protocol.systemOne");
   return t("providers.protocol.openaiChat");
 };

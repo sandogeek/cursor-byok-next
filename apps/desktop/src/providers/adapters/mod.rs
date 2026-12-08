@@ -2,6 +2,7 @@
 
 mod anthropic;
 mod chat;
+mod gemini;
 mod responses;
 pub(crate) mod system_one;
 mod tools;
@@ -43,6 +44,9 @@ pub enum ProtocolKind {
     #[prop(rename = "anthropic")]
     #[serde(rename = "anthropic")]
     Anthropic,
+    #[prop(rename = "gemini")]
+    #[serde(rename = "gemini")]
+    Gemini,
     #[prop(rename = "system-one")]
     #[serde(rename = "system-one")]
     SystemOne,
@@ -54,6 +58,7 @@ impl ProtocolKind {
             "openai-chat" => Ok(Self::OpenAiChat),
             "openai-responses" => Ok(Self::OpenAiResponses),
             "anthropic" => Ok(Self::Anthropic),
+            "gemini" => Ok(Self::Gemini),
             "system-one" => Ok(Self::SystemOne),
             other => Err(Error::Protocol(format!("unknown protocol: {other}"))),
         }
@@ -67,7 +72,7 @@ impl ProtocolKind {
     fn extra_headers(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Anthropic => &[("anthropic-version", "2023-06-01")],
-            Self::OpenAiChat | Self::OpenAiResponses | Self::SystemOne => &[],
+            Self::OpenAiChat | Self::OpenAiResponses | Self::Gemini | Self::SystemOne => &[],
         }
     }
 }
@@ -127,6 +132,9 @@ pub(crate) fn prepare_stream_request(
         ProtocolKind::Anthropic => {
             anthropic::build_body(model_name, invocation, &tool_names, call_id_policy)?
         }
+        ProtocolKind::Gemini => {
+            gemini::build_body(model_name, invocation, &tool_names, call_id_policy)?
+        }
         ProtocolKind::SystemOne => {
             return Err(Error::Config(
                 "System One decision models cannot be used for streaming chat".into(),
@@ -173,6 +181,7 @@ pub(crate) async fn execute_stream(
         ProtocolKind::OpenAiChat => Box::new(chat::Parser::new(tool_names)),
         ProtocolKind::OpenAiResponses => Box::new(responses::Parser::new(tool_names)),
         ProtocolKind::Anthropic => Box::new(anthropic::Parser::new(tool_names)),
+        ProtocolKind::Gemini => Box::new(gemini::Parser::new(tool_names)),
         ProtocolKind::SystemOne => {
             return Err(Error::Config(
                 "System One decision models cannot be used for streaming chat".into(),

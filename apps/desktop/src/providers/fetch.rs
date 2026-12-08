@@ -68,21 +68,27 @@ struct ModelsEnvelope {
 
 #[derive(Debug, Deserialize)]
 struct RawModelEntry {
+    #[serde(default)]
     id: String,
+    /// Gemini's resource name (`models/gemini-...`); other catalogs use `id`.
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     magpie_label: Option<String>,
-    #[serde(default, alias = "displayName", alias = "name")]
+    #[serde(default, alias = "displayName")]
     display_name: Option<String>,
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
     output_modalities: Vec<String>,
-    #[serde(default)]
+    #[serde(default, alias = "inputTokenLimit")]
     context_window: Option<u64>,
     #[serde(default)]
     context_length: Option<u64>,
-    #[serde(default, alias = "maxOutputTokens")]
+    #[serde(default, alias = "outputTokenLimit", alias = "maxOutputTokens")]
     max_output_tokens: Option<u64>,
+    #[serde(default, alias = "supportedGenerationMethods")]
+    supported_generation_methods: Vec<String>,
     #[serde(default)]
     modalities: Option<Modalities>,
     #[serde(default)]
@@ -231,7 +237,7 @@ pub(super) async fn fetch_magpie_models(
 }
 
 fn resolve_fetch_models_url(base_url: &str, protocol: ProtocolKind) -> Result<Url> {
-    let endpoint = resolve_models_url(base_url)?;
+    let endpoint = resolve_models_url(base_url, protocol)?;
     let mut url = Url::parse(&endpoint)
         .map_err(|error| Error::Config(format!("invalid models endpoint URL: {error}")))?;
     if protocol == ProtocolKind::SystemOne
@@ -270,10 +276,10 @@ async fn fetch_models_bytes(
 ) -> Result<Vec<u8>> {
     let url = resolve_fetch_models_url(base_url, protocol)?;
     let mut request = client
-        .get(url)
+        .get(url.clone())
         .timeout(timeout)
         .header("accept", "application/json");
-    for (name, value) in auth_headers(protocol, secret) {
+    for (name, value) in auth_headers(protocol, secret, &url) {
         request = request.header(name, value);
     }
     for (name, value) in extra_headers {
@@ -340,7 +346,15 @@ fn parse_models_payload_with_order(bytes: &[u8], order: ModelOrder) -> Result<Ve
         if is_non_chat_kind(entry.kind.as_deref()) {
             continue;
         }
-        let id = entry.id.trim().to_owned();
+        if !entry.supported_generation_methods.is_empty()
+            && !entry
+                .supported_generation_methods
+                .iter()
+                .any(|method| method == "generateContent")
+        {
+            continue;
+        }
+        let id = raw_model_id(&entry);
         if id.is_empty() || !seen.insert(id.clone()) {
             continue;
         }
@@ -350,6 +364,18 @@ fn parse_models_payload_with_order(bytes: &[u8], order: ModelOrder) -> Result<Ve
         models.sort_by(|left, right| left.id.cmp(&right.id));
     }
     Ok(models)
+}
+
+fn raw_model_id(entry: &RawModelEntry) -> String {
+    let id = if entry.id.trim().is_empty() {
+        entry.name.as_deref().unwrap_or_default()
+    } else {
+        &entry.id
+    };
+    id.trim()
+        .strip_prefix("models/")
+        .unwrap_or(id.trim())
+        .to_owned()
 }
 
 fn parse_magpie_models_payload(bytes: &[u8]) -> Result<MagpieCatalog> {
@@ -373,7 +399,7 @@ fn parse_magpie_models_payload(bytes: &[u8]) -> Result<MagpieCatalog> {
     let mut catalog = MagpieCatalog::default();
 
     for entry in entries {
-        let id = entry.id.trim().to_owned();
+        let id = raw_model_id(&entry);
         if id.is_empty() {
             continue;
         }
@@ -395,7 +421,7 @@ fn parse_magpie_models_payload(bytes: &[u8]) -> Result<MagpieCatalog> {
     }
 
     for entry in drawers {
-        let id = entry.id.trim().to_owned();
+        let id = raw_model_id(&entry);
         if id.is_empty() || !seen_images.insert(id.clone()) {
             continue;
         }
@@ -468,6 +494,13 @@ fn entry_display_name(entry: &RawModelEntry, id: &str) -> String {
                 .as_deref()
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
+        })
+        .or_else(|| {
+            entry
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && !name.starts_with("models/"))
         })
         .unwrap_or(id)
         .to_owned()
@@ -677,7 +710,9 @@ fn price_from(pricing: Option<&RawPricing>) -> Option<ModelPrice> {
 
 fn endpoint_protocol(endpoint: &str) -> Option<ProtocolKind> {
     let endpoint = endpoint.trim();
-    if endpoint.ends_with("/messages") {
+    if endpoint.ends_with(":streamGenerateContent") || endpoint.ends_with(":generateContent") {
+        Some(ProtocolKind::Gemini)
+    } else if endpoint.ends_with("/messages") {
         Some(ProtocolKind::Anthropic)
     } else if endpoint.ends_with("/responses") {
         Some(ProtocolKind::OpenAiResponses)
@@ -834,6 +869,19 @@ mod tests {
     }
 
     #[test]
+    fn parses_native_gemini_models() {
+        let models = parse_models_payload(br#"{"models":[
+            {"name":"models/gemini-3-pro","displayName":"Gemini 3 Pro","inputTokenLimit":1048576,"outputTokenLimit":65536,"supportedGenerationMethods":["generateContent"]},
+            {"name":"models/embedding-001","displayName":"Embedding","supportedGenerationMethods":["embedContent"]}
+        ]}"#).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gemini-3-pro");
+        assert_eq!(models[0].display_name, "Gemini 3 Pro");
+        assert_eq!(models[0].context_window, Some(1_048_576));
+        assert_eq!(models[0].max_output_tokens, Some(65_536));
+    }
+
+    #[test]
     fn parses_magpie_models_envelope_filters_media_and_prefers_magpie_label() {
         let payload = br#"{"models":[
             {"id":"flux-pro","kind":"image","magpie_label":"Flux"},
@@ -876,6 +924,7 @@ mod tests {
         let pplx = &included[1];
         assert_eq!(pplx.id, "perplexity/pplx-decider-flash-v1.3:free");
         assert_eq!(pplx.context_window, Some(262_144));
+        assert_eq!(pplx.display_name, "Perplexity: Decider Flash v1.3 (free)");
         assert!(pplx.images);
         assert_eq!(pplx.protocol, Some(ProtocolKind::SystemOne));
         let price = pplx.price.as_ref().expect("prompt-only price");

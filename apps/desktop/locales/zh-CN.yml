@@ -30,7 +30,7 @@ providers:
     status: 暂时无法读取供应商配置
   empty:
     title: 添加自定义供应商
-    body: 支持 OpenAI Chat、OpenAI Responses 与 Anthropic 协议，多密钥轮询及模型目录拉取。
+    body: 支持 OpenAI Chat、OpenAI Responses、Anthropic 与 Gemini 协议，多密钥轮询及模型目录拉取。
   add:
     open: 添加供应商
     title: 自定义供应商
@@ -80,6 +80,7 @@ providers:
     openaiChat: OpenAI 兼容
     openaiResponses: OpenAI Responses
     anthropic: Anthropic 兼容
+    gemini: Gemini GenerateContent
     systemOne: System One 决策
     inherit: 跟随供应商默认
   fields:

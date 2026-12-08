@@ -153,6 +153,26 @@ fn parses_providers_state_filtering_disabled_unlisted_and_media_models() {
 }
 
 #[test]
+fn maps_gemini_models_to_the_native_protocol() {
+    assert_eq!(
+        choose_protocol(
+            &[ProtocolKind::OpenAiChat, ProtocolKind::Gemini],
+            "google/gemini-3-pro",
+            None,
+        ),
+        ProtocolKind::Gemini
+    );
+    assert_eq!(
+        choose_protocol(
+            &[ProtocolKind::OpenAiChat, ProtocolKind::Gemini],
+            "google/gemma-4",
+            None,
+        ),
+        ProtocolKind::Gemini
+    );
+}
+
+#[test]
 fn marks_magpie_deciders_as_system_one_even_when_the_provider_speaks_chat() {
     // Mirror the real `openrouter` provider: it speaks chat and also lists
     // decision models under `deciders`; those models carry no `api`/`kind`,

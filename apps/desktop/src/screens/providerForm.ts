@@ -11,17 +11,18 @@ export function withScheme(raw: string): string {
   return `https://${value}`;
 }
 
-/** Magpie's `respellURL`: Anthropic keeps the root; OpenAI's two gain `/v1` on a bare host. */
+/** Magpie's `respellURL`: Anthropic keeps the root; OpenAI gains `/v1` and Gemini `/v1beta` on a bare host. */
 export function respellUrl(raw: string, protocol: ProtocolKind): string {
   let url = withScheme(raw).replace(/\/+$/, "");
   if (!url) return "";
   if (protocol === "anthropic") return url.replace(/\/v1$/, "");
   if (/\/v\d+[a-z]*$/.test(url) || !/^https?:\/\/[^/]+$/.test(url)) return url;
-  return `${url}/v1`;
+  return `${url}/${protocol === "gemini" ? "v1beta" : "v1"}`;
 }
 
 export function urlHint(protocol: ProtocolKind): string {
-  return protocol === "anthropic" ? "https://…" : "https://…/v1";
+  if (protocol === "anthropic") return "https://…";
+  return protocol === "gemini" ? "https://…/v1beta" : "https://…/v1";
 }
 
 export function typedIds(raw: string): string[] {

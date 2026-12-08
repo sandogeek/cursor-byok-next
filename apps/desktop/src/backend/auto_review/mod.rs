@@ -194,7 +194,10 @@ pub(super) async fn classify(
             )
             .await
         }
-        ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses | ProtocolKind::Anthropic => {
+        ProtocolKind::OpenAiChat
+        | ProtocolKind::OpenAiResponses
+        | ProtocolKind::Anthropic
+        | ProtocolKind::Gemini => {
             let invocation = build_invocation(
                 &model_id,
                 &catalog_model,

@@ -1918,6 +1918,19 @@ test("添加供应商的候选模型可按前缀分组全选与全不选", async
   await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
 });
 
+test("可选择并保存 Gemini 原生协议", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready));
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+  await app.press("id:providers-add-open");
+  await app.type("id:provider-add-name", "google");
+  await app.type("id:provider-add-base-url", "https://generativelanguage.googleapis.com/v1beta");
+  await app.type("id:provider-add-key-secret", "gemini-test-key");
+  await app.press("Gemini GenerateContent");
+  await app.press("id:provider-add-submit");
+  await app.waitUntil(() => app.texts().includes("基本信息"));
+  expect(app.texts()).toContain("Gemini GenerateContent");
+});
+
 test("创建自定义供应商后进入详情页、展示脱敏密钥并支持保存基本配置", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
@@ -2047,6 +2060,14 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
   await app.press("模型设置…");
   await app.waitUntil(() => app.texts().includes("模型设置"));
   expect(app.accessibility("id:model-settings-truncate-call-id")?.checked).toBe("true");
+  await app.press("id:model-settings-protocol");
+  await app.press("Gemini GenerateContent");
+  await app.press("保存模型");
+  await app.press("id:provider-detail-save");
+  await app.waitUntil(() => !app.texts().includes("未保存"));
+  await app.rightClick("id:provider-model-row-claude-sonnet-4");
+  await app.press("模型设置…");
+  expect(app.texts()).toContain("Gemini GenerateContent");
   await app.press("取消");
 });
 

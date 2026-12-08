@@ -17,13 +17,15 @@ apps/desktop/src/
 │   ├── store.rs              # Store：providers.json 持久化、多密钥轮询、脱敏快照、CRUD
 │   ├── client.rs             # resolve_endpoint / resolve_models_url / auth_headers / stream_model
 │   ├── fetch.rs              # GET /models 拉取与有界 JSON 解析（4 MiB；普通 30s，探测前 8s）
-│   ├── detect.rs             # 添加表单的协议探测：流式最小请求问 Chat / Responses / Anthropic，读到首字即返回
+│   ├── detect.rs             # 添加表单的协议探测：流式最小请求问 Chat / Responses / Anthropic / Gemini，读到首字即返回
 │   ├── bridge.rs             # #[class] Providers 异步桥接（仅暴露脱敏视图）
 │   └── adapters/             # 原先 plugins/adapters/* 下沉后的共享协议适配器
 │       ├── mod.rs            # ProtocolKind + PreparedBody + prepare_stream_request / execute_stream
-│       ├── openai_chat.rs    # OpenAI Chat Completions 流式适配器
-│       ├── openai_responses.rs # OpenAI Responses 流式适配器
-│       └── anthropic.rs      # Anthropic Messages 流式适配器
+│       ├── chat.rs           # OpenAI Chat Completions 流式适配器
+│       ├── responses.rs      # OpenAI Responses 流式适配器
+│       ├── anthropic.rs      # Anthropic Messages 流式适配器
+│       ├── gemini.rs         # Gemini GenerateContent 原生流式适配器与签名回放
+│       └── system_one.rs     # System One / Decisions 非流式分类适配器
 └── screens/
     ├── Providers.tsx         # 供应商列表页（搜索/打码工具栏、启用列表、可折叠已关闭区）
     ├── ProviderAddDialog.tsx # Magpie 式添加表单：两列、协议芯片、检测协议、字母图标、获取模型
@@ -46,11 +48,11 @@ apps/desktop/src/
 | 维度 | Magpie 原版对照 | Cursor-BYOK-Next 实现 | 原因 |
 |---|---|---|---|
 | 宿主归属 | 通过插件网关与套餐视图统一展示 | 独立 Rust `ProviderStore` 与 `Providers` 页面，与 `Plugins` 解耦 | 本阶段优先落地纯自定义供应商，避免与插件 VM 状态耦合 |
-| 协议适配 | 插件 JS 侧或独立适配器处理 | 共享 `providers/adapters/` 原生适配器（`openai-chat` / `openai-responses` / `anthropic`） | 与插件复用同一套请求编码、SSE 解析与敏感头过滤，消除重复逻辑 |
+| 协议适配 | 插件 JS 侧或独立适配器处理 | 共享 `providers/adapters/` 原生适配器（`openai-chat` / `openai-responses` / `anthropic` / `gemini`） | 与插件复用同一套请求编码、SSE 解析与敏感头过滤，消除重复逻辑 |
 | 协议选择 | 供应商协议选择 | 供应商默认协议 + 可选单模型协议覆盖（`protocol: Option<ProtocolKind>`） | 同一兼容网关常混合路由 OpenAI 与 Claude 系列模型 |
 | 密钥管理 | 多密钥管理与列表页「账号打码」切换 | 每供应商维护多个密钥（备注 / 启停 / 轮询索引），`账号打码` 控制列表与详情脱敏显示 | 支持多 key 负载均衡，同时保护录屏或共享屏幕时的片段预览 |
 | 模型目录 | 同步 `/models`、手动配置；模型行右键菜单（测试 / 复制 ID / 图片开关 / 设置）；改动先写 `draft.modelPrefs`，保存时一次落盘 | `GET /models` 拉取 + 搜索多选弹窗 + 手动添加；模型行右键菜单与「模型设置」对话框；改动写 `draftModels`，页面「保存更改」一次 `updateModels` | 同时兼容提供标准 `/models` 与仅文档给出模型 ID 的上游；草稿层让多项模型修改只产生一次原子写盘 |
-| 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型；framed sheet 给标题栏 / 字段区 / 按钮栏划定高度，字段区滚动；有未保存输入时 Cancel / Escape / 点遮罩先问 Discard | 同布局（不含高级 / 更多端点分组）；`Dialog size="xl"` 用 `h-[640px] max-h-screen` 给 NSH `Scroll` 一块确定高度（`flex-1 min-h-0` 在 shrink-to-fit 的弹层里会塌成 0，只剩标题和按钮）；协议只有 Chat / Responses / Anthropic（无 Gemini、System One）；图标只做字母块（不存图）；名称 / Base URL / 密钥 / 模型 / 试用模型任一有内容时，关闭前弹出放弃确认（空表单直接关） | 本阶段适配器没有 Gemini / System One；图标持久化会改 `providers.json` 形状，留给有真实调用需求时再加；高级与多端点预览无实际调用价值，直接去掉以减少噪声；NSH 的 `closeOnEscape` / `closeOnBackdropPress` 必须在 dirty 时预先关掉，handler 不能否决已发生的关闭 |
+| 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型；framed sheet 给标题栏 / 字段区 / 按钮栏划定高度，字段区滚动；有未保存输入时 Cancel / Escape / 点遮罩先问 Discard | 同布局（不含高级 / 更多端点分组）；`Dialog size="xl"` 用 `h-[640px] max-h-screen` 给 NSH `Scroll` 一块确定高度（`flex-1 min-h-0` 在 shrink-to-fit 的弹层里会塌成 0，只剩标题和按钮）；协议包含 Chat / Responses / Anthropic / Gemini / System One；图标只做字母块（不存图）；名称 / Base URL / 密钥 / 模型 / 试用模型任一有内容时，关闭前弹出放弃确认（空表单直接关） | System One 只用于 Auto-Review，不进入聊天目录；图标持久化会改 `providers.json` 形状，留给有真实调用需求时再加；高级与多端点预览无实际调用价值，直接去掉以减少噪声；NSH 的 `closeOnEscape` / `closeOnBackdropPress` 必须在 dirty 时预先关掉，handler 不能否决已发生的关闭 |
 | 协议探测 | `Detect APIs` 对每个协议发流式最小请求，读到首个 delta 即返回；每协议挑为它而生的模型；连不上的 host 一次判死 | `providers.detectProtocols` / `detectModels`，12s 超时、10s 连接上限，最多 30 个模型、8 并发（见下文「协议探测的请求形态」） | 添加时就能知道中转站讲哪种协议，不必先保存再试；耗时按首字算而不是整轮回复 |
 | 未保存就拉模型 | 添加表单 `Fetch models` 用当前 URL+密钥问 `/models` | `providers.previewModels`，保存前不写盘；拉取后以芯片展示候选模型，带实时「已选 n / all」计数与「全选 / 全不选」按钮 | 与 Magpie 一样：先挑模型再添加；一键全选 / 全不选避免逐个点选 |
 | 余额查询与批量模式 | 行内显示余额、工具栏「选择」批量编辑 | v1 暂不包含余额查询与批量选择模式 | 先收敛核心配置、多密钥轮询与 Cursor 端到端推理闭环 |
@@ -96,9 +98,9 @@ apps/desktop/src/
 
 | 维度 | Magpie | 改前 | 现在 | 原因 |
 |---|---|---|---|---|
-| 请求体 | `stream: true`（`internal/provider/test.go` 的 `probeStreaming`） | 无 `stream` 字段 | 三个协议都带 `stream: true` | 非流式要等上游生成完整回复；流式在第一个 token 就有答案 |
+| 请求体 | `stream: true`（`internal/provider/test.go` 的 `probeStreaming`） | 无 `stream` 字段 | Chat / Responses / Anthropic 带 `stream: true`；Gemini 由 `:streamGenerateContent?alt=sse` 表达流式 | 非流式要等上游生成完整回复；流式在第一个 token 就有答案 |
 | 读到哪 | `streamAnswer`：读到第一个 delta，或流里第一个 error | 读到 8 KiB 或 EOF | `first_word()`：逐行解析 `data:`，首个 content delta 立即返回；`type:"error"` / `response.failed` 立即失败 | 同上；`MAX_PROBE_STREAM_BYTES` 1 MiB 兜底 |
-| 模型选择 | 每协议一个 `detectModel`，候选按探测成本排序 | 同一个模型打三个协议，取「手输 → picked 首个 → 列表字母序首个」 | `pick_model()`：Claude → Messages、OpenAI 系（`gpt-`/`codex`/`o<n>`）→ Responses、其余 → Chat；只有一个候选时三协议共用（手输模型的语义不变） | 错族模型会被上游重试/排队，白等超时。**按成本的排序没有移植**：`model/` 目录没有价格字段，`byProbeCost` 在这里会变成猜 |
+| 模型选择 | 每协议一个 `detectModel`，候选按探测成本排序 | 同一个模型打三个协议，取「手输 → picked 首个 → 列表字母序首个」 | `pick_model()`：Claude → Messages、OpenAI 系（`gpt-`/`codex`/`o<n>`）→ Responses、Gemini / Gemma → GenerateContent、其余 → Chat；只有一个候选时所有协议共用（手输模型的语义不变） | 错族模型会被上游重试/排队，白等超时。**按成本的排序没有移植**：`model/` 目录没有价格字段，`byProbeCost` 在这里会变成猜 |
 | 不可聊模型 | embedding/rerank 在 Chat 的 `/embeddings`·`/rerank` 问；image 模型跳过 | 无判断，照发 | `unaskable()` 直接给原因、不发请求（embedding / rerank / image / speech / transcription） | 适配器没有 retrieval 端点，发出去只会等超时 |
 | 连不上 | `connectWait` 10s，同一 host 一次判死（`withUnreached`） | 每条探测各吃满 12s；「每个模型」8/4 并发下会被重复等 | 探测专用 client（`HttpClients::probe_client_for`）`connect_timeout` 10s；`Probe` 按 host 记一次失败，后续探测立即返回同样的话 | 死 host 的成本从「批次数 × 12s」降到一次 |
 | 超时 | 12s（detect）/ 20s（test） | 12s | 12s，超时文案「no answer in 12s」 | 对齐 |
@@ -191,7 +193,7 @@ runtoken ✓
 | `pricing.prompt` / `completion` / `input_cache_read` / `input_cache_write` | `price` | OpenRouter 风格「每 token」，×1e6 换成每百万并四舍五入到 1e-6；无长上下文分档 |
 | `reasoning_levels` | `efforts` | 只保留 `low`/`medium`/`high`/`xhigh`/`max`（`none`/`ultra` 丢掉）；五个都在 → `None`（全开） |
 | `service_tiers` | `fast` | 有档位 → `true`；缺失或空 → `false` |
-| `native_endpoints` | 单模型 `protocol` | 恰好命中三种协议之一 → 该协议；命中多个 → `None`，交给供应商默认 |
+| `native_endpoints` | 单模型 `protocol` | 恰好命中支持的协议之一 → 该协议；命中多个 → `None`，交给供应商默认 |
 
 行为差异（相对此前只发 `{id}`）：
 
@@ -225,12 +227,13 @@ Cursor 的模型选择器已经按 vendor（`CatalogModel::provider_type`，即�
 2. **明文密钥不跨边界**：
    - `ProviderKeyRecord` 手写脱敏 `Debug`（不打印 `secret` 明文）。
    - `#[class] Providers` 返回的 `ProviderKeyView` 仅含 `maskedSecret`（不超过 8 个字符返回 `••••`，否则为前 4 + `…` + 后 4 个字符）；TSX 列表开启「账号打码」时进一步统一显示 `••••••`。
-   - `stream_model` 通过 `CallRecorder` 与 `is_sensitive_header` 过滤 `authorization` / `x-api-key` 等敏感请求头。
+   - `stream_model` 通过 `CallRecorder` 与 `is_sensitive_header` 过滤 `authorization` / `x-api-key` / `x-goog-api-key` 等敏感请求头。
 3. **仅「三者同时启用」才暴露给 Cursor**：只有当供应商本身 `enabled`、至少存在一个 `enabled` 密钥且模型本身 `enabled` 时，模型才进入 `CatalogModel` 目录与 Cursor 模型选择器，模型 ID 规范为 `custom:<provider_id>/<upstream_model_id>`。
 4. **多密钥轮询**：每个供应商维护独立的原子/锁内轮询游标，在当前所有 `enabled` 的密钥之间循环选取；没有可用密钥时拒绝进入选择器并在推理前显式报错。
 5. **URL 与 `/models` 推导规则**：
    - 推理端点（`resolve_endpoint`）：若 `base_url` 已以协议后缀（`/chat/completions`、`/responses`、`/messages`）结尾则直接使用；若路径为空则自动补 `/v1<suffix>`，否则拼接 `<suffix>`。
    - 模型目录（`resolve_models_url`）：若已以 `/models` 结尾则直接使用；若以已知协议后缀结尾则替换为 `/models`；若路径为空则补 `/v1/models`，否则拼接 `/models`。
+   - Gemini 使用 `POST <base>/v1beta/models/<model>:streamGenerateContent?alt=sse` 与 `GET <base>/v1beta/models`；也接受显式 `/v1`、`/v1alpha`、`/models` 或完整 GenerateContent 端点，模型 ID 的 `models/` 前缀不会重复。
    - 对环回地址（`localhost` / loopback IP）禁用环境代理（`no_proxy`），并统一禁止自动 HTTP 重定向以免泄露认证头；拉取 `/models` 限制 30 秒超时与 4 MiB 响应体积上限，协议探测自己那份列表上限 8 秒（不让列表挡住探测）。
 
 ## 验证命令
@@ -293,7 +296,7 @@ nsh test
 | `providers/adapters/system_one.rs` | 序列化 `{ model, state, questions }`（支持 `noul` 与 `choice`）；兼容解析 OpenRouter `/api/alpha/decisions`、TypeSafe `/api/v1/systemone`（对象或数组形式 `probabilities`）及 Perplexity 直连 `results` 响应与 `usage` |
 | `providers/client.rs` | `resolve_endpoint` 对 `SystemOne` 支持显式 `/systemone` 或 `/decisions` 后缀，其余按 `/v1/systemone`（或 `<path>/systemone`）拼接；`decide_target` 走非流式 JSON POST 并写入 `CallRecorder`；`stream_model` 拒绝 `SystemOne` |
 | `providers/fetch.rs` | 自定义与 Local Magpie 拉取 `/models` 时均保留 `kind == "decision"` 或 `output_modalities` 含 `decision(s)` 的模型并自动标记 `protocol = Some(ProtocolKind::SystemOne)`；OpenRouter `SystemOne` 供应商拉取时自动附加 `?output_modalities=decisions`；允许仅含 `prompt` 单价的模型；依靠 `providers/mod.rs` 隔离不变量避免进入聊天选择器 |
-| `providers/detect.rs` | 通用 `detect_protocols` / `detect_models` 保持只测三种聊天协议；对显式 `SystemOne` 的 `test_model` 发送 1 题 `noul` 探针校验 `answers`/`results` |
+| `providers/detect.rs` | 通用 `detect_protocols` / `detect_models` 只测四种聊天协议；对显式 `SystemOne` 的 `test_model` 发送 1 题 `noul` 探针校验 `answers`/`results` |
 | `providers/store.rs` & `mod.rs` | **隔离不变量**：有效协议为 `SystemOne` 的模型绝不进入 `configured_models()`、`model()` 或 Cursor `AvailableModels` / `GetUsableModels`；仅通过 `auto_review_model()` 暴露给 Auto-Review 与 `RunReady` 门控 |
 
 ## 按模型配置 `call_id` 截断（2026-12-08）
@@ -307,3 +310,30 @@ nsh test
 | `ModelSettingsDialog.tsx`、`locales/{zh-CN,en-US}.yml` | 在「模型设置 → 能力」下增加「截断工具调用 ID」开关（默认关闭，对应 `"preserve"`），保存到模型草稿并随供应商设置原子写盘 |
 
 与此前行为的差异及原因：默认值由「一律截断」改为「默认保留（`CallIdPolicy::Preserve`）」。OpenAI / Anthropic 原生短 ID 本身小于 64 字符不受影响，而将签名编码进长 `call_id` 的网关（包括只读的 `LocalMagpie` 模型）无需逐一关闭即可工作；仅当上游严格限制 `call_id <= 64`（例如跨模型切换回放历史长 ID 到 OpenAI 接口）时，按模型开启此开关即可。
+
+## Gemini 原生 GenerateContent 协议（2026-12-08）
+
+新增 `ProtocolKind::Gemini`（持久化与 TS 值均为 `"gemini"`），走 Gemini 原生 GenerateContent，而不是把 Gemini 模型继续交给 OpenAI 兼容适配器。目录与职责：
+
+```text
+providers/
+├── adapters/gemini.rs   # contents / systemInstruction / generationConfig / 原生工具与 SSE
+├── client.rs            # 模型写入 URL、SSE alt=sse、官方与第三方认证差异
+├── fetch.rs             # {models:[{name,displayName,...}]} 原生模型目录
+├── detect.rs            # GenerateContent 最小探针与 candidates.parts 首字识别
+└── local_magpie/mod.rs  # Magpie 的 gemini 声明与 Gemini / Gemma 模型名映射
+screens/                 # 添加供应商、详情和模型设置共用同一个 Gemini 选项
+backend/auto_review/     # Gemini 按普通流式聊天模型纳入 Auto-Review
+```
+
+请求与流式响应的不变量：
+
+- 请求体只含原生 `contents`、`systemInstruction`、`generationConfig`、`tools` / `toolConfig`，不含顶层 `model` 或 `stream`。文本、图片和任意 MIME 文件使用 `inlineData`；函数声明递归转换 schema 的 `type` 为大写，原生搜索使用 `googleSearch: {}`。
+- `maxOutputTokens`、`stopSequences`、`topP` / `topK` 与 `thinkingConfig` 对齐 GenerateContent；自适应思考为 `thinkingBudget: -1`，`low` / `medium` / `high` 映射为对应 `thinkingLevel`，`xhigh` / `max` 饱和到 `HIGH`。
+- SSE 解析 `thought`、`thoughtSignature`、文本、`functionCall` / `willContinue`、grounding 引用和 `usageMetadata`（含缓存与 thoughts token）；`MAX_TOKENS` 映射为 `Length`，观察过函数调用的结束映射为 `ToolUse`。流内错误、prompt block 与缺失 `finishReason` 均显式失败。
+- 原生 assistant parts 原样写入现有 `ProviderReplayState { provider_kind: "gemini", value: { parts: [...] } }`。下一轮优先回放这些 parts，保留函数调用顺序与 `thoughtSignature`，并剔除仅用于响应的函数 `id` / `willContinue`，不把其他协议的 ID 或思考格式混进 Gemini 历史。工具结果用 `functionResponse`；连续结果合并到同一个 user turn。
+- 官方 `generativelanguage.googleapis.com` 仅发送 `x-goog-api-key`；第三方 Gemini 代理同时发送 `x-goog-api-key` 与 `Authorization: Bearer`，以兼容常见网关。两者都进入既有敏感头脱敏链路。
+
+与参考实现的差异：CCursor 的 `handlers/llm/gemini.ts` 使用 `@google/genai` SDK，本实现沿用仓库已有 `reqwest` + 有界 SSE 读取器，不引入第二套 HTTP / 重试生命周期；请求字段、思考档位与 `willContinue` 语义保持一致。参考实现按进程计数器合成缺失的工具 ID，本实现按流内工具下标生成确定 ID，便于重放与测试。模型目录额外读取 `inputTokenLimit` / `outputTokenLimit`，并在上游给出 `supportedGenerationMethods` 时仅保留支持 `generateContent` 的条目。
+
+数据库、Cursor 消息结构与 `providers.json` 形状均不变；旧配置没有迁移或兼容层，新增枚举值由现有 serde / 原子写路径直接持久化。验证覆盖原生请求体、附件与工具 schema、签名跨轮回放、连续工具结果、流式文本 / 思考 / 工具 / 引用 / usage、截断与错误流、真实 mock HTTP 路径与认证头、模型目录及 UI 选择保存。

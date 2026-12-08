@@ -27,6 +27,34 @@ fn builtin_local_magpie_defaults_off_and_keeps_its_saved_switch() {
 }
 
 #[test]
+fn gemini_protocol_round_trips_through_provider_storage() {
+    let (dir, store) = temp_store();
+    let (id, _) = store
+        .create_provider(
+            "google",
+            "https://generativelanguage.googleapis.com/v1beta",
+            ProtocolKind::Gemini,
+            Some("main"),
+            Some("test-key"),
+        )
+        .unwrap();
+    store
+        .add_models(
+            &id,
+            vec![AddModelInput {
+                id: "gemini-3-pro".into(),
+                ..AddModelInput::default()
+            }],
+        )
+        .unwrap();
+    let full_id = custom_model_id(&id, "gemini-3-pro");
+    let reopened = Store::open(dir.path().join("providers.json")).unwrap();
+    let target = reopened.resolve_call(&full_id).unwrap();
+    assert_eq!(target.protocol, ProtocolKind::Gemini);
+    assert_eq!(target.upstream_model_id, "gemini-3-pro");
+}
+
+#[test]
 fn masks_secrets_and_redacts_debug() {
     assert_eq!(mask_secret("sk-1234567890abcd"), "sk-1…abcd");
     assert_eq!(mask_secret("short"), "••••");

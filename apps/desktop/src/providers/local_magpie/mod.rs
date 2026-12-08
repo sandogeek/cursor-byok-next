@@ -1329,6 +1329,7 @@ fn protocol_from_name(raw: &str) -> Option<ProtocolKind> {
         "chat" | "openai-chat" => Some(ProtocolKind::OpenAiChat),
         "responses" | "openai-responses" => Some(ProtocolKind::OpenAiResponses),
         "anthropic" | "messages" => Some(ProtocolKind::Anthropic),
+        "gemini" | "generate-content" | "generatecontent" => Some(ProtocolKind::Gemini),
         "decide" | "decision" | "system-one" | "systemone" => Some(ProtocolKind::SystemOne),
         _ => None,
     }
@@ -1391,6 +1392,11 @@ fn choose_protocol(
         .to_ascii_lowercase();
     if tail.starts_with("claude-") && candidates.contains(&ProtocolKind::Anthropic) {
         return ProtocolKind::Anthropic;
+    }
+    if (tail.starts_with("gemini") || tail.starts_with("gemma"))
+        && candidates.contains(&ProtocolKind::Gemini)
+    {
+        return ProtocolKind::Gemini;
     }
     if is_responses_family(&tail) && candidates.contains(&ProtocolKind::OpenAiResponses) {
         return ProtocolKind::OpenAiResponses;

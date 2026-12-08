@@ -55,10 +55,11 @@ pub struct ModelDetection {
     pub results: Vec<Detection>,
 }
 
-const PROTOCOLS: [ProtocolKind; 3] = [
+const PROTOCOLS: [ProtocolKind; 4] = [
     ProtocolKind::OpenAiChat,
     ProtocolKind::OpenAiResponses,
     ProtocolKind::Anthropic,
+    ProtocolKind::Gemini,
 ];
 
 /// The Base URL as `protocol` stores it: Anthropic's root, `/v1` for chat,
@@ -87,6 +88,13 @@ pub(super) fn detect_base(base: &str, protocol: ProtocolKind) -> Result<String> 
         ProtocolKind::Anthropic => {
             let stripped = url.strip_suffix("/v1").map(str::to_owned);
             Ok(stripped.unwrap_or(url))
+        }
+        ProtocolKind::Gemini => {
+            let models_url = super::client::resolve_models_url(&url, protocol)?;
+            Ok(models_url
+                .strip_suffix("/models")
+                .unwrap_or(&models_url)
+                .to_owned())
         }
         ProtocolKind::OpenAiChat | ProtocolKind::OpenAiResponses | ProtocolKind::SystemOne => {
             let parsed = Url::parse(&url)
@@ -127,10 +135,15 @@ fn tiny_body(protocol: ProtocolKind, model: &str, asked: Body) -> Value {
             "max_tokens": 1,
             "messages": [{"role": "user", "content": "hi"}]
         }),
+        ProtocolKind::Gemini => serde_json::json!({
+            "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "generationConfig": {"maxOutputTokens": 1}
+        }),
         ProtocolKind::SystemOne => system_one::probe_body(model),
     };
     if asked == Body::Streamed
         && protocol != ProtocolKind::SystemOne
+        && protocol != ProtocolKind::Gemini
         && let Some(object) = value.as_object_mut()
     {
         object.insert("stream".to_owned(), Value::Bool(true));
@@ -207,7 +220,7 @@ fn is_openai_model(model: &str) -> bool {
 }
 
 /// Why `model` can't be asked by a chat-shaped probe, if it can't: the APIs it
-/// is made for are not ones these three protocols answer.
+/// is made for are not ones these chat protocols answer.
 fn unaskable(model: &str) -> Option<String> {
     let id = bare_id(model);
     if id.contains("rerank") {
@@ -241,6 +254,11 @@ fn unaskable(model: &str) -> Option<String> {
     None
 }
 
+fn is_gemini_model(model: &str) -> bool {
+    let id = bare_id(model);
+    id.starts_with("gemini") || id.starts_with("gemma")
+}
+
 fn is_chat_model(model: &str) -> bool {
     unaskable(model).is_none()
 }
@@ -252,7 +270,8 @@ fn pick_model(ids: &[String], protocol: ProtocolKind) -> String {
     let made = |id: &String| match protocol {
         ProtocolKind::Anthropic => is_claude(id),
         ProtocolKind::OpenAiResponses => is_openai_model(id),
-        ProtocolKind::OpenAiChat => !is_claude(id),
+        ProtocolKind::OpenAiChat => !is_claude(id) && !is_gemini_model(id),
+        ProtocolKind::Gemini => is_gemini_model(id),
         ProtocolKind::SystemOne => false,
     };
     ids.iter()
@@ -308,7 +327,7 @@ impl<'a> Probe<'a> {
             Ok(value) => value,
             Err(error) => return failed(protocol, model, String::new(), error.to_string()),
         };
-        let endpoint = match resolve_endpoint(&stored, protocol) {
+        let endpoint = match resolve_endpoint(&stored, protocol, model) {
             Ok(value) => value,
             Err(error) => return failed(protocol, model, stored, error.to_string()),
         };
@@ -373,7 +392,7 @@ impl<'a> Probe<'a> {
             .header("accept", "text/event-stream")
             .header("content-type", "application/json")
             .body(tiny_body(protocol, model, body).to_string());
-        for (name, value) in auth_headers(protocol, self.secret) {
+        for (name, value) in auth_headers(protocol, self.secret, parsed) {
             request = request.header(name, value);
         }
         if protocol == ProtocolKind::Anthropic {
@@ -430,7 +449,7 @@ impl<'a> Probe<'a> {
             .header("accept", "application/json")
             .header("content-type", "application/json")
             .body(system_one::probe_body(model).to_string());
-        for (name, value) in auth_headers(ProtocolKind::SystemOne, self.secret) {
+        for (name, value) in auth_headers(ProtocolKind::SystemOne, self.secret, parsed) {
             request = request.header(name, value);
         }
         let started = Instant::now();
@@ -576,7 +595,24 @@ fn judge(line: &str) -> Option<Verdict> {
     let spoke = event
         .get("choices")
         .and_then(Value::as_array)
-        .is_some_and(|choices| choices.iter().any(spoke));
+        .is_some_and(|choices| choices.iter().any(spoke))
+        || event
+            .get("candidates")
+            .and_then(Value::as_array)
+            .is_some_and(|candidates| {
+                candidates.iter().any(|candidate| {
+                    candidate
+                        .pointer("/content/parts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                part.get("text").and_then(Value::as_str).is_some()
+                                    || part.get("thought").and_then(Value::as_bool) == Some(true)
+                                    || part.get("functionCall").is_some()
+                            })
+                        })
+                })
+            });
     spoke.then_some(Verdict::Answer)
 }
 
@@ -639,7 +675,7 @@ pub(super) async fn test_model(
         .await
 }
 
-/// Asks Chat, Responses and Anthropic at `base_url`, each with the model of
+/// Asks Chat, Responses, Anthropic and Gemini at `base_url`, each with the model of
 /// `candidates` made for it, and says what each answered.
 pub(super) async fn detect_protocols(
     client: &reqwest::Client,
@@ -652,12 +688,14 @@ pub(super) async fn detect_protocols(
     let chat = pick_model(&ids, ProtocolKind::OpenAiChat);
     let responses = pick_model(&ids, ProtocolKind::OpenAiResponses);
     let anthropic = pick_model(&ids, ProtocolKind::Anthropic);
-    let (chat, responses, anthropic) = tokio::join!(
+    let gemini = pick_model(&ids, ProtocolKind::Gemini);
+    let (chat, responses, anthropic, gemini) = tokio::join!(
         probe.one(base_url, ProtocolKind::OpenAiChat, &chat),
         probe.one(base_url, ProtocolKind::OpenAiResponses, &responses),
         probe.one(base_url, ProtocolKind::Anthropic, &anthropic),
+        probe.one(base_url, ProtocolKind::Gemini, &gemini),
     );
-    vec![chat, responses, anthropic]
+    vec![chat, responses, anthropic, gemini]
 }
 
 /// Asks each of `models` (capped) on every protocol, a few at a time.
@@ -772,8 +810,16 @@ mod tests {
             "https://openrouter.ai/api/alpha/decisions"
         );
         assert_eq!(
-            detect_base("https://api.typesafe.ai", ProtocolKind::SystemOne).unwrap(),
-            "https://api.typesafe.ai/v1"
+            detect_base(
+                "https://relay.example/v1beta/models/gemini-3-pro:streamGenerateContent?alt=sse",
+                ProtocolKind::Gemini
+            )
+            .unwrap(),
+            "https://relay.example/v1beta"
+        );
+        assert_eq!(
+            detect_base("https://relay.example", ProtocolKind::Gemini).unwrap(),
+            "https://relay.example/v1beta"
         );
     }
 
@@ -781,7 +827,12 @@ mod tests {
     fn probe_body_asks_for_a_stream() {
         for protocol in PROTOCOLS {
             let streamed = tiny_body(protocol, "m", Body::Streamed);
-            assert_eq!(streamed.get("stream"), Some(&Value::Bool(true)));
+            if protocol == ProtocolKind::Gemini {
+                assert_eq!(streamed.get("stream"), None);
+                assert_eq!(streamed["generationConfig"]["maxOutputTokens"], 1);
+            } else {
+                assert_eq!(streamed.get("stream"), Some(&Value::Bool(true)));
+            }
             let whole = tiny_body(protocol, "m", Body::Whole);
             assert_eq!(whole.get("stream"), None);
         }
@@ -789,13 +840,14 @@ mod tests {
 
     #[test]
     fn picks_a_model_made_for_each_protocol() {
-        let listed = ids(&["claude-opus-4-1", "gpt-5", "deepseek-v3"]);
+        let listed = ids(&["claude-opus-4-1", "gemini-3-pro", "gpt-5", "deepseek-v3"]);
         assert_eq!(
             pick_model(&listed, ProtocolKind::Anthropic),
             "claude-opus-4-1"
         );
         assert_eq!(pick_model(&listed, ProtocolKind::OpenAiResponses), "gpt-5");
         assert_eq!(pick_model(&listed, ProtocolKind::OpenAiChat), "gpt-5");
+        assert_eq!(pick_model(&listed, ProtocolKind::Gemini), "gemini-3-pro");
         // one model alone is asked on every protocol, as Magpie does with a
         // model the user typed
         let only_claude = ids(&["claude-opus-4-1"]);
@@ -830,6 +882,13 @@ mod tests {
         ));
         assert!(matches!(
             lines.feed(b"ta\":{\"text\":\"h\"}}\n\n"),
+            Verdict::Answer
+        ));
+        let mut gemini = StreamLines::default();
+        assert!(matches!(
+            gemini.feed(
+                b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n"
+            ),
             Verdict::Answer
         ));
     }
