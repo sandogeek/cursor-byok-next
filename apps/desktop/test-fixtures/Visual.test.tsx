@@ -58,6 +58,11 @@ for (const colorScheme of ["light", "dark"] as const) {
     // 详情是对话框，滚到底部也能直接点关闭。
     await app.press("id:provider-detail-close");
     await app.waitUntil(() => !app.texts().includes("删除供应商"));
+    await app.press("id:provider-row-local-magpie");
+    await app.waitUntil(() => app.texts().includes("本地网关地址"));
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-local-magpie-detail.png`);
+    await app.press("id:provider-detail-close");
+    await app.waitUntil(() => !app.texts().includes("本地网关地址"));
     // Escape 关闭添加弹窗这一步在本机渲染器上一直失败（早于页头改动），放在最后，
     // 免得它挡住前面的供应商详情断言。
     await app.press("id:providers-add-open");

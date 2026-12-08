@@ -52,7 +52,7 @@ apps/desktop/src/
 | 协议选择 | 供应商协议选择 | 供应商默认协议 + 可选单模型协议覆盖（`protocol: Option<ProtocolKind>`） | 同一兼容网关常混合路由 OpenAI 与 Claude 系列模型 |
 | 密钥管理 | 多密钥管理与列表页「账号打码」切换 | 每供应商维护多个密钥（备注 / 启停 / 轮询索引），`账号打码` 控制列表与详情脱敏显示 | 支持多 key 负载均衡，同时保护录屏或共享屏幕时的片段预览 |
 | 模型目录 | 同步 `/models`、手动配置；模型行右键菜单（测试 / 复制 ID / 图片开关 / 设置）；改动先写 `draft.modelPrefs`，保存时一次落盘 | `GET /models` 拉取 + 搜索多选弹窗 + 手动添加；模型行右键菜单与「模型设置」对话框；改动写 `draftModels`，页面「保存更改」一次 `updateModels` | 同时兼容提供标准 `/models` 与仅文档给出模型 ID 的上游；草稿层让多项模型修改只产生一次原子写盘 |
-| 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型；framed sheet 给标题栏 / 字段区 / 按钮栏划定高度，字段区滚动；有未保存输入时 Cancel / Escape / 点遮罩先问 Discard | 同布局（不含高级 / 更多端点分组）；`Dialog size="xl"` 用 `h-[640px] max-h-screen` 给 NSH `Scroll` 一块确定高度（`flex-1 min-h-0` 在 shrink-to-fit 的弹层里会塌成 0，只剩标题和按钮）；协议包含 Chat / Responses / Anthropic / Gemini / System One；图标只做字母块（不存图）；名称 / Base URL / 密钥 / 模型 / 试用模型任一有内容时，关闭前弹出放弃确认（空表单直接关） | System One 只用于 Auto-Review，不进入聊天目录；图标持久化会改 `providers.json` 形状，留给有真实调用需求时再加；高级与多端点预览无实际调用价值，直接去掉以减少噪声；NSH 的 `closeOnEscape` / `closeOnBackdropPress` 必须在 dirty 时预先关掉，handler 不能否决已发生的关闭 |
+| 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型；framed sheet 给标题栏 / 字段区 / 按钮栏划定高度，字段区滚动；有未保存输入时 Cancel / Escape / 点遮罩先问 Discard | 同布局（不含高级 / 更多端点分组）；`Dialog size="xl"` 用 `h-[720px] max-h-screen` 给 NSH `Scroll` 一块确定高度（`flex-1 min-h-0` 在 shrink-to-fit 的弹层里会塌成 0，只剩标题和按钮）；协议包含 Chat / Responses / Anthropic / Gemini / System One；图标只做字母块（不存图）；名称 / Base URL / 密钥 / 模型 / 试用模型任一有内容时，关闭前弹出放弃确认（空表单直接关） | System One 只用于 Auto-Review，不进入聊天目录；图标持久化会改 `providers.json` 形状，留给有真实调用需求时再加；高级与多端点预览无实际调用价值，直接去掉以减少噪声；NSH 的 `closeOnEscape` / `closeOnBackdropPress` 必须在 dirty 时预先关掉，handler 不能否决已发生的关闭 |
 | 协议探测 | `Detect APIs` 对每个协议发流式最小请求，读到首个 delta 即返回；每协议挑为它而生的模型；连不上的 host 一次判死 | `providers.detectProtocols` / `detectModels`，12s 超时、10s 连接上限，最多 30 个模型、8 并发（见下文「协议探测的请求形态」） | 添加时就能知道中转站讲哪种协议，不必先保存再试；耗时按首字算而不是整轮回复 |
 | 未保存就拉模型 | 添加表单 `Fetch models` 用当前 URL+密钥问 `/models` | `providers.previewModels`，保存前不写盘；拉取后以芯片展示候选模型，带实时「已选 n / all」计数与「全选 / 全不选」按钮 | 与 Magpie 一样：先挑模型再添加；一键全选 / 全不选避免逐个点选 |
 | 余额查询与批量模式 | 行内显示余额、工具栏「选择」批量编辑 | v1 暂不包含余额查询与批量选择模式 | 先收敛核心配置、多密钥轮询与 Cursor 端到端推理闭环 |
@@ -91,6 +91,18 @@ apps/desktop/src/
 一个必须记住的坑：对话框的 `open` 只能绑定稳定的选择状态（`selectedId !== null`），**不能绑定 `selectedProvider() !== null`**。后者依赖供应商快照，保存或启用开关都会重算 `open`；NSH 会因此重建对话框的 children，`ProviderDetail` 随之重新挂载，刚写入的「已保存」与草稿一起丢失（表现为保存后按钮已禁用、却没有“已保存”）。同一原因下 `ProviderDetailDialog` 常驻在列表页，`ProviderDetail` 在第一次选中供应商后锁存挂载（`mounted` 只从 false 变 true 一次），供应商快照的后续更新不会再让它重挂载。
 
 验证：`nsh check`、`nsh test`（创建供应商后保存、脏草稿关闭确认、Local Magpie 同步后关闭、列表删除确认全部覆盖）；`nsh test test-fixtures/Visual.test.tsx --target macos` 的红/亮两套截图确认 sheet 内滚动、固定标题与关闭按钮。
+
+## 供应商详情视觉重设计（2026-12-08）
+
+为消除「通用对话框标题 + 详情标题」双页头、多层套框与长表单双栏拉伸问题，将 `ProviderDetail` 收敛为原生 macOS Inspector Sheet 形态：
+
+| 改动点 | 改前 | 现设计 | 原因 |
+|---|---|---|---|
+| Sheet 框架（`ui/Dialog.tsx`） | 通用 `py-5` + 独立「供应商详情」标题 + 独立底部「关闭」行 | `size="sheet"` 时去掉通用标题与通用底部栏（保留 `accessibilityLabel`），交由子视图渲染贴边页头与底栏 | 消除双页头与割裂的底部按钮区（`放弃更改 / 保存更改` 与 `关闭` 分处两行） |
+| 详情页头（`ProviderDetail.tsx`） | 纯文本名称 + 徽章 + 主机，下方多一层「基本信息」大卡片 | 固定 `bg-popover` 贴边页头：`LetterMark`（36pt）+ 名称/徽章 + 状态点/同步时间/主机/协议副标题 + 右侧操作（「立即同步」或「删除」）与总开关 | 一眼建立对象身份、当前在线/同步状态与主开关，不再需要通用「供应商详情」标题 |
+| 滚动区与分组卡片 | `bg-popover` 上堆叠三层嵌套边框（`Surface` 内再套 `bg-muted/30` 边框盒） | 滚动视口使用 `bg-background` 作为凹槽底色，各区块（基本信息、API 密钥、模型目录）以 eyebrow 标题 + 单层 `bg-card` 卡片承载 | 利用背景明度差与单层 `border-border/60` 形成清晰层次，取消内嵌边框盒 |
+| 表单行（`ui/FormRow.tsx` `InspectorRow` + `ui/Field.tsx` `FieldInput` / `DirInput`） | 每个控件垂直堆叠标签与全宽输入框 | 水平键值行：`w-28` 左标签 + `flex-1` 控件，行间用 `border-t border-border/50` 发丝线分隔；URL 与目录路径使用 `font-mono text-xs`；目录选择按钮改用 `outline` 方框图标按钮 | 在 860px 宽 sheet 中形成稳定的垂直对齐脊线，显著降低纵向高度与视觉散乱度 |
+| 固定底栏 | 保存与放弃按钮缩在「基本信息」卡片底部，「关闭」孤立在 sheet 最底行 | 固定 `bg-popover` 底栏左侧展示状态点与保存/未保存提示，右侧统一收口 `放弃更改`、`保存更改`、竖线分隔与 `关闭` | 无论是改基本信息、目录还是模型草稿，保存与关闭都在同一操作焦距内 |
 
 ## 协议探测的请求形态（2026-12-04，对齐 Magpie `probe`）
 

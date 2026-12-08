@@ -50,9 +50,11 @@ export function Dialog(props: {
   // shrink-to-fit dialog therefore collapses to 0 — the add-provider form
   // showed only its title and buttons. Magpie's framed editor gives the
   // sheet a bounded height and lets the field list fill the middle.
+  // 720 leaves 40pt above and below in the 1200×800 default window, while
+  // `max-h-screen` still keeps the frame inside a window the user shrank.
   const shell = () =>
     framed
-      ? `${width()} h-[640px] max-h-screen overflow-hidden`
+      ? `${width()} h-[720px] max-h-screen overflow-hidden`
       : `${width()} max-h-screen`;
   // Escape / backdrop always report `onCancel`. `closeOn*` decides whether
   // the dialog also closes natively (`onOpenChange(false)`). Dirty forms
@@ -69,21 +71,23 @@ export function Dialog(props: {
       onCancel={props.onCancel}
       onOpenChange={({ open }) => { if (!open) props.onCancel(); }}
       backdropClass="bg-scrim"
-      class={`m-auto flex-col ${shell()} max-w-[90%] gap-4 rounded-(--radius-lg) border border-border bg-popover ${framed ? "py-5" : "p-5"} shadow-lg`}
+      class={`m-auto flex-col ${shell()} max-w-[90%] ${sheet ? "gap-0 p-0" : wide ? "gap-4 py-5" : "gap-4 p-5"} rounded-(--radius-lg) border border-border bg-popover shadow-lg`}
     >
-      <View class={`shrink-0 flex-row items-center gap-2 ${gutter}`}>
-        <If when={props.titleIcon}>
-          <Icon name={props.titleIcon ?? "layers"} size="lg" />
-        </If>
-        <View class="min-w-0 flex-1 gap-2">
-          <Text role="header" class="text-lg font-semibold text-popover-foreground">{props.title}</Text>
-          <If when={props.description}>
-            <Text class="text-sm text-muted-foreground">{props.description}</Text>
+      <If when={!sheet}>
+        <View class={`shrink-0 flex-row items-center gap-2 ${gutter}`}>
+          <If when={props.titleIcon}>
+            <Icon name={props.titleIcon ?? "layers"} size="lg" />
           </If>
+          <View class="min-w-0 flex-1 gap-2">
+            <Text role="header" class="text-lg font-semibold text-popover-foreground">{props.title}</Text>
+            <If when={props.description}>
+              <Text class="text-sm text-muted-foreground">{props.description}</Text>
+            </If>
+          </View>
         </View>
-      </View>
-      <If when={Boolean(props.subHeader)}>
-        <View class={`shrink-0 ${gutter}`}>{props.subHeader?.()}</View>
+        <If when={Boolean(props.subHeader)}>
+          <View class={`shrink-0 ${gutter}`}>{props.subHeader?.()}</View>
+        </If>
       </If>
       <If when={wide}>
         <Scroll class="min-h-0 flex-1" contentClass="gap-2.5 px-5">
@@ -93,23 +97,25 @@ export function Dialog(props: {
       <If when={!wide}>
         {props.children}
       </If>
-      <View class={`shrink-0 flex-row justify-end gap-2 ${gutter}`}>
-        <Button
-          label={props.cancelLabel ?? t("common.cancel")}
-          testID={props.cancelTestID}
-          onPress={props.onCancel}
-        />
-        <If when={props.confirmLabel}>
+      <If when={!sheet}>
+        <View class={`shrink-0 flex-row justify-end gap-2 ${gutter}`}>
           <Button
-            label={props.confirmLabel ?? ""}
-            variant="primary"
-            testID={props.confirmTestID}
-            disabled={props.confirmDisabled}
-            loading={props.confirmLoading}
-            onPress={props.onConfirm}
+            label={props.cancelLabel ?? t("common.cancel")}
+            testID={props.cancelTestID}
+            onPress={props.onCancel}
           />
-        </If>
-      </View>
+          <If when={props.confirmLabel}>
+            <Button
+              label={props.confirmLabel ?? ""}
+              variant="primary"
+              testID={props.confirmTestID}
+              disabled={props.confirmDisabled}
+              loading={props.confirmLoading}
+              onPress={props.onConfirm}
+            />
+          </If>
+        </View>
+      </If>
     </BaseDialog>
   );
 }

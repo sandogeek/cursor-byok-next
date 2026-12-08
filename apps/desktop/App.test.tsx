@@ -2001,7 +2001,7 @@ test("自定义供应商详情支持多密钥添加、启用开关与移除", as
   await app.waitUntil(() => app.texts().includes("启用多个密钥时自动按轮询使用"));
   // 详情现在是对话框：它的关闭按钮在对话框底部，列表页仍在背后。
   expect(app.shows("id:provider-detail-close")).toBe(true);
-  expect(app.texts()).toContain("供应商详情");
+  expect(app.shows("id:provider-detail-name")).toBe(true);
 
   await app.press("id:provider-keys-add");
   await app.type("id:provider-key-label", "备用密钥");
@@ -2422,6 +2422,13 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   await app.waitUntil(() => calls.includes("pickDirectory"));
   await app.press("id:provider-detail-save");
   await app.waitUntil(() => calls.some((call) => call.startsWith("updateLocalMagpie")));
+
+  // 单击目录查看文本进入编辑模式，可输入自定义路径并保存。
+  await app.press("id:local-magpie-detail-cache-dir");
+  await app.type("id:local-magpie-detail-cache-dir", "/tmp/custom-magpie-cache");
+  await app.press("id:provider-detail-save");
+  await app.waitUntil(() => app.texts().includes("已保存"));
+  expect(app.texts()).toContain("/tmp/custom-magpie-cache");
 
   // 点击芯片不触发启停修改；右键菜单只保留测试与复制 ID。
   await app.press("id:provider-model-row-aihub-openai/gpt-6-astra");
