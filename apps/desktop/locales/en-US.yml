@@ -677,6 +677,10 @@ settings:
     antiSystemReminderHint: Reinforce the anti-overuse rule in system reminders to curb frequent prompts.
     autoRejectFirst: Auto-reject first call
     autoRejectFirstHint: Automatically reject the first AskQuestion call in a turn on the client as a hard guardrail against premature questions.
+    cacheConfirm:
+      title: Rebuild prompt cache?
+      body: This changes the tool or system prefix for existing conversations. It takes effect on the next turn (RunReady) and rebuilds prompt cache once; in-flight runs are unaffected.
+      confirm: Apply change
   startup:
     title: Startup & window
   interface:

@@ -1111,21 +1111,40 @@ test("系统设置页可配置 AskQuestion 模式与防滥用选项，默认开�
   expect(app.texts()).toContain("已开启：Plan · Agent");
   expect(app.enabled("id:settings-ask-question-anti-description")).toBe(true);
 
+  // 修改可能破坏前缀缓存的项会弹出二次确认；取消后不写入
   await app.press("id:settings-ask-question-mode-debug");
+  expect(app.texts()).toContain("修改此项将重建提示词缓存？");
+  await app.press("id:settings-ask-question-cache-cancel");
+  expect(calls).toEqual([]);
+  expect(app.texts()).toContain("已开启：Plan · Agent");
+
+  // 确认后生效
+  await app.press("id:settings-ask-question-mode-debug");
+  await app.press("id:settings-ask-question-cache-confirm");
   expect(calls).toEqual(["ask-question:plan,agent,debug:decisions:true:false:false:false"]);
   expect(app.texts()).toContain("已开启：Plan · Agent · Debug");
 
   await app.press("id:settings-ask-question-guidance-full");
+  await app.press("id:settings-ask-question-cache-confirm");
   await app.press("id:settings-ask-question-anti-description");
+  await app.press("id:settings-ask-question-cache-confirm");
   await app.press("id:settings-ask-question-anti-user-rule");
+  await app.press("id:settings-ask-question-cache-confirm");
+
+  // 不破坏历史前缀的项直接生效，不弹出确认框
   await app.press("id:settings-ask-question-anti-sys-reminder");
+  expect(app.texts()).not.toContain("修改此项将重建提示词缓存？");
   await app.press("id:settings-ask-question-auto-reject-first");
+  expect(app.texts()).not.toContain("修改此项将重建提示词缓存？");
   expect(calls.at(-1)).toBe("ask-question:plan,agent,debug:full:false:true:true:true");
 
   // 关闭所有模式后，标题摘要显示已关闭且提示词/强约束选项禁用
   await app.press("id:settings-ask-question-mode-plan");
+  await app.press("id:settings-ask-question-cache-confirm");
   await app.press("id:settings-ask-question-mode-agent");
+  await app.press("id:settings-ask-question-cache-confirm");
   await app.press("id:settings-ask-question-mode-debug");
+  await app.press("id:settings-ask-question-cache-confirm");
   expect(app.texts()).toContain("已关闭");
   expect(app.enabled("id:settings-ask-question-anti-description")).toBe(false);
   expect(app.enabled("id:settings-ask-question-auto-reject-first")).toBe(false);

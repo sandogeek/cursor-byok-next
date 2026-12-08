@@ -51,7 +51,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── Models.setDefaultContext                  持久化默认上下文档位
 │   ├── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
 │   ├── Models.setCommitMessageModel(id | null)   持久化 commitMessageModel；设为关闭时清空为 null（转发官方）；已保存模型不可用时行内显示 warning 提示
-│   └── Models.setAskQuestion(config)             持久化 askQuestion（默认开启 Plan + Agent、决策引导、严格工具描述）并经 watch 广播给 RunReady；全关闭时摘要显示「已关闭」并禁用提示词与强约束开关（`AskQuestionSettings.tsx`）
+│   └── Models.setAskQuestion(config)             持久化 askQuestion（默认开启 Plan + Agent、决策引导、严格工具描述）并经 watch 广播给 RunReady；修改会改变提示词前缀的项（启用模式、提示词引导、严格工具描述、用户规则）前弹出二次确认，系统提醒与首轮自动拒绝直接生效；全关闭时摘要显示「已关闭」并禁用提示词与强约束开关（`AskQuestionSettings.tsx`）
 ├── 调用记录（详细模式与清理只在这里；调用列表页只读）
 │   ├── resource(() => calls.snapshot())        detailed / storage 计数 / degraded
 │   ├── 详细记录开关 → Calls.setDetailed → CallsSnapshot

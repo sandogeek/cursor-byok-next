@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type {
   AskQuestionGuidance,
@@ -7,6 +7,7 @@ import type {
 } from "cursor-byok-next/native";
 import { Chip } from "../ui/Chip";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
+import { Dialog } from "../ui/Dialog";
 import { SettingGroup, SettingRow } from "../ui/SettingRow";
 import { Switch } from "../ui/Switch";
 
@@ -30,6 +31,7 @@ export function AskQuestionSettings(props: {
   disabled: () => boolean;
   onChange: (next: AskQuestionConfig) => void;
 }) {
+  const pendingCacheChange = signal<AskQuestionConfig | null>(null);
   const current = () => props.value();
 
   const summary = () => {
@@ -40,20 +42,30 @@ export function AskQuestionSettings(props: {
     });
   };
 
+  const requestCacheBreakingChange = (next: AskQuestionConfig) => {
+    pendingCacheChange.set(next);
+  };
+
+  const confirmCacheChange = () => {
+    const next = pendingCacheChange();
+    pendingCacheChange.set(null);
+    if (next) props.onChange(next);
+  };
+
   const toggleMode = (mode: AskQuestionMode) => {
     const existing = current();
     const active = existing.enabledModes.includes(mode);
     const nextModes = active
       ? existing.enabledModes.filter((item) => item !== mode)
       : MODE_ORDER.filter((item) => item === mode || existing.enabledModes.includes(item));
-    props.onChange({ ...existing, enabledModes: nextModes });
+    requestCacheBreakingChange({ ...existing, enabledModes: nextModes });
   };
 
   const setGuidance = (value: string) => {
     const next = value as AskQuestionGuidance;
     const existing = current();
     if (next === existing.guidance) return;
-    props.onChange({ ...existing, guidance: next });
+    requestCacheBreakingChange({ ...existing, guidance: next });
   };
 
   const guidanceOptions = () => [
@@ -77,89 +89,107 @@ export function AskQuestionSettings(props: {
   const promptTuningDisabled = () => props.disabled() || current().enabledModes.length === 0;
 
   return (
-    <SettingGroup label={t("settings.askQuestion.title")} detail={summary()}>
-      <View class="gap-2 py-2.5">
-        <View class="gap-1">
-          <Text class="text-sm text-foreground">{t("settings.askQuestion.modes")}</Text>
-          <Text class="text-xs text-muted-foreground">{t("settings.askQuestion.modesHint")}</Text>
+    <>
+      <SettingGroup label={t("settings.askQuestion.title")} detail={summary()}>
+        <View class="gap-2 py-2.5">
+          <View class="gap-1">
+            <Text class="text-sm text-foreground">{t("settings.askQuestion.modes")}</Text>
+            <Text class="text-xs text-muted-foreground">{t("settings.askQuestion.modesHint")}</Text>
+          </View>
+          <View class="flex-row flex-wrap gap-1.5">
+            {MODE_ORDER.map((mode) => (
+              <Chip
+                label={modeLabel(mode)}
+                selected={current().enabledModes.includes(mode)}
+                disabled={props.disabled()}
+                testID={`settings-ask-question-mode-${mode}`}
+                onPress={() => toggleMode(mode)}
+              />
+            ))}
+          </View>
         </View>
-        <View class="flex-row flex-wrap gap-1.5">
-          {MODE_ORDER.map((mode) => (
-            <Chip
-              label={modeLabel(mode)}
-              selected={current().enabledModes.includes(mode)}
-              disabled={props.disabled()}
-              testID={`settings-ask-question-mode-${mode}`}
-              onPress={() => toggleMode(mode)}
-            />
-          ))}
-        </View>
-      </View>
 
-      <SettingRow
-        title={t("settings.askQuestion.guidance")}
-        description={t("settings.askQuestion.guidanceHint")}
-      >
-        <ChoiceGroup
-          label={t("settings.askQuestion.guidance")}
-          value={current().guidance}
-          options={guidanceOptions()}
-          disabled={promptTuningDisabled()}
-          onChange={setGuidance}
-        />
-      </SettingRow>
+        <SettingRow
+          title={t("settings.askQuestion.guidance")}
+          description={t("settings.askQuestion.guidanceHint")}
+        >
+          <ChoiceGroup
+            label={t("settings.askQuestion.guidance")}
+            value={current().guidance}
+            options={guidanceOptions()}
+            disabled={promptTuningDisabled()}
+            onChange={setGuidance}
+          />
+        </SettingRow>
 
-      <SettingRow
-        title={t("settings.askQuestion.antiToolDescription")}
-        description={t("settings.askQuestion.antiToolDescriptionHint")}
-      >
-        <Switch
-          checked={current().antiToolDescription}
-          testID="settings-ask-question-anti-description"
-          label={t("settings.askQuestion.antiToolDescription")}
-          disabled={promptTuningDisabled()}
-          onChange={({ checked }) => props.onChange({ ...current(), antiToolDescription: checked })}
-        />
-      </SettingRow>
+        <SettingRow
+          title={t("settings.askQuestion.antiToolDescription")}
+          description={t("settings.askQuestion.antiToolDescriptionHint")}
+        >
+          <Switch
+            checked={current().antiToolDescription}
+            testID="settings-ask-question-anti-description"
+            label={t("settings.askQuestion.antiToolDescription")}
+            disabled={promptTuningDisabled()}
+            onChange={({ checked }) =>
+              requestCacheBreakingChange({ ...current(), antiToolDescription: checked })
+            }
+          />
+        </SettingRow>
 
-      <SettingRow
-        title={t("settings.askQuestion.antiUserRule")}
-        description={t("settings.askQuestion.antiUserRuleHint")}
-      >
-        <Switch
-          checked={current().antiUserRule}
-          testID="settings-ask-question-anti-user-rule"
-          label={t("settings.askQuestion.antiUserRule")}
-          disabled={promptTuningDisabled()}
-          onChange={({ checked }) => props.onChange({ ...current(), antiUserRule: checked })}
-        />
-      </SettingRow>
+        <SettingRow
+          title={t("settings.askQuestion.antiUserRule")}
+          description={t("settings.askQuestion.antiUserRuleHint")}
+        >
+          <Switch
+            checked={current().antiUserRule}
+            testID="settings-ask-question-anti-user-rule"
+            label={t("settings.askQuestion.antiUserRule")}
+            disabled={promptTuningDisabled()}
+            onChange={({ checked }) =>
+              requestCacheBreakingChange({ ...current(), antiUserRule: checked })
+            }
+          />
+        </SettingRow>
 
-      <SettingRow
-        title={t("settings.askQuestion.antiSystemReminder")}
-        description={t("settings.askQuestion.antiSystemReminderHint")}
-      >
-        <Switch
-          checked={current().antiSystemReminder}
-          testID="settings-ask-question-anti-sys-reminder"
-          label={t("settings.askQuestion.antiSystemReminder")}
-          disabled={promptTuningDisabled()}
-          onChange={({ checked }) => props.onChange({ ...current(), antiSystemReminder: checked })}
-        />
-      </SettingRow>
+        <SettingRow
+          title={t("settings.askQuestion.antiSystemReminder")}
+          description={t("settings.askQuestion.antiSystemReminderHint")}
+        >
+          <Switch
+            checked={current().antiSystemReminder}
+            testID="settings-ask-question-anti-sys-reminder"
+            label={t("settings.askQuestion.antiSystemReminder")}
+            disabled={promptTuningDisabled()}
+            onChange={({ checked }) => props.onChange({ ...current(), antiSystemReminder: checked })}
+          />
+        </SettingRow>
 
-      <SettingRow
-        title={t("settings.askQuestion.autoRejectFirst")}
-        description={t("settings.askQuestion.autoRejectFirstHint")}
-      >
-        <Switch
-          checked={current().autoRejectFirst}
-          testID="settings-ask-question-auto-reject-first"
-          label={t("settings.askQuestion.autoRejectFirst")}
-          disabled={promptTuningDisabled()}
-          onChange={({ checked }) => props.onChange({ ...current(), autoRejectFirst: checked })}
-        />
-      </SettingRow>
-    </SettingGroup>
+        <SettingRow
+          title={t("settings.askQuestion.autoRejectFirst")}
+          description={t("settings.askQuestion.autoRejectFirstHint")}
+        >
+          <Switch
+            checked={current().autoRejectFirst}
+            testID="settings-ask-question-auto-reject-first"
+            label={t("settings.askQuestion.autoRejectFirst")}
+            disabled={promptTuningDisabled()}
+            onChange={({ checked }) => props.onChange({ ...current(), autoRejectFirst: checked })}
+          />
+        </SettingRow>
+      </SettingGroup>
+
+      <Dialog
+        open={pendingCacheChange() !== null}
+        title={t("settings.askQuestion.cacheConfirm.title")}
+        description={t("settings.askQuestion.cacheConfirm.body")}
+        cancelLabel={t("common.cancel")}
+        cancelTestID="settings-ask-question-cache-cancel"
+        confirmLabel={t("settings.askQuestion.cacheConfirm.confirm")}
+        confirmTestID="settings-ask-question-cache-confirm"
+        onCancel={() => pendingCacheChange.set(null)}
+        onConfirm={confirmCacheChange}
+      />
+    </>
   );
 }
