@@ -295,3 +295,15 @@ nsh test
 | `providers/fetch.rs` | 自定义与 Local Magpie 拉取 `/models` 时均保留 `kind == "decision"` 或 `output_modalities` 含 `decision(s)` 的模型并自动标记 `protocol = Some(ProtocolKind::SystemOne)`；OpenRouter `SystemOne` 供应商拉取时自动附加 `?output_modalities=decisions`；允许仅含 `prompt` 单价的模型；依靠 `providers/mod.rs` 隔离不变量避免进入聊天选择器 |
 | `providers/detect.rs` | 通用 `detect_protocols` / `detect_models` 保持只测三种聊天协议；对显式 `SystemOne` 的 `test_model` 发送 1 题 `noul` 探针校验 `answers`/`results` |
 | `providers/store.rs` & `mod.rs` | **隔离不变量**：有效协议为 `SystemOne` 的模型绝不进入 `configured_models()`、`model()` 或 Cursor `AvailableModels` / `GetUsableModels`；仅通过 `auto_review_model()` 暴露给 Auto-Review 与 `RunReady` 门控 |
+
+## 按模型配置 `call_id` 截断（2026-12-08）
+
+上游 `server/src/model/inference.rs`（`normalize_provider_tool_call_ids`）与此前 `nsh` 适配器无条件将工具调用 `call_id` 截断到前 64 个字符；当网关把 Gemini 的 `thought_signature` 编码在 `call_id` 中时，截断会破坏签名并触发 `Invalid thought signature`。现改为按模型显式配置 `CallIdPolicy`（`Preserve` / `Truncate64`，JSON/TS 侧为 `"preserve"` / `"truncate-64"`）：
+
+| 层 | 改动 |
+|---|---|
+| `providers/store/mod.rs`、`bridge.rs`、`local_magpie/mod.rs` | 为 `CustomModelRecord`、`AddModelInput`、`ModelUpdate`、`ProviderModelSnapshot`、`ProviderModelView` 增加 `call_id_policy: CallIdPolicy`（JSON `callIdPolicy`，默认 `"preserve"`），并透传到 `ResolvedCallTarget` |
+| `providers/adapters/{mod,tools,chat,responses,anthropic}.rs` & `client.rs` | 流式响应解析（`execute_stream`）始终保留完整 `call_id` 写入会话历史；`prepare_stream_request` 将 `CallIdPolicy` 传入各协议 `build_body`，`Preserve` 原样发送、`Truncate64` 仅在出站请求体中截取前 64 个字符 |
+| `ModelSettingsDialog.tsx`、`locales/{zh-CN,en-US}.yml` | 在「模型设置 → 能力」下增加「截断工具调用 ID」开关（默认关闭，对应 `"preserve"`），保存到模型草稿并随供应商设置原子写盘 |
+
+与此前行为的差异及原因：默认值由「一律截断」改为「默认保留（`CallIdPolicy::Preserve`）」。OpenAI / Anthropic 原生短 ID 本身小于 64 字符不受影响，而将签名编码进长 `call_id` 的网关（包括只读的 `LocalMagpie` 模型）无需逐一关闭即可工作；仅当上游严格限制 `call_id <= 64`（例如跨模型切换回放历史长 ID 到 OpenAI 接口）时，按模型开启此开关即可。

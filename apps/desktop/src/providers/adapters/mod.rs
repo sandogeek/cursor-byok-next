@@ -72,6 +72,31 @@ impl ProtocolKind {
     }
 }
 
+/// Whether an adapter caps tool `call_id` values at 64 characters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
+pub enum CallIdPolicy {
+    /// Keep the full `call_id` verbatim (required when gateways encode
+    /// `thought_signature` or other state inside `call_id`).
+    #[default]
+    #[prop(rename = "preserve")]
+    #[serde(rename = "preserve")]
+    Preserve,
+    /// Truncate `call_id` to 64 characters when building outbound requests.
+    /// Inbound parsing always preserves the full ID in conversation history.
+    #[prop(rename = "truncate-64")]
+    #[serde(rename = "truncate-64")]
+    Truncate64,
+}
+
+impl CallIdPolicy {
+    pub(crate) fn apply(self, call_id: &str) -> &str {
+        match self {
+            Self::Preserve => call_id,
+            Self::Truncate64 => truncated_call_id(call_id),
+        }
+    }
+}
+
 pub(crate) struct PreparedBody {
     pub body_text: String,
     pub headers: HashMap<String, String>,
@@ -81,7 +106,7 @@ pub(crate) struct PreparedBody {
 #[cfg(test)]
 pub(crate) fn responses_body_for_test(model: &str, invocation: &ModelInvocation) -> Result<Value> {
     let tool_names = ToolNames::new(invocation);
-    responses::build_body(model, invocation, &tool_names)
+    responses::build_body(model, invocation, &tool_names, CallIdPolicy::default())
 }
 
 pub(crate) fn prepare_stream_request(
@@ -89,14 +114,19 @@ pub(crate) fn prepare_stream_request(
     model_name: &str,
     invocation: &ModelInvocation,
     extra_headers: HashMap<String, String>,
+    call_id_policy: CallIdPolicy,
 ) -> Result<PreparedBody> {
     let tool_names = ToolNames::new(invocation);
     let body = match protocol {
-        ProtocolKind::OpenAiChat => chat::build_body(model_name, invocation, &tool_names)?,
-        ProtocolKind::OpenAiResponses => {
-            responses::build_body(model_name, invocation, &tool_names)?
+        ProtocolKind::OpenAiChat => {
+            chat::build_body(model_name, invocation, &tool_names, call_id_policy)?
         }
-        ProtocolKind::Anthropic => anthropic::build_body(model_name, invocation, &tool_names)?,
+        ProtocolKind::OpenAiResponses => {
+            responses::build_body(model_name, invocation, &tool_names, call_id_policy)?
+        }
+        ProtocolKind::Anthropic => {
+            anthropic::build_body(model_name, invocation, &tool_names, call_id_policy)?
+        }
         ProtocolKind::SystemOne => {
             return Err(Error::Config(
                 "System One decision models cannot be used for streaming chat".into(),
@@ -792,21 +822,26 @@ mod tests {
 
     #[test]
     fn omits_empty_optional_fields() {
-        let body = super::chat::build_body("gpt-4.1", &invocation(), &names()).unwrap();
+        let policy = super::CallIdPolicy::Preserve;
+        let body = super::chat::build_body("gpt-4.1", &invocation(), &names(), policy).unwrap();
         assert!(body.get("max_completion_tokens").is_none());
         assert!(body.get("reasoning_effort").is_none());
         assert!(body.get("service_tier").is_none());
         assert!(body.get("tools").is_none());
         assert!(body.get("stop").is_none());
-        let body = super::responses::build_body("gpt-5", &invocation(), &names()).unwrap();
+        let body = super::responses::build_body("gpt-5", &invocation(), &names(), policy).unwrap();
         assert!(body.get("max_output_tokens").is_none());
         assert!(body.get("reasoning").is_none());
         assert!(body.get("service_tier").is_none());
         assert!(body.get("tools").is_none());
         assert!(body.get("stop").is_none());
-        let body =
-            super::anthropic::build_body("claude", &invocation(), &ToolNames::new(&invocation()))
-                .unwrap();
+        let body = super::anthropic::build_body(
+            "claude",
+            &invocation(),
+            &ToolNames::new(&invocation()),
+            policy,
+        )
+        .unwrap();
         assert!(body.get("tools").is_none());
         assert!(body.get("thinking").is_none());
         assert!(body.get("output_config").is_none());
@@ -815,16 +850,22 @@ mod tests {
 
     #[test]
     fn maps_stop_sequences_per_protocol() {
+        let policy = super::CallIdPolicy::Preserve;
         let mut invocation = invocation();
         invocation.request.model.stop_sequences = vec!["STOP".into(), "\n\nUser:".into()];
-        let chat = super::chat::build_body("gpt-4.1", &invocation, &names()).unwrap();
+        let chat = super::chat::build_body("gpt-4.1", &invocation, &names(), policy).unwrap();
         assert_eq!(chat["stop"], serde_json::json!(["STOP", "\n\nUser:"]));
-        let responses = super::responses::build_body("gpt-5", &invocation, &names()).unwrap();
+        let responses =
+            super::responses::build_body("gpt-5", &invocation, &names(), policy).unwrap();
         assert!(responses.get("stop").is_none());
         assert!(responses.get("stop_sequences").is_none());
-        let anthropic =
-            super::anthropic::build_body("claude", &invocation, &ToolNames::new(&invocation))
-                .unwrap();
+        let anthropic = super::anthropic::build_body(
+            "claude",
+            &invocation,
+            &ToolNames::new(&invocation),
+            policy,
+        )
+        .unwrap();
         assert_eq!(
             anthropic["stop_sequences"],
             serde_json::json!(["STOP", "\n\nUser:"])
@@ -834,6 +875,7 @@ mod tests {
 
     #[test]
     fn restores_original_tool_names_after_openai_aliasing() {
+        let policy = super::CallIdPolicy::Preserve;
         let mut invocation = invocation();
         invocation.request.prompt.tools = vec![
             ToolDefinition {
@@ -852,7 +894,7 @@ mod tests {
         assert_eq!(names.alias("a_b"), "a_b_2");
         assert_eq!(names.restore("a_b"), "a.b");
         assert_eq!(names.restore("a_b_2"), "a_b");
-        let chat = super::chat::build_body("gpt-4.1", &invocation, &names).unwrap();
+        let chat = super::chat::build_body("gpt-4.1", &invocation, &names, policy).unwrap();
         assert_eq!(chat["tools"][0]["function"]["name"], "a_b");
         assert_eq!(chat["tools"][1]["function"]["name"], "a_b_2");
         let events = collect_events(
@@ -868,7 +910,7 @@ mod tests {
             ModelEvent::ToolCallStart { name, .. } if name == "a_b"
         )));
 
-        let responses = super::responses::build_body("gpt-5", &invocation, &names).unwrap();
+        let responses = super::responses::build_body("gpt-5", &invocation, &names, policy).unwrap();
         assert_eq!(responses["tools"][0]["name"], "a_b");
         assert_eq!(responses["tools"][1]["name"], "a_b_2");
         let events = collect_events(
@@ -888,6 +930,7 @@ mod tests {
 
     #[test]
     fn aliases_anthropic_tool_names_like_the_openai_protocols() {
+        let policy = super::CallIdPolicy::Preserve;
         let mut invocation = invocation();
         invocation.request.prompt.tools = vec![ToolDefinition {
             name: "a.b".into(),
@@ -897,7 +940,7 @@ mod tests {
         let names = ToolNames::new(&invocation);
         assert_eq!(names.alias("a.b"), "a_b");
         assert_eq!(names.restore("a_b"), "a.b");
-        let body = super::anthropic::build_body("claude", &invocation, &names).unwrap();
+        let body = super::anthropic::build_body("claude", &invocation, &names, policy).unwrap();
         assert_eq!(body["tools"][0]["name"], "a_b");
 
         let events = collect_events(
@@ -950,12 +993,18 @@ mod tests {
 
     #[test]
     fn rejects_tool_messages_without_a_result_before_any_protocol_body() {
+        let policy = super::CallIdPolicy::Preserve;
         let invocation = illegal_tool();
-        let chat = super::chat::build_body("gpt-4.1", &invocation, &names()).unwrap_err();
-        let responses = super::responses::build_body("gpt-5", &invocation, &names()).unwrap_err();
-        let anthropic =
-            super::anthropic::build_body("claude", &invocation, &ToolNames::new(&invocation))
-                .unwrap_err();
+        let chat = super::chat::build_body("gpt-4.1", &invocation, &names(), policy).unwrap_err();
+        let responses =
+            super::responses::build_body("gpt-5", &invocation, &names(), policy).unwrap_err();
+        let anthropic = super::anthropic::build_body(
+            "claude",
+            &invocation,
+            &ToolNames::new(&invocation),
+            policy,
+        )
+        .unwrap_err();
         assert_eq!(chat.to_string(), "tool messages must carry a tool result");
         assert_eq!(responses.to_string(), chat.to_string());
         assert_eq!(anthropic.to_string(), chat.to_string());
@@ -963,21 +1012,26 @@ mod tests {
 
     #[test]
     fn builds_equivalent_bodies_from_the_same_core_fixture() {
+        let policy = super::CallIdPolicy::Preserve;
         let invocation = tool_roundtrip();
         let names = ToolNames::new(&invocation);
-        let chat = super::chat::build_body("gpt-4.1", &invocation, &names).unwrap();
+        let chat = super::chat::build_body("gpt-4.1", &invocation, &names, policy).unwrap();
         assert_eq!(chat["messages"][0]["role"], "system");
         assert_eq!(chat["messages"][3]["role"], "tool");
         assert_eq!(chat["messages"][3]["tool_call_id"], "call-1");
         assert_eq!(chat["messages"][4]["content"][1]["type"], "image_url");
-        let responses = super::responses::build_body("gpt-5", &invocation, &names).unwrap();
+        let responses = super::responses::build_body("gpt-5", &invocation, &names, policy).unwrap();
         assert_eq!(responses["input"][1]["type"], "function_call");
         assert_eq!(responses["input"][2]["type"], "function_call_output");
         assert_eq!(responses["input"][3]["content"][1]["type"], "input_image");
         assert_eq!(responses["input"][3]["content"][2]["type"], "input_file");
-        let anthropic =
-            super::anthropic::build_body("claude", &invocation, &ToolNames::new(&invocation))
-                .unwrap();
+        let anthropic = super::anthropic::build_body(
+            "claude",
+            &invocation,
+            &ToolNames::new(&invocation),
+            policy,
+        )
+        .unwrap();
         assert_eq!(anthropic["messages"][1]["content"][0]["type"], "tool_use");
         assert_eq!(
             anthropic["messages"][2]["content"][0]["type"],
@@ -988,23 +1042,119 @@ mod tests {
     }
 
     #[test]
+    fn preserves_or_truncates_outbound_call_ids_per_policy_and_keeps_inbound_full() {
+        let long_id = format!("call_{}_thought_sig_{}", "a".repeat(48), "b".repeat(48));
+        assert!(long_id.len() > 64);
+
+        let mut invocation = tool_roundtrip();
+        if let ProjectedContent::Assistant { calls, .. } =
+            &mut invocation.request.history[1].content
+        {
+            calls[0].call_id = long_id.clone();
+        }
+        if let ProjectedContent::ToolResult(result) = &mut invocation.request.history[2].content {
+            result.call_id = long_id.clone();
+        }
+        let names = ToolNames::new(&invocation);
+
+        for policy in [
+            super::CallIdPolicy::Preserve,
+            super::CallIdPolicy::Truncate64,
+        ] {
+            let expected = match policy {
+                super::CallIdPolicy::Preserve => long_id.as_str(),
+                super::CallIdPolicy::Truncate64 => &long_id[..64],
+            };
+
+            let chat =
+                super::chat::build_body("gemini-2.5-pro", &invocation, &names, policy).unwrap();
+            assert_eq!(chat["messages"][2]["tool_calls"][0]["id"], expected);
+            assert_eq!(chat["messages"][3]["tool_call_id"], expected);
+
+            let responses =
+                super::responses::build_body("gemini-2.5-pro", &invocation, &names, policy)
+                    .unwrap();
+            assert_eq!(responses["input"][1]["call_id"], expected);
+            assert_eq!(responses["input"][2]["call_id"], expected);
+
+            let anthropic =
+                super::anthropic::build_body("gemini-2.5-pro", &invocation, &names, policy)
+                    .unwrap();
+            assert_eq!(anthropic["messages"][1]["content"][0]["id"], expected);
+            assert_eq!(
+                anthropic["messages"][2]["content"][0]["tool_use_id"],
+                expected
+            );
+        }
+
+        let chat_chunk = format!(
+            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,"id":"{long_id}","function":{{"name":"lookup","arguments":"{{}}"}}}}]}},"finish_reason":"tool_calls"}}]}}"#
+        );
+        let chat_events = collect_events(
+            &mut super::chat::Parser::new(names.clone()),
+            &[&chat_chunk, "[DONE]"],
+        )
+        .unwrap();
+        assert!(chat_events.iter().any(|event| matches!(
+            event,
+            ModelEvent::ToolCallStart { call_id, .. } if call_id == &long_id
+        )));
+
+        let resp_added = format!(
+            r#"{{"type":"response.output_item.added","output_index":0,"item":{{"type":"function_call","call_id":"{long_id}","name":"lookup"}}}}"#
+        );
+        let resp_events = collect_events(
+            &mut super::responses::Parser::new(names.clone()),
+            &[
+                &resp_added,
+                r#"{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{}"}"#,
+                r#"{"type":"response.completed","response":{}}"#,
+            ],
+        )
+        .unwrap();
+        assert!(resp_events.iter().any(|event| matches!(
+            event,
+            ModelEvent::ToolCallStart { call_id, .. } if call_id == &long_id
+        )));
+
+        let ant_start = format!(
+            r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"{long_id}","name":"lookup"}}}}"#
+        );
+        let ant_events = collect_events(
+            &mut super::anthropic::Parser::new(names),
+            &[
+                &ant_start,
+                r#"{"type":"content_block_stop","index":0}"#,
+                r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
+                r#"{"type":"message_stop"}"#,
+            ],
+        )
+        .unwrap();
+        assert!(ant_events.iter().any(|event| matches!(
+            event,
+            ModelEvent::ToolCallStart { call_id, .. } if call_id == &long_id
+        )));
+    }
+
+    #[test]
     fn merges_sampling_params_and_rejects_core_field_overrides() {
+        let policy = super::CallIdPolicy::Preserve;
         let mut invocation = invocation();
         invocation.request.model.extra_params = serde_json::json!({
             "temperature": 0.2,
             "top_p": 0.9,
         });
-        let chat = super::chat::build_body("gpt-4.1", &invocation, &names()).unwrap();
+        let chat = super::chat::build_body("gpt-4.1", &invocation, &names(), policy).unwrap();
         assert_eq!(chat["temperature"], 0.2);
         assert_eq!(chat["top_p"], 0.9);
         invocation.request.model.extra_params = serde_json::json!({ "messages": [] });
-        let error = super::chat::build_body("gpt-4.1", &invocation, &names()).unwrap_err();
+        let error = super::chat::build_body("gpt-4.1", &invocation, &names(), policy).unwrap_err();
         assert_eq!(
             error.to_string(),
             "model extra params cannot replace messages"
         );
         invocation.request.model.extra_params = serde_json::json!({ "stop": [] });
-        let error = super::chat::build_body("gpt-4.1", &invocation, &names()).unwrap_err();
+        let error = super::chat::build_body("gpt-4.1", &invocation, &names(), policy).unwrap_err();
         assert_eq!(error.to_string(), "model extra params cannot replace stop");
     }
 

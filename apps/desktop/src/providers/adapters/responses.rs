@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use super::tools::{ToolCalls, ToolState};
 use super::{
-    CoreMessage, ProtocolParser, SawTool, ToolNames, core_message, data_url, map_text_field,
-    object_mut, parse_object, text_field,
+    CallIdPolicy, CoreMessage, ProtocolParser, SawTool, ToolNames, core_message, data_url,
+    map_text_field, object_mut, parse_object, text_field,
 };
 use crate::{
     Error, Result,
@@ -335,9 +335,10 @@ pub(super) fn build_body(
     model: &str,
     invocation: &ModelInvocation,
     tool_names: &ToolNames,
+    call_id_policy: CallIdPolicy,
 ) -> Result<Value> {
     let request = &invocation.request;
-    let input = responses_input(&request.history, tool_names)?;
+    let input = responses_input(&request.history, tool_names, call_id_policy)?;
     let mut body = json!({
         "model": model,
         "input": input,
@@ -357,6 +358,7 @@ pub(super) fn build_body(
 fn responses_input(
     history: &[crate::model::ProjectedMessage],
     tool_names: &ToolNames,
+    call_id_policy: CallIdPolicy,
 ) -> Result<Vec<Value>> {
     let mut input = Vec::new();
     for message in history {
@@ -385,7 +387,7 @@ fn responses_input(
                     };
                     input.push(json!({
                         "type": "function_call",
-                        "call_id": super::truncated_call_id(&tool_call.call_id),
+                        "call_id": call_id_policy.apply(&tool_call.call_id),
                         "name": tool_names.alias(&tool_call.name),
                         "arguments": arguments,
                     }));
@@ -394,7 +396,7 @@ fn responses_input(
             CoreMessage::Tool(result) => {
                 input.push(json!({
                     "type": "function_call_output",
-                    "call_id": super::truncated_call_id(&result.call_id),
+                    "call_id": call_id_policy.apply(&result.call_id),
                     "output": if result.provider_parts.is_empty() {
                         Value::String(result.content.clone())
                     } else {
@@ -631,7 +633,13 @@ mod tests {
             description: "Look up".into(),
             parameters: json!({ "type": "object" }),
         }];
-        let body = build_body("gpt-5", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "gpt-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["instructions"], "You are concise.");
         assert_eq!(body["include"][0], "reasoning.encrypted_content");
         assert_eq!(body["service_tier"], "priority");
@@ -671,7 +679,13 @@ mod tests {
                 }],
             },
         }];
-        let body = build_body("gpt-5", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "gpt-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["input"][0]["type"], "reasoning");
         assert_eq!(body["input"][0]["encrypted_content"], "enc");
         assert_eq!(body["input"][1]["type"], "message");
@@ -694,7 +708,13 @@ mod tests {
                 calls: Vec::new(),
             },
         }];
-        let error = build_body("gpt-5", &invocation, &names(&invocation)).unwrap_err();
+        let error = build_body(
+            "gpt-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             "OpenAI Responses replay state contains a non-reasoning item"
@@ -720,7 +740,13 @@ mod tests {
                 },
             ]),
         }];
-        let body = build_body("gpt-5", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "gpt-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["input"][0]["content"][0]["type"], "input_image");
         assert_eq!(body["input"][0]["content"][1]["type"], "input_file");
         assert_eq!(body["input"][0]["content"][1]["filename"], "report.pdf");
@@ -853,7 +879,13 @@ mod tests {
 
     #[test]
     fn omits_prompt_cache_key_for_non_gpt_models() {
-        let body = build_body("claude-sonnet", &invocation(), &names(&invocation())).unwrap();
+        let body = build_body(
+            "claude-sonnet",
+            &invocation(),
+            &names(&invocation()),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert!(body.get("prompt_cache_key").is_none());
     }
 
@@ -891,7 +923,7 @@ mod tests {
     fn includes_native_web_search_tool_and_extracts_url_citations() {
         let mut req = invocation();
         req.request.prompt.web_search = NativeWebSearch::Enabled;
-        let body = build_body("gpt-5", &req, &names(&req)).unwrap();
+        let body = build_body("gpt-5", &req, &names(&req), CallIdPolicy::Preserve).unwrap();
         assert_eq!(body["tools"], json!([{ "type": "web_search" }]));
 
         let events = collect_events(

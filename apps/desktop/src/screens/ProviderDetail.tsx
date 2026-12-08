@@ -698,6 +698,7 @@ export function ProviderDetail(props: {
         price: m.price ?? null,
         efforts: m.efforts ?? null,
         fast: m.fast,
+        callIdPolicy: "preserve",
         systemPrompt: null,
         headers: [],
       }));

@@ -205,6 +205,7 @@ pub(super) fn stream_target(
             &target.upstream_model_id,
             &invocation,
             headers,
+            target.call_id_policy,
         )?;
         let mut request = client.post(url);
         let mut redacted_headers = serde_json::Map::new();
@@ -699,5 +700,124 @@ mod tests {
             raw_req.contains("Follow policy\\n\\nAllow or block?"),
             "{raw_req}"
         );
+    }
+
+    async fn assert_call_id_roundtrip(
+        store: &ProviderStore,
+        provider_name: &str,
+        model_id: &str,
+        policy: crate::providers::CallIdPolicy,
+        long_id: &str,
+        expected_id: &str,
+    ) {
+        use crate::model::{ToolCallContent, ToolDefinition, ToolResultContent};
+
+        let sse: &'static str = Box::leak(
+            format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"{long_id}\",\"function\":{{\"name\":\"lookup\",\"arguments\":\"{{}}\"}}}}]}},\"finish_reason\":\"tool_calls\"}}]}}\n\n\
+                 data: [DONE]\n\n"
+            )
+            .into_boxed_str(),
+        );
+        let (origin, rx) = mock_sse_server("/v1/chat/completions", sse).await;
+        let (pid, _) = store
+            .create_provider(
+                provider_name,
+                &origin,
+                ProtocolKind::OpenAiChat,
+                Some("k1"),
+                Some("sk-test"),
+            )
+            .unwrap();
+        store
+            .add_models(
+                &pid,
+                vec![AddModelInput {
+                    id: model_id.into(),
+                    call_id_policy: policy,
+                    ..AddModelInput::default()
+                }],
+            )
+            .unwrap();
+
+        let full_id = custom_model_id(&pid, model_id);
+        let mut inv = sample_invocation(&full_id);
+        inv.request.prompt.tools = vec![ToolDefinition {
+            name: "lookup".into(),
+            description: String::new(),
+            parameters: serde_json::json!({ "type": "object" }),
+        }];
+        inv.request.history = vec![
+            ProjectedMessage {
+                message_id: "m1".into(),
+                role: Role::Assistant,
+                content: ProjectedContent::Assistant {
+                    text: String::new(),
+                    thinking: String::new(),
+                    replay_state: None,
+                    calls: vec![ToolCallContent {
+                        index: 0,
+                        call_id: long_id.to_owned(),
+                        name: "lookup".into(),
+                        arguments: serde_json::json!({}),
+                        raw_arguments: None,
+                    }],
+                },
+            },
+            ProjectedMessage {
+                message_id: "m2".into(),
+                role: Role::Tool,
+                content: ProjectedContent::ToolResult(ToolResultContent {
+                    call_id: long_id.to_owned(),
+                    name: "lookup".into(),
+                    content: "ok".into(),
+                    is_error: false,
+                    provider_parts: Vec::new(),
+                }),
+            },
+        ];
+
+        let events = store
+            .stream_model(inv, CancellationToken::new(), None)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ModelEvent::ToolCallStart { call_id, .. } if call_id == long_id
+        )));
+        let (_line, raw_req) = rx.await.unwrap();
+        assert!(raw_req.contains(expected_id), "{raw_req}");
+        if expected_id != long_id {
+            assert!(!raw_req.contains(long_id), "{raw_req}");
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_model_respects_per_model_call_id_policy() {
+        let long_id = format!("call_{}_thought_sig_{}", "a".repeat(48), "b".repeat(48));
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+
+        assert_call_id_roundtrip(
+            &store,
+            "gemini-gw",
+            "gemini-2.5-pro",
+            crate::providers::CallIdPolicy::Preserve,
+            &long_id,
+            &long_id,
+        )
+        .await;
+        assert_call_id_roundtrip(
+            &store,
+            "strict-gw",
+            "gpt-4.1",
+            crate::providers::CallIdPolicy::Truncate64,
+            &long_id,
+            &long_id[..64],
+        )
+        .await;
     }
 }

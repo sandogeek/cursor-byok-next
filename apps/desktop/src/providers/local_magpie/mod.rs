@@ -31,7 +31,7 @@ use crate::{Error, Result};
 
 use super::{
     ModelPrice, ProviderImageModelSnapshot, ProviderModelSnapshot,
-    adapters::ProtocolKind,
+    adapters::{CallIdPolicy, ProtocolKind},
     client::HttpClients,
     fetch::{
         FetchedModel, RawMagpiePrice, canonical_efforts, fetch_magpie_models, parse_magpie_price,
@@ -342,6 +342,7 @@ impl LocalMagpie {
             base_url,
             protocol: model.protocol.unwrap_or(ProtocolKind::OpenAiChat),
             upstream_model_id: model.id.clone(),
+            call_id_policy: model.call_id_policy,
             max_output_tokens: model.max_output_tokens,
             context_window: model.context_window,
             system_prompt: None,
@@ -638,6 +639,7 @@ fn snapshot_from_fetched(model: FetchedModel) -> ProviderModelSnapshot {
         price: model.price,
         efforts: model.efforts,
         fast: model.fast,
+        call_id_policy: CallIdPolicy::default(),
         system_prompt: None,
         headers: Vec::new(),
         enabled: true,
@@ -1269,6 +1271,7 @@ fn convert_magpie_model(
         price,
         efforts,
         fast: model.can_fast || model.fast_offered,
+        call_id_policy: CallIdPolicy::default(),
         system_prompt: None,
         headers: Vec::new(),
         enabled: true,
@@ -1310,6 +1313,7 @@ fn convert_magpie_group(
         price: None,
         efforts: canonical_efforts(&group.efforts),
         fast: false,
+        call_id_policy: CallIdPolicy::default(),
         system_prompt: None,
         headers: Vec::new(),
         enabled: true,

@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    CoreMessage, ProtocolParser, SawTool, ToolNames, core_message, count_usize, data_url,
-    map_text_field, parse_object,
+    CallIdPolicy, CoreMessage, ProtocolParser, SawTool, ToolNames, core_message, count_usize,
+    data_url, map_text_field, parse_object,
 };
 use crate::{
     Error, Result,
@@ -208,6 +208,7 @@ pub(super) fn build_body(
     model: &str,
     invocation: &ModelInvocation,
     tool_names: &ToolNames,
+    call_id_policy: CallIdPolicy,
 ) -> Result<Value> {
     let request = &invocation.request;
     let mut messages = Vec::new();
@@ -221,7 +222,8 @@ pub(super) fn build_body(
                 replay_state,
                 tool_calls,
             } => {
-                if let Some(value) = assistant_message(text, replay_state, tool_calls, tool_names)?
+                if let Some(value) =
+                    assistant_message(text, replay_state, tool_calls, tool_names, call_id_policy)?
                 {
                     messages.push(value);
                 }
@@ -234,7 +236,7 @@ pub(super) fn build_body(
                     } else {
                         chat_content(&result.provider_parts)?
                     },
-                    "tool_call_id": super::truncated_call_id(&result.call_id),
+                    "tool_call_id": call_id_policy.apply(&result.call_id),
                 }));
             }
             CoreMessage::System(content) => {
@@ -358,6 +360,7 @@ fn assistant_message(
     replay_state: Option<&crate::model::ProviderReplayState>,
     tool_calls: &[crate::model::ToolCallContent],
     tool_names: &ToolNames,
+    call_id_policy: CallIdPolicy,
 ) -> crate::Result<Option<Value>> {
     let reasoning = replay_state
         .filter(|state| state.provider_kind == REPLAY_KIND)
@@ -387,7 +390,7 @@ fn assistant_message(
                 None => serde_json::to_string(&tool_call.arguments)?,
             };
             projected.push(json!({
-                "id": super::truncated_call_id(&tool_call.call_id),
+                "id": call_id_policy.apply(&tool_call.call_id),
                 "type": "function",
                 "function": {
                     "name": tool_names.alias(&tool_call.name),
@@ -506,7 +509,13 @@ mod tests {
             description: "Look up".into(),
             parameters: json!({ "type": "object" }),
         }];
-        let body = build_body("gpt-4.1", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "gpt-4.1",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["model"], "gpt-4.1");
         assert_eq!(body["stream"], true);
         assert_eq!(body["stream_options"]["include_usage"], true);
@@ -535,7 +544,13 @@ mod tests {
                 },
             ]),
         }];
-        let body = build_body("gpt-4.1", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "gpt-4.1",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["messages"][0]["content"][0]["type"], "text");
         assert_eq!(
             body["messages"][0]["content"][1]["image_url"]["url"],
@@ -555,7 +570,13 @@ mod tests {
                 data: b"f".to_vec(),
             }]),
         }];
-        let error = build_body("gpt-4.1", &invocation, &names(&invocation)).unwrap_err();
+        let error = build_body(
+            "gpt-4.1",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             "OpenAI Chat Completions only supports PDF file attachments"
@@ -583,7 +604,13 @@ mod tests {
                 content: ProjectedContent::Parts(vec![ContentPart::Text { text: "hi".into() }]),
             },
         ];
-        let body = build_body("gpt-4.1", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "gpt-4.1",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["messages"].as_array().unwrap().len(), 1);
         assert_eq!(body["messages"][0]["role"], "user");
     }
@@ -611,7 +638,13 @@ mod tests {
                 }],
             },
         }];
-        let body = build_body("gpt-4.1", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "gpt-4.1",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["messages"][0]["content"], Value::Null);
         assert_eq!(body["messages"][0]["reasoning_content"], "why");
         assert_eq!(body["messages"][0]["tool_calls"][0]["id"], "call-1");
@@ -735,7 +768,13 @@ mod tests {
 
     #[test]
     fn omits_prompt_cache_key_for_non_gpt_models() {
-        let body = build_body("claude-sonnet", &invocation(), &names(&invocation())).unwrap();
+        let body = build_body(
+            "claude-sonnet",
+            &invocation(),
+            &names(&invocation()),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert!(body.get("prompt_cache_key").is_none());
     }
 

@@ -15,7 +15,7 @@ use crate::{
     model::{CUSTOM_MODEL_ID_PREFIX, CatalogModel},
 };
 
-use super::adapters::ProtocolKind;
+use super::adapters::{CallIdPolicy, ProtocolKind};
 
 pub(crate) fn custom_model_id(provider_id: &str, upstream_model: &str) -> String {
     format!("{CUSTOM_MODEL_ID_PREFIX}{provider_id}/{upstream_model}")
@@ -274,6 +274,8 @@ struct CustomModelRecord {
     #[serde(default = "default_true")]
     fast: bool,
     #[serde(default)]
+    call_id_policy: CallIdPolicy,
+    #[serde(default)]
     system_prompt: Option<String>,
     #[serde(default)]
     headers: Vec<ModelHeader>,
@@ -302,6 +304,7 @@ pub struct ProviderModelSnapshot {
     pub price: Option<ModelPrice>,
     pub efforts: Option<Vec<String>>,
     pub fast: bool,
+    pub call_id_policy: CallIdPolicy,
     pub system_prompt: Option<String>,
     pub headers: Vec<ModelHeader>,
     pub enabled: bool,
@@ -350,6 +353,8 @@ pub struct AddModelInput {
     #[serde(default = "default_true")]
     pub fast: bool,
     #[serde(default)]
+    pub call_id_policy: CallIdPolicy,
+    #[serde(default)]
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub headers: Vec<ModelHeader>,
@@ -367,6 +372,7 @@ impl Default for AddModelInput {
             price: None,
             efforts: None,
             fast: true,
+            call_id_policy: CallIdPolicy::default(),
             system_prompt: None,
             headers: Vec::new(),
         }
@@ -396,6 +402,8 @@ pub struct ModelUpdate {
     #[serde(default = "default_true")]
     pub fast: bool,
     #[serde(default)]
+    pub call_id_policy: CallIdPolicy,
+    #[serde(default)]
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub headers: Vec<ModelHeader>,
@@ -411,6 +419,7 @@ struct ModelFields {
     price: Option<ModelPrice>,
     efforts: Option<Vec<String>>,
     fast: bool,
+    call_id_policy: CallIdPolicy,
     system_prompt: Option<String>,
     headers: Vec<ModelHeader>,
 }
@@ -425,6 +434,7 @@ impl ModelFields {
         model.price = self.price;
         model.efforts = self.efforts;
         model.fast = self.fast;
+        model.call_id_policy = self.call_id_policy;
         model.system_prompt = self.system_prompt;
         model.headers = self.headers;
     }
@@ -444,6 +454,7 @@ fn validated_model_fields(
     price: Option<ModelPrice>,
     efforts: Option<Vec<String>>,
     fast: bool,
+    call_id_policy: CallIdPolicy,
     system_prompt: Option<String>,
     headers: Vec<ModelHeader>,
 ) -> Result<ModelFields> {
@@ -456,6 +467,7 @@ fn validated_model_fields(
         price: clean_price(price)?,
         efforts: clean_efforts(efforts)?,
         fast,
+        call_id_policy,
         system_prompt: clean_prompt(system_prompt),
         headers: clean_headers(headers)?,
     })
@@ -613,6 +625,7 @@ pub(super) struct ResolvedCallTarget {
     pub base_url: String,
     pub protocol: ProtocolKind,
     pub upstream_model_id: String,
+    pub call_id_policy: CallIdPolicy,
     pub max_output_tokens: Option<u64>,
     pub context_window: Option<u64>,
     pub system_prompt: Option<String>,
@@ -626,6 +639,7 @@ impl fmt::Debug for ResolvedCallTarget {
             .field("base_url", &self.base_url)
             .field("protocol", &self.protocol)
             .field("upstream_model_id", &self.upstream_model_id)
+            .field("call_id_policy", &self.call_id_policy)
             .field("max_output_tokens", &self.max_output_tokens)
             .field("context_window", &self.context_window)
             .field(
@@ -811,6 +825,7 @@ impl Store {
             base_url: provider.base_url.clone(),
             protocol: model.protocol.unwrap_or(provider.protocol),
             upstream_model_id: model.id.clone(),
+            call_id_policy: model.call_id_policy,
             max_output_tokens: model.max_output_tokens,
             context_window: model.context_window,
             system_prompt: model.system_prompt.clone(),
@@ -1186,6 +1201,7 @@ impl Store {
                 item.price,
                 item.efforts,
                 item.fast,
+                item.call_id_policy,
                 item.system_prompt,
                 item.headers,
             )?;
@@ -1199,6 +1215,7 @@ impl Store {
                 price: None,
                 efforts: None,
                 fast: true,
+                call_id_policy: CallIdPolicy::default(),
                 system_prompt: None,
                 headers: Vec::new(),
                 enabled: true,
@@ -1250,6 +1267,7 @@ impl Store {
                 update.price,
                 update.efforts,
                 update.fast,
+                update.call_id_policy,
                 update.system_prompt,
                 update.headers,
             )?;
@@ -1523,6 +1541,7 @@ fn snapshot_provider(provider: &CustomProviderRecord) -> CustomProviderSnapshot 
                 price: model.price.clone(),
                 efforts: model.efforts.clone(),
                 fast: model.fast,
+                call_id_policy: model.call_id_policy,
                 system_prompt: model.system_prompt.clone(),
                 headers: model.headers.clone(),
                 enabled: model.enabled,

@@ -419,7 +419,7 @@ async fn setup_temp_local_magpie_store(
 
 #[tokio::test]
 async fn enforces_read_only_guards_on_local_magpie() {
-    use crate::providers::{AddModelInput, ModelUpdate, Toggle};
+    use crate::providers::{AddModelInput, CallIdPolicy, ModelUpdate, Toggle};
 
     let (_dir, store, pid) = setup_temp_local_magpie_store(None).await;
 
@@ -463,6 +463,7 @@ async fn enforces_read_only_guards_on_local_magpie() {
                     price: None,
                     efforts: None,
                     fast: false,
+                    call_id_policy: CallIdPolicy::default(),
                     system_prompt: None,
                     headers: Vec::new(),
                 }]
@@ -784,6 +785,7 @@ fn merge_state_decision_models_upgrades_duplicate_deciders_without_leaking_chat(
         price: None,
         efforts: None,
         fast: false,
+        call_id_policy: CallIdPolicy::default(),
         system_prompt: None,
         headers: Vec::new(),
         enabled: true,

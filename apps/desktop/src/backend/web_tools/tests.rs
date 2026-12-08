@@ -32,7 +32,7 @@ use crate::{
     },
     calls::CallStore,
     protocol,
-    providers::{AddModelInput, ProtocolKind, ProviderStore},
+    providers::{AddModelInput, CallIdPolicy, ProtocolKind, ProviderStore},
 };
 
 async fn spawn_http_mock(
@@ -297,6 +297,7 @@ async fn run_web_search_executes_byok_model_with_native_search_and_citations() {
                 price: None,
                 efforts: None,
                 fast: false,
+                call_id_policy: CallIdPolicy::default(),
                 system_prompt: None,
                 headers: Vec::new(),
             }],

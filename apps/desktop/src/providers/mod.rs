@@ -20,10 +20,10 @@ use crate::{
     provider::ProviderStream,
 };
 
-pub use adapters::ProtocolKind;
 pub(crate) use adapters::system_one::{
     DecisionAnswer, DecisionQuestion, DecisionRequest, DecisionResponse,
 };
+pub use adapters::{CallIdPolicy, ProtocolKind};
 pub use bridge::{
     CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, LocalMagpieStatusView,
     ModelDetectionView, ProviderCreateResult, ProviderImageModelView, ProviderKeyView,

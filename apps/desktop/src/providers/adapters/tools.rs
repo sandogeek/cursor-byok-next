@@ -136,7 +136,7 @@ impl ToolState {
         if self.phase.is_started() || !self.has_identity() {
             return None;
         }
-        let call_id = super::truncated_call_id(self.call_id_text()?).to_owned();
+        let call_id = self.call_id_text()?.to_owned();
         let name = tool_names.restore(self.name_text()?);
         self.phase = ToolPhase::Started;
         Some(ModelEvent::ToolCallStart {

@@ -93,6 +93,7 @@ export function ModelSettingsDialog(props: {
   const protocol = signal<string>(INHERIT_PROTOCOL);
   const images = signal(false);
   const fast = signal(true);
+  const truncateCallId = signal(false);
   const maxOutput = signal("");
   const contextWindow = signal("");
   const systemPrompt = signal("");
@@ -121,6 +122,7 @@ export function ModelSettingsDialog(props: {
     protocol.set(model.protocol ?? INHERIT_PROTOCOL);
     images.set(model.images);
     fast.set(model.fast);
+    truncateCallId.set(model.callIdPolicy === "truncate-64");
     maxOutput.set(formatTokens(model.maxOutputTokens));
     contextWindow.set(formatTokens(model.contextWindow));
     systemPrompt.set(model.systemPrompt ?? "");
@@ -272,6 +274,7 @@ export function ModelSettingsDialog(props: {
       price: modelPrice(),
       efforts: efforts().length === EFFORTS.length ? null : efforts(),
       fast: fast(),
+      callIdPolicy: truncateCallId() ? "truncate-64" : "preserve",
       systemPrompt: systemPrompt().trim() || null,
       headers: headers()
         .map((header) => ({ name: header.name.trim(), value: header.value.trim() }))
@@ -409,6 +412,22 @@ export function ModelSettingsDialog(props: {
               label={t("providers.models.settings.fast")}
               testID="model-settings-fast"
               onChange={(ev) => fast.set(ev.checked)}
+            />
+          </View>
+          <View class="flex-row items-center justify-between gap-3 py-1">
+            <View class="min-w-0 flex-1 gap-0.5">
+              <Text class="text-sm text-foreground">
+                {t("providers.models.settings.truncateCallId")}
+              </Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("providers.models.settings.truncateCallIdHint")}
+              </Text>
+            </View>
+            <Switch
+              checked={truncateCallId()}
+              label={t("providers.models.settings.truncateCallId")}
+              testID="model-settings-truncate-call-id"
+              onChange={(ev) => truncateCallId.set(ev.checked)}
             />
           </View>
           <View class="gap-1.5">

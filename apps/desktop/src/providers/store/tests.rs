@@ -180,6 +180,7 @@ fn update(model_id: &str) -> ModelUpdate {
         price: None,
         efforts: None,
         fast: true,
+        call_id_policy: CallIdPolicy::default(),
         system_prompt: None,
         headers: Vec::new(),
     }
@@ -223,6 +224,7 @@ fn persists_extended_model_fields_into_catalog_and_calls() {
                 }),
                 efforts: Some(vec!["high".into(), "low".into(), "high".into()]),
                 fast: false,
+                call_id_policy: CallIdPolicy::Truncate64,
                 system_prompt: Some("  Be terse.  ".into()),
                 headers: vec![ModelHeader {
                     name: "X-Trace".into(),
@@ -238,6 +240,7 @@ fn persists_extended_model_fields_into_catalog_and_calls() {
     assert_eq!(model.context_window, Some(1_000_000));
     assert_eq!(model.efforts, Some(vec!["low".into(), "high".into()]));
     assert!(!model.fast);
+    assert_eq!(model.call_id_policy, CallIdPolicy::Truncate64);
     assert_eq!(model.system_prompt.as_deref(), Some("Be terse."));
     assert_eq!(
         model.headers,
@@ -255,6 +258,7 @@ fn persists_extended_model_fields_into_catalog_and_calls() {
     assert!(!catalog[0].fast);
 
     let target = store.resolve_call(&full_id).unwrap();
+    assert_eq!(target.call_id_policy, CallIdPolicy::Truncate64);
     assert_eq!(target.context_window, Some(1_000_000));
     assert_eq!(target.system_prompt.as_deref(), Some("Be terse."));
     assert_eq!(target.headers[0].name, "x-trace");
@@ -320,13 +324,30 @@ fn update_models_writes_every_draft_or_none() {
 
     let mut staged = update("b");
     staged.images = true;
+    staged.call_id_policy = CallIdPolicy::Truncate64;
     staged.context_window = Some(200_000);
     store.update_models(&id, vec![renamed, staged]).unwrap();
     let reopened = Store::open(dir.path().join("providers.json")).unwrap();
     let models = &reopened.snapshot().providers[0].models;
     assert_eq!(models[0].display_name, "A renamed");
+    assert_eq!(models[0].call_id_policy, CallIdPolicy::Preserve);
     assert!(models[1].images);
+    assert_eq!(models[1].call_id_policy, CallIdPolicy::Truncate64);
     assert_eq!(models[1].context_window, Some(200_000));
+    assert_eq!(
+        reopened
+            .resolve_call(&custom_model_id(&id, "a"))
+            .unwrap()
+            .call_id_policy,
+        CallIdPolicy::Preserve
+    );
+    assert_eq!(
+        reopened
+            .resolve_call(&custom_model_id(&id, "b"))
+            .unwrap()
+            .call_id_policy,
+        CallIdPolicy::Truncate64
+    );
 }
 
 #[test]

@@ -3,8 +3,8 @@
 use serde_json::{Value, json};
 
 use super::{
-    CoreMessage, ProtocolParser, SawTool, ToolNames, core_message, encode_base64, map_text_field,
-    object_mut, parse_object, text_field,
+    CallIdPolicy, CoreMessage, ProtocolParser, SawTool, ToolNames, core_message, encode_base64,
+    map_text_field, object_mut, parse_object, text_field,
 };
 use crate::{
     Error, Result,
@@ -180,7 +180,7 @@ impl Parser {
                 self.saw_tool = SawTool::Present;
                 emit(ModelEvent::ToolCallStart {
                     index,
-                    call_id: super::truncated_call_id(call_id).to_owned(),
+                    call_id: call_id.to_owned(),
                     name: self.tool_names.restore(name),
                 });
             }
@@ -413,9 +413,10 @@ pub(super) fn build_body(
     model: &str,
     invocation: &ModelInvocation,
     tool_names: &ToolNames,
+    call_id_policy: CallIdPolicy,
 ) -> Result<Value> {
     let request = &invocation.request;
-    let mut messages = anthropic_messages(&request.history, tool_names)?;
+    let mut messages = anthropic_messages(&request.history, tool_names, call_id_policy)?;
     mark_cache_breakpoint(&mut messages);
     let system = if request.prompt.instructions.is_empty() {
         Value::String(String::new())
@@ -572,6 +573,7 @@ fn push_anthropic(output: &mut Vec<Value>, role: AnthropicRole, content: Vec<Val
 fn anthropic_messages(
     messages: &[crate::model::ProjectedMessage],
     tool_names: &ToolNames,
+    call_id_policy: CallIdPolicy,
 ) -> Result<Vec<Value>> {
     let mut output = Vec::new();
     for message in messages {
@@ -593,7 +595,7 @@ fn anthropic_messages(
                 for tool_call in tool_calls {
                     content.push(json!({
                         "type": "tool_use",
-                        "id": super::truncated_call_id(&tool_call.call_id),
+                        "id": call_id_policy.apply(&tool_call.call_id),
                         "name": tool_names.alias(&tool_call.name),
                         "input": tool_call.arguments,
                     }));
@@ -608,7 +610,7 @@ fn anthropic_messages(
                     AnthropicRole::User,
                     vec![json!({
                         "type": "tool_result",
-                        "tool_use_id": super::truncated_call_id(&result.call_id),
+                        "tool_use_id": call_id_policy.apply(&result.call_id),
                         "content": if result.provider_parts.is_empty() {
                             Value::String(result.content.clone())
                         } else {
@@ -768,7 +770,13 @@ mod tests {
             parameters: json!({ "type": "object" }),
         }];
         invocation.request.model.reasoning = Reasoning::Effort("high".into());
-        let body = build_body("claude-sonnet-4-5", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "claude-sonnet-4-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["max_tokens"], 65_000);
         assert_eq!(
             body["system"],
@@ -846,7 +854,13 @@ mod tests {
                 }]),
             },
         ];
-        let body = build_body("claude-sonnet-4-5", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "claude-sonnet-4-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["system"], "");
         assert_eq!(body["messages"][0]["role"], "user");
         assert_eq!(body["messages"][0]["content"].as_array().unwrap().len(), 2);
@@ -872,7 +886,13 @@ mod tests {
                 },
             ]),
         }];
-        let body = build_body("claude-sonnet-4-5", &invocation, &names(&invocation)).unwrap();
+        let body = build_body(
+            "claude-sonnet-4-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(body["messages"][0]["content"][1]["type"], "image");
 
         invocation.request.history = vec![ProjectedMessage {
@@ -883,7 +903,13 @@ mod tests {
                 data: vec![0, 1, 2, 3],
             }]),
         }];
-        let error = build_body("claude-sonnet-4-5", &invocation, &names(&invocation)).unwrap_err();
+        let error = build_body(
+            "claude-sonnet-4-5",
+            &invocation,
+            &names(&invocation),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             "Anthropic only accepts attachments in user messages"
@@ -1124,7 +1150,13 @@ mod tests {
     fn includes_native_web_search_tool_and_extracts_citations() {
         let mut req = invocation();
         req.request.prompt.web_search = NativeWebSearch::Enabled;
-        let body = build_body("claude-sonnet-4-6", &req, &names(&req)).unwrap();
+        let body = build_body(
+            "claude-sonnet-4-6",
+            &req,
+            &names(&req),
+            CallIdPolicy::Preserve,
+        )
+        .unwrap();
         assert_eq!(
             body["tools"],
             json!([{ "type": "web_search_20250305", "name": "web_search" }])

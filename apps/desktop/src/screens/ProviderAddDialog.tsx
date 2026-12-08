@@ -251,6 +251,7 @@ export function ProviderAddDialog(props: {
       price: listed?.price ?? null,
       efforts: listed?.efforts ?? null,
       fast: listed?.fast ?? true,
+      callIdPolicy: "preserve",
       systemPrompt: null,
       headers: [],
       enabled: true,

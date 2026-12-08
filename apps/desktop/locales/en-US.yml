@@ -160,6 +160,8 @@ providers:
       images: Supports image input
       fast: Offer Fast tier
       fastHint: Shows the Fast variant in the model picker
+      truncateCallId: Truncate tool call IDs
+      truncateCallIdHint: Cap outbound call_id at 64 characters for strict upstreams (leave off for thought_signature)
       efforts: Reasoning levels
       effort:
         low: Low

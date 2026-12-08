@@ -160,6 +160,8 @@ providers:
       images: 支持图片输入
       fast: 提供 Fast 档
       fastHint: 模型选择器里显示 Fast 变体
+      truncateCallId: 截断工具调用 ID
+      truncateCallIdHint: 请求时将 call_id 截断至 64 字符，供限制长度的接口使用（使用 thought_signature 时请关闭）
       efforts: 推理档位
       effort:
         low: 低

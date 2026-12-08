@@ -7,7 +7,8 @@ use crate::{Error, Result};
 use super::{
     AddModelInput, CustomProviderSnapshot, FetchedModel, LocalMagpieStatusSnapshot, ModelUpdate,
     ProviderImageModelSnapshot, ProviderKeySnapshot, ProviderKind, ProviderModelSnapshot,
-    ProviderStore, ProvidersSnapshotData, Toggle, adapters::ProtocolKind,
+    ProviderStore, ProvidersSnapshotData, Toggle,
+    adapters::{CallIdPolicy, ProtocolKind},
 };
 
 /// Redacted API key summary mirrored to TSX.
@@ -104,6 +105,7 @@ pub struct ProviderModelView {
     pub price: Option<ModelPriceView>,
     pub efforts: Option<Vec<String>>,
     pub fast: bool,
+    pub call_id_policy: CallIdPolicy,
     pub system_prompt: Option<String>,
     pub headers: Vec<ModelHeaderView>,
     pub enabled: bool,
@@ -125,6 +127,7 @@ impl From<ProviderModelSnapshot> for ProviderModelView {
             price: value.price.map(Into::into),
             efforts: value.efforts,
             fast: value.fast,
+            call_id_policy: value.call_id_policy,
             system_prompt: value.system_prompt,
             headers: value.headers.into_iter().map(Into::into).collect(),
             enabled: value.enabled,

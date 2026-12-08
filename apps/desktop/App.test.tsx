@@ -561,6 +561,7 @@ function options(
             price?: ProviderModelView["price"];
             efforts?: string[] | null;
             fast?: boolean;
+            callIdPolicy?: ProviderModelView["callIdPolicy"];
             systemPrompt?: string | null;
             headers?: ProviderModelView["headers"];
           }>;
@@ -579,6 +580,7 @@ function options(
                   price: item.price ?? null,
                   efforts: item.efforts ?? null,
                   fast: item.fast ?? true,
+                  callIdPolicy: item.callIdPolicy ?? "preserve",
                   systemPrompt: item.systemPrompt ?? null,
                   headers: item.headers ?? [],
                   enabled: true,
@@ -906,6 +908,7 @@ test("系统设置页支持选择可用的 Auto-Review 模型并切回关闭", a
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -920,6 +923,7 @@ test("系统设置页支持选择可用的 Auto-Review 模型并切回关闭", a
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: false,
@@ -946,6 +950,7 @@ test("系统设置页支持选择可用的 Auto-Review 模型并切回关闭", a
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -1008,6 +1013,7 @@ test("系统设置页可选择并关闭 Commit Message 模型", async () => {
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -1022,6 +1028,7 @@ test("系统设置页可选择并关闭 Commit Message 模型", async () => {
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -1460,6 +1467,7 @@ test("数据概览页支持按模型筛选并一键清除筛选", async () => {
           price: null,
           efforts: null,
           fast: true,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -1922,7 +1930,7 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
       protocol: "openai-chat",
       enabled: true,
       keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-1...zzzz", enabled: true }],
-      models: [{ id: "gpt-existing", displayName: "GPT Existing", protocol: null, images: false, maxOutputTokens: null, contextWindow: null, price: null, efforts: null, fast: true, systemPrompt: null, headers: [], enabled: true }],
+      models: [{ id: "gpt-existing", displayName: "GPT Existing", protocol: null, images: false, maxOutputTokens: null, contextWindow: null, price: null, efforts: null, fast: true, callIdPolicy: "preserve", systemPrompt: null, headers: [], enabled: true }],
     },
   ];
   const fetched: FetchedModelView[] = [
@@ -1962,14 +1970,22 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
   await app.press("模型设置…");
   await app.press("id:model-settings-protocol");
   await app.press("Anthropic 兼容");
+  expect(app.accessibility("id:model-settings-truncate-call-id")?.checked).toBe("false");
+  await app.press("id:model-settings-truncate-call-id");
+  expect(app.accessibility("id:model-settings-truncate-call-id")?.checked).toBe("true");
   await app.press("保存模型");
   await app.waitUntil(() => app.texts().includes("未保存"));
   await app.press("id:provider-detail-save");
   await app.waitUntil(() => !app.texts().includes("未保存"));
+  await app.rightClick("id:provider-model-row-claude-sonnet-4");
+  await app.press("模型设置…");
+  await app.waitUntil(() => app.texts().includes("模型设置"));
+  expect(app.accessibility("id:model-settings-truncate-call-id")?.checked).toBe("true");
+  await app.press("取消");
 });
 
 test("供应商模型目录点组名可整组启用与停用", async () => {
-  const baseModel = (id: string, displayName: string, enabled: boolean) => ({
+  const baseModel = (id: string, displayName: string, enabled: boolean): ProviderModelView => ({
     id,
     displayName,
     protocol: null,
@@ -1979,6 +1995,7 @@ test("供应商模型目录点组名可整组启用与停用", async () => {
     price: null,
     efforts: null,
     fast: true,
+    callIdPolicy: "preserve",
     systemPrompt: null,
     headers: [],
     enabled,
@@ -2018,7 +2035,7 @@ test("供应商模型目录点组名可整组启用与停用", async () => {
 });
 
 test("供应商模型列表按 id 前缀分组，超过上限时折叠并可展开", async () => {
-  const models = Array.from({ length: 15 }, (_, index) => ({
+  const models: ProviderModelView[] = Array.from({ length: 15 }, (_, index) => ({
     id: `codearts/deepseek-model-${index}`,
     displayName: `DeepSeek Model ${index}`,
     protocol: null,
@@ -2028,6 +2045,7 @@ test("供应商模型列表按 id 前缀分组，超过上限时折叠并可展�
     price: null,
     efforts: null,
     fast: true,
+    callIdPolicy: "preserve",
     systemPrompt: null,
     headers: [],
     enabled: true,
@@ -2074,7 +2092,7 @@ test("供应商列表支持搜索、打码、折叠已关闭分区与删除确�
       protocol: "openai-chat",
       enabled: true,
       keys: [{ id: "k-1", label: "主密钥", maskedSecret: "sk-a...1111", enabled: true }],
-      models: [{ id: "m-1", displayName: "Model 1", protocol: null, images: false, maxOutputTokens: null, contextWindow: null, price: null, efforts: null, fast: true, systemPrompt: null, headers: [], enabled: true }],
+      models: [{ id: "m-1", displayName: "Model 1", protocol: null, images: false, maxOutputTokens: null, contextWindow: null, price: null, efforts: null, fast: true, callIdPolicy: "preserve", systemPrompt: null, headers: [], enabled: true }],
     },
     {
       id: "p-off",
@@ -2143,6 +2161,7 @@ test("模型行右键菜单提供测试、复制、图片开关与模型设置�
         price: null,
         efforts: null,
         fast: true,
+        callIdPolicy: "preserve",
         systemPrompt: null,
         headers: [],
         enabled: true,
@@ -2239,6 +2258,7 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
       price: null,
       efforts: null,
       fast: true,
+      callIdPolicy: "preserve",
       systemPrompt: null,
       headers: [],
       enabled: true,
@@ -2417,6 +2437,7 @@ test("System One 决策模型仅出现在 Auto-Review 选择器，不进入联�
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -2431,6 +2452,7 @@ test("System One 决策模型仅出现在 Auto-Review 选择器，不进入联�
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -2481,6 +2503,7 @@ test("Auto-Review 下拉列表优先排列分类器模型与 Flash 模型", asyn
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -2495,6 +2518,7 @@ test("Auto-Review 下拉列表优先排列分类器模型与 Flash 模型", asyn
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -2509,6 +2533,7 @@ test("Auto-Review 下拉列表优先排列分类器模型与 Flash 模型", asyn
           price: null,
           efforts: null,
           fast: false,
+          callIdPolicy: "preserve",
           systemPrompt: null,
           headers: [],
           enabled: true,
@@ -2621,6 +2646,7 @@ test("系统设置页支持快捷选择 Local Magpie 图像模型并在弹窗中
         price: null,
         efforts: null,
         fast: false,
+        callIdPolicy: "preserve",
         systemPrompt: null,
         headers: [],
         enabled: true,
