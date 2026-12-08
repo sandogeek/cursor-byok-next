@@ -1,7 +1,7 @@
-# Rust + TSX
+# TSX with Rust
 
-One app, two languages: a Rust crate owns the core and exports typed components,
-modules and classes; TSX screens import them by a specifier. Everything is checked
+One app, two languages: TSX screens import typed components, modules and classes by a
+specifier from Rust nshm crates, the app's own in `ext/` or published ones. Everything is checked
 against declarations generated from the Rust signatures.
 
 Rust UI: [rust.md](rust.md). TSX: [tsx.md](tsx.md). Commands: [tooling.md](tooling.md). This page covers the join.
@@ -10,21 +10,21 @@ Every Rust and TSX block here is verbatim from `examples/rust-exports`, which CI
 
 ## When to pick it
 
-Start from what must ship after the binary does:
+Start from what the app needs from Rust:
 
 | Situation | Mode |
 | --- | --- |
-| All logic and UI ship in the binary; no JS VM wanted | Rust |
-| Rust core, plus screens that change often, experiments, or screens delivered as signed packages | Rust + TSX |
-| The app needs a crate (parser, crypto, storage engine, a native view) under TSX screens | Rust + TSX |
-| UI delivered at run time, no Rust code of your own, no Rust toolchain | TSX |
+| Screens and logic fit TypeScript, or the UI is delivered at run time; no Rust toolchain | TSX |
+| The app needs a crate (parser, crypto, storage engine, heavy computation, a native view) under TSX screens | TSX with Rust |
+| A Rust core, plus screens that change often, experiments, or screens delivered as signed packages | TSX with Rust |
+| The app's core is heavy computation or system work; all logic and UI ship in the binary; no JS VM wanted | Rust |
 
 Costs of this mode over the other two:
 
-- It carries QuickJS, which a Rust app does not (in the browser, TSX runs on the browser's JavaScript engine).
 - It needs the Rust toolchain, and `rustup target add ...` per target. A TSX app needs neither.
 - It builds hosts for the app. The first `nsh check` or `nsh test` compiles the crate and NSH's core, a minute or more the first time; later runs reuse it.
 - Rust edits restart the app. TSX edits are hot.
+- It carries QuickJS, which a Rust app does not (in the browser, TSX runs on the browser's JavaScript engine).
 
 A Rust app can gain TSX later: it already has a `#[native_module]`; add an entry and name it (`nsh run App.tsx`).
 
@@ -36,16 +36,25 @@ nsh init my-app --template mixed     # add --nsh-source <checkout> to build agai
 
 | File | What it is |
 | --- | --- |
-| `nsh.json` | `name`, `id`, `version`, `build` and `"rust": "."`. No `"root"`: that is what makes `App.tsx` the entry |
-| `App.tsx` | The entry. Imports `Badge`, `Counter` and `Format` from `<name>/native` |
+| `nsh.json` | `name`, `id`, `version`, `build` and `"dependencies": { "<name>-native": { "path": "ext/<name>-native" } }`. No `"rust"`, no `"root"`: `App.tsx` is the entry |
+| `App.tsx` | The entry. Imports `Badge`, `Counter` and `Format` from `<name>-native` |
 | `App.test.tsx` | Presses through the app with `nsh/test`, in a headless runner linked with the crate |
-| `Cargo.toml` | `nsh-core` and `nsh-base` at the CLI's version, and an empty `[workspace]`, so the app builds alone inside another project |
-| `src/lib.rs` | The crate: `#[native_module("<name>/native")]` and one component, module and class |
+| `ext/<name>-native/Cargo.toml` | `nsh-core` and `nsh-base` at the CLI's version, and an empty `[workspace]`, so the crate builds alone |
+| `ext/<name>-native/src/lib.rs` | The crate, an nshm of the app's own: `#[native_module("<name>-native")]` and one component, module and class |
 | `tsconfig.json`, `.gitignore`, `README.md` | `.gitignore` holds `.nsh/` and `target/` |
 | `.nsh/types/` | Generated. `.nsh/types/<name>/native.d.ts` appears after the first command that describes the crate |
 
-Templates: `crates/nsh-cli/src/templates/mixed/`. The specifier is the app's name in lower case, words joined by `-`,
-then `/native`. `rust-exports` keeps its crate in a subdirectory (`"rust": "native"`); both layouts work.
+Templates: `crates/nsh-cli/src/templates/mixed/`. The crate name and specifier are the app's name in lower case, words
+joined by `-`, then `-native`.
+
+**`ext/` is the standard layout for a TSX app's Rust**, as `src/` is for its TSX: one nshm crate per directory under
+`ext/`, each listed in `nsh.json` `"dependencies"` by path. Add one with `cargo new --lib ext/<name>`, a
+`#[native_module("<name>")]` at its root, then `nsh add --path ext/<name>`. Reference app:
+[huacnlee/disktree](https://github.com/huacnlee/disktree) (TSX UI in `App.tsx` and `src/`, scanner and SQLite index in
+`ext/disktree-native`, imported as `import { DiskTree } from "disktree-native"`). Docs:
+[An app's own Rust: ext/](https://nsh.dev/docs/nshm#an-apps-own-rust-ext). The older layout, a crate listed in
+`"rust"` (`rust-exports` keeps it in `"rust": "native"`), still builds and is what a Rust app that adds a TSX entry uses;
+the examples below come from it, and the crate code is the same in both.
 
 ## The entry point: `#[native_module]`
 
@@ -89,7 +98,39 @@ Check a boundary with these questions:
 
 ### How one owner looks
 
-Rust owns the balance. TSX keeps a signal that only mirrors it, updated by a listener, and writes only through
+**App-wide state Rust owns: return a `Signal`.** A function with `cx` (or an `async` one) that returns a
+`Signal<T>` or `Memo<T>` gives TSX `Promise<Accessor<T>>`. The accessor, `() => T`, is tracked by TSX's
+reactive graph like one of its own signals, so JSX that reads it updates when Rust sets the value. It has no
+`set`: TSX writes through the module's functions. `global::<T>()` is the one `Signal<T>` of its type for the app.
+
+```rust
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct Copies { pub count: u32 }
+
+#[module]
+impl Ledger {
+    /// How many times `copy` ran.
+    pub fn copies(_cx: &mut ModuleCx) -> Signal<Copies> { global::<Copies>() }
+
+    pub fn copy(text: String, cx: &mut ModuleCx) -> u32 {
+        global::<Copies>().update(|copies| copies.count += 1);
+        // ...
+    }
+}
+```
+
+```tsx
+const copies = await Ledger.copies(); // Accessor<Copies>, once, at module level
+<Text>{`Copies so far: ${copies().count}`}</Text>
+```
+
+- TSX sees a change one JS turn after Rust makes it (Rust's change is posted), never in the same batch.
+- A synchronous function (no `cx`, not `async`) cannot return one: it runs outside Rust's reactive graph, and the
+  call throws.
+- Get the accessor once (module level, or a store module) and share it. Each call makes a Rust effect that lives
+  until TSX lets that accessor go and Rust changes the value twice.
+
+**Per-instance state: mirror it with a listener.** Rust owns the balance. TSX keeps a signal that only mirrors it, updated by a listener, and writes only through
 methods. The mirror is the one permitted copy: Rust state is invisible to the reactive graph, so TSX needs a signal to
 re-render a binding.
 
@@ -108,7 +149,7 @@ re-render a binding.
 
 Two failures to avoid:
 
-- **A getter in JSX does not update.** `<Text>{savings.balance}</Text>` reads a Rust value the graph cannot track, so it never changes on screen. Mirror it in a signal.
+- **A getter in JSX does not update.** `<Text>{savings.balance}</Text>` reads a Rust value the graph cannot track, so it never changes on screen. Return a `Signal` (above), or mirror it in a signal.
 - **A write from both sides.** A signal the TSX sets directly and Rust also tracks will drift. Call a method; let the listener or the return value update the signal.
 
 In the other direction, a component's state belongs to whoever renders it. `Gauge` is controlled: TSX owns `spent`
@@ -127,6 +168,11 @@ Choose a class over a module with hidden global state: instances free themselves
 A native component (`#[native_components(linux)]`, a platform view; `native/src/meter.rs`) is a fourth kind, for a
 view of the OS. TSX declares it with `nativeComponent`, and props cross as JSON. Where nothing registers it, it is an
 empty view. See `website/docs/native-components.md`.
+
+A GPU view is a box the crate draws with wgpu: implement `nsh_gpu::GpuRenderer`, register it with
+`registry.gpu_renderer("app/scene", Scene::new)` in the `#[native_module]` function, and declare it in TSX with
+`gpuView("app/scene", { props, events })` from `nsh`. It renders on a thread of its own, so 2D drawings of many
+primitives and 3D scenes keep the display's rate. See `gpuView` in `website/modules/nsh.md`.
 
 ### A component
 
@@ -167,6 +213,11 @@ TSX gets `value: number`, `max?: number`, `step?: number`, `label?: string | nul
 - Read props in a closure (`move || props.value.get()`). Read in the body, a prop is read once, as in TSX.
 - A prop of the wrong type at run time is a warning, not a throw: the prop keeps its value and the rest render.
 - A Rust component's own state stays private. TSX passes props and hears events; to call into it, add `#[methods]` ref methods (`docs/dev/components.md`).
+
+For a component that reads the string between its JSX tags, declare `pub children: Prop<SharedString>`. TSX gets
+`children: string`, and `<TextChild>**bold**</TextChild>` supplies the original string, including the asterisks.
+`<TextChild>{source()}</TextChild>` supplies the current value of a signal. Read `props.children.get()` in a
+reactive binding or computation to follow changes. Use `Prop<Children>` to place JSX nodes, as `Gauge` does.
 
 Two more prop kinds have no example in `rust-exports`:
 
@@ -255,6 +306,7 @@ A synchronous call that blocks freezes the app too. A synchronous call costs abo
 | `Callback<f64>` | `(value: number) => void` |
 | `#[args(value, index)] Callback<(f64, u32), bool>` | `(value: number, index: number) => boolean` |
 | `Stop` | `() => void` |
+| `Signal<T>`, `Memo<T>` (from a function with `cx`, or `async`) | `Accessor<T>`: `() => T`, tracked, read-only |
 | A `#[class]` value, or `Instance<T>` | The class. One object per live instance: `a.badge === a.badge` |
 | `&T`, `&mut T` of a class, in a class's sync member | The class, borrowed for the call |
 
@@ -262,7 +314,7 @@ A synchronous call that blocks freezes the app too. A synchronous call costs abo
 `error: a module function takes values: an instance as Instance<T>`. Only class members borrow. `async` members also
 take `Instance<Other>`.
 
-`rust-exports` has no `JsObject`, `PropEnum`, `Stop` or `Renderer`. For compiled uses see `crates/nsh-base/src/select.rs` and `crates/nsh-base/src/data_table/mod.rs`.
+`rust-exports` has no `PropEnum`, `Stop` or `Renderer`; its `JsObject` is `Copies`, read through `Ledger.copies()`. For compiled uses see `crates/nsh-base/src/select.rs` and `crates/nsh-base/src/data_table/mod.rs`.
 
 ### Callbacks
 
