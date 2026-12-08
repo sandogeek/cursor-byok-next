@@ -21,6 +21,7 @@ nav:
   settings: 设置
   providers: 供应商
   systemSettings: 系统设置
+  systemSettingsUpdate: "%{label}（有新版本 %{version}）"
 
 providers:
   loading: 正在读取供应商配置…
@@ -464,6 +465,8 @@ overview:
 
 tray:
   open: 打开 Cursor-BYOK-Next
+  tooltipUpdate: "Cursor-BYOK-Next — 有新版本 %{version}"
+  updateAvailable: "发现新版本 v%{version}…"
 settings:
   port:
     title: 代理端口
@@ -675,6 +678,8 @@ settings:
     current: "当前版本 %{version}"
     check: 检查更新
     checking: 正在检查…
+    autoCheckTitle: 自动检查更新
+    autoCheckDescription: 启动时及每隔 6 小时在后台检查新版本，发现后在侧边栏与托盘提示。
     upToDate: 已是最新版本。
     available: 有新版本 %{version}。
     notes: 更新内容

@@ -21,6 +21,7 @@ nav:
   settings: Settings
   providers: Providers
   systemSettings: System settings
+  systemSettingsUpdate: "%{label} (update %{version} available)"
 
 providers:
   loading: Reading custom providers…
@@ -464,6 +465,8 @@ overview:
 
 tray:
   open: Open Cursor-BYOK-Next
+  tooltipUpdate: "Cursor-BYOK-Next — Update %{version} available"
+  updateAvailable: "Update available (v%{version})…"
 settings:
   port:
     title: Proxy port
@@ -675,6 +678,8 @@ settings:
     current: Version %{version}
     check: Check for updates
     checking: Checking…
+    autoCheckTitle: Automatic update checks
+    autoCheckDescription: Check for new releases at launch and every 6 hours in the background, showing a dot when one is found.
     upToDate: You're on the latest version.
     available: "Version %{version} is available."
     notes: What changed

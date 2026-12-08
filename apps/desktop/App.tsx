@@ -3,7 +3,7 @@ import type { WindowRef } from "nsh/desktop";
 import { Harness, Calls, Desktop, ImageGen, Models, Providers, WebTools } from "cursor-byok-next/native";
 import { Cursor } from "./src/screens/Cursor";
 import { restoreLocale } from "./src/screens/Language";
-import { checkForUpdates } from "./src/screens/updates";
+import { restoreUpdatePreferences, startUpdateScheduler } from "./src/screens/updates";
 import { restoreAppearance } from "./src/ui/appearance";
 import { installScrollbarTheme } from "./src/ui/ScrollArea";
 import trayIcon from "./assets/tray.svg";
@@ -24,8 +24,9 @@ void Promise.all([
     if (appearance) await desktop.setAppearance(appearance);
   }),
   restoreLocale(),
+  restoreUpdatePreferences(),
   desktop.snapshot(),
-]).then(async ([, , desktopState]) => {
+]).then(async ([, , , desktopState]) => {
   const development = appInfo().development;
   const silentStart = !development && desktopState.silentStart;
   let mainWindow: WindowRef | undefined;
@@ -47,7 +48,7 @@ void Promise.all([
   ));
   if (platform.os === "macos" && !development) await desktop.restore();
   if (!silentStart) mainWindow?.focus();
-  // A packaged app checks its signed manifest once at launch; a development
-  // run resolves `null` without a request, so this costs nothing in `nsh run`.
-  if (!development) void checkForUpdates();
+  // A packaged app checks its signed manifest at launch and periodically; a
+  // development run resolves `null` without a request, so skip the scheduler.
+  if (!development) startUpdateScheduler();
 });

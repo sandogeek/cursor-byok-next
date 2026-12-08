@@ -1190,6 +1190,61 @@ test("检查到更新时弹出带 Markdown 的对话框", async () => {
   expect(app.texts()).toContain("新功能");
 });
 
+test("启动或后台发现更新时仅在侧栏与托盘亮红点不弹窗，进入设置页后消隐红点并保留更新卡片", async () => {
+  const trayStates: Array<{ tooltip?: string; title?: ReadonlyArray<{ text: string; color?: string }>; menuLabels: string[] }> = [];
+  const setup: OpenOptions = options(ready);
+  setup.host = { ...setup.host, params: { startUpdateScheduler: true } };
+  setup.modules = {
+    ...setup.modules,
+    "nsh/updater": {
+      checkForUpdate: async () => ({
+        version: "1.1.0",
+        notes: "## 新功能\n\n- 后台静默更新提示",
+        url: "https://example.com/app.zip",
+        canInstall: true,
+        shell: false,
+      }),
+      shellInfo: () => ({ version: "0.1.0", nshVersion: "0.8.1", packages: false }),
+      downloadUpdate: async () => {},
+      installAndRestart: async () => {},
+    },
+    "nsh/desktop": {
+      "Tray.set": (opts: {
+        tooltip?: string;
+        title?: ReadonlyArray<{ text: string; color?: string }>;
+        menu?: ReadonlyArray<{ label?: string }>;
+      } | null) => {
+        if (!opts) return;
+        trayStates.push({
+          tooltip: opts.tooltip,
+          title: opts.title,
+          menuLabels: (opts.menu ?? []).map((item) => item.label ?? "").filter(Boolean),
+        });
+      },
+    },
+  };
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.waitFor("id:nav-settings-update-dot");
+  expect(app.texts()).not.toContain("更新到 v1.1.0");
+  expect(app.accessibility("id:nav-settings")?.label).toBe("系统设置（有新版本 1.1.0）");
+  expect(trayStates.at(-1)?.title?.map((run) => run.text)).toEqual(["•"]);
+  expect(trayStates.at(-1)?.menuLabels).toContain("发现新版本 v1.1.0…");
+
+  await app.press("id:nav-settings");
+  await app.waitUntil(() => !app.shows("id:nav-settings-update-dot"));
+  expect(app.storage()["cursor-byok-next:updates:acknowledgedVersion:dev"]).toBe("1.1.0");
+  expect(app.texts()).toContain("有新版本 1.1.0。");
+  expect(app.texts()).toContain("重启以更新");
+  expect(trayStates.at(-1)?.title).toBeUndefined();
+  expect(trayStates.at(-1)?.menuLabels).toContain("发现新版本 v1.1.0…");
+
+  await app.press("id:settings-auto-update");
+  expect(app.storage()["cursor-byok-next:updates:autoCheck:dev"]).toBe("false");
+  await app.press("id:settings-auto-update");
+  expect(app.storage()["cursor-byok-next:updates:autoCheck:dev"]).toBeUndefined();
+});
+
 test("原生外观失败时仍保留外观选择", async () => {
   const setup = options(ready);
   setup.host.handlers["desktop.setAppearance"] = () => {

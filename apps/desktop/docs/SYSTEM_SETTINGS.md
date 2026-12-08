@@ -83,9 +83,11 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── 开发壳行为：窗口标题带 `(Dev)`、不注册托盘、忽略 `silentStart`、点关闭直接退出不隐藏、不调用 `Desktop.restore()`
 │   └── NSH Storage 键隔离：开发态使用 `cursor-byok-next:appearance:dev` / `cursor-byok-next:locale:dev`
 ├── 更新
-│   ├── resource 不读；`updateState` 是启动时 `checkForUpdates()` 与设置页共用的一份 signal
-│   ├── 发现新版本 → `UpdateDialog`（Markdown notes，稍后 / 重启以更新）；设置卡片保留检查、重启与「查看更新内容」
-│   └── 开发态 `nsh/updater` 直接返回 `null`，不发请求
+│   ├── `updates.ts` 持有全部更新状态与调度：`updateState`、`updateDialogOpen`、`autoUpdateCheck`、`acknowledgedVersion`、`lastCheckedAt`
+│   ├── 启动（非 dev）、每 30 分钟心跳（校验 6 小时壁钟间隔）与窗口聚焦 `focusChange` 执行 `quiet: true` 后台检查：不弹 `UpdateDialog`，失败时保留已有更新状态
+│   ├── 发现未读版本（`version !== acknowledgedVersion`）时点亮侧栏「系统设置」`NotificationDot`（附加无障碍提示）与托盘 `Tray.set` 菜单/小红点；进入设置页或打开/关闭更新弹窗后标记已读消隐红点，但保留设置页更新卡片与托盘菜单入口
+│   ├── 手动点击「检查更新」或托盘「发现新版本…」直接弹出 `UpdateDialog`；设置页「自动检查更新」开关写入 NSH Storage（`cursor-byok-next:updates:autoCheck`）
+│   └── 开发态 `nsh/updater` 直接返回 `null`，不发请求，也不启动调度器
 └── 关于 → dataDir（只读）+ 复制 → Clipboard.writeText
 
 持久化
@@ -95,7 +97,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── desktop.json                   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）
 │   └── calls.db                       service_settings.llm_detailed_logging + 调用表
 ├── 系统登录项                         macOS SMAppService.mainApp / Windows HKCU Run / Linux XDG autostart
-└── NSH Storage                        cursor-byok-next:appearance / :locale（开发态后缀 :dev）
+└── NSH Storage                        cursor-byok-next:appearance / :locale / :updates:{autoCheck,acknowledgedVersion,lastCheckedAt}（开发态后缀 :dev）
 ```
 
 `preferredPort` 与 `proxyPort` 分开存：前者是用户意图（`null` 表示没选过，`0` 表示这次由系统挑），后者是上次实际绑定的端口。传入 `null` 表示清掉选择，下次沿用上次绑定；传入 `0` 则即使上次绑过固定端口，下次也会重新让 OS 挑——两者不会互相顶掉。

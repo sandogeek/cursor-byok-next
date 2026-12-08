@@ -1,18 +1,28 @@
-// Settings' update card and the check that runs at launch: the release
-// manifest is not reachable in a test run, so the states are driven from the
-// mirror the card reads.
+// Settings' update card, periodic scheduler, and unread-dot state: the
+// release manifest is not reachable in a test run, so checks are driven via
+// injected fetchers and clocks.
 
 import { beforeEach, expect, test } from "nsh/test";
 import { TextView } from "nsh/base";
 import {
+  acknowledgeCurrentUpdate,
+  autoUpdateCheck,
+  checkDueUpdates,
+  checkForUpdates,
   closeUpdateDialog,
+  hasAvailableUpdate,
+  hasCheckedUpdates,
+  hasUnreadUpdate,
+  isUpdateCheckDue,
   openUpdateDialog,
+  resetUpdatesForTest,
+  setAutoUpdateCheck,
+  startUpdateScheduler,
+  UPDATE_CHECK_INTERVAL_MS,
   updateDialogOpen,
   updateState,
   type UpdateState,
 } from "./updates";
-
-const initial: UpdateState = { status: "idle", update: null, received: 0, total: null, error: "" };
 
 const offered = {
   version: "1.1.0",
@@ -22,18 +32,24 @@ const offered = {
   shell: false,
 };
 
+const newerOffered = {
+  ...offered,
+  version: "1.2.0",
+};
+
 function shown(state: UpdateState) {
   return `${state.status}:${state.update?.version ?? "-"}`;
 }
 
 beforeEach(() => {
-  updateState.set(initial);
-  updateDialogOpen.set(false);
+  resetUpdatesForTest();
 });
 
 test("a development run has no update to offer", () => {
   expect(shown(updateState())).toBe("idle:-");
   expect(updateDialogOpen()).toBe(false);
+  expect(hasAvailableUpdate()).toBe(false);
+  expect(hasUnreadUpdate()).toBe(false);
 });
 
 test("an offered release opens the notes dialog", () => {
@@ -80,7 +96,13 @@ test("a download reports bytes against the manifest's size", () => {
 });
 
 test("a failed check keeps the message the card shows", () => {
-  updateState.set({ ...initial, status: "failed", error: "manifest: signature does not match" });
+  updateState.set({
+    status: "failed",
+    update: null,
+    received: 0,
+    total: null,
+    error: "manifest: signature does not match",
+  });
   expect(updateState().error).toContain("signature");
   expect(updateDialogOpen()).toBe(false);
 });
@@ -91,4 +113,137 @@ test("release notes markdown drops markers in the plain text", () => {
   expect(text).toContain("Markdown");
   expect(text.includes("##")).toBe(false);
   expect(text.includes("**")).toBe(false);
+});
+
+test("quiet background check lights up the unread dot without opening the dialog", async () => {
+  await checkForUpdates({
+    quiet: true,
+    now: 1_000,
+    persist: false,
+    check: async () => offered,
+  });
+
+  expect(shown(updateState())).toBe("available:1.1.0");
+  expect(updateDialogOpen()).toBe(false);
+  expect(hasAvailableUpdate()).toBe(true);
+  expect(hasUnreadUpdate()).toBe(true);
+  expect(hasCheckedUpdates()).toBe(true);
+});
+
+test("acknowledging clears the red dot while keeping the offered update, and a newer release lights it again", async () => {
+  await checkForUpdates({
+    quiet: true,
+    now: 1_000,
+    persist: false,
+    check: async () => offered,
+  });
+  expect(hasUnreadUpdate()).toBe(true);
+
+  acknowledgeCurrentUpdate(false);
+  expect(hasUnreadUpdate()).toBe(false);
+  expect(hasAvailableUpdate()).toBe(true);
+  expect(updateState().update?.version).toBe("1.1.0");
+
+  await checkForUpdates({
+    quiet: true,
+    now: 2_000,
+    persist: false,
+    check: async () => newerOffered,
+  });
+  expect(hasUnreadUpdate()).toBe(true);
+  expect(updateDialogOpen()).toBe(false);
+});
+
+test("manual check opens the changelog dialog and clears the unread dot", async () => {
+  await checkForUpdates({
+    quiet: false,
+    now: 1_000,
+    persist: false,
+    check: async () => offered,
+  });
+
+  expect(updateDialogOpen()).toBe(true);
+  expect(hasAvailableUpdate()).toBe(true);
+  expect(hasUnreadUpdate()).toBe(false);
+});
+
+test("periodic cooldown skips checks until the 6-hour interval elapses", async () => {
+  let calls = 0;
+  const check = async () => {
+    calls += 1;
+    return null;
+  };
+
+  expect(isUpdateCheckDue(10_000)).toBe(true);
+  expect(await checkDueUpdates({ now: 10_000, persist: false, check })).toBe(true);
+  expect(calls).toBe(1);
+
+  expect(isUpdateCheckDue(10_000 + UPDATE_CHECK_INTERVAL_MS - 1)).toBe(false);
+  expect(await checkDueUpdates({ now: 10_000 + UPDATE_CHECK_INTERVAL_MS - 1, persist: false, check })).toBe(false);
+  expect(calls).toBe(1);
+
+  expect(isUpdateCheckDue(10_000 + UPDATE_CHECK_INTERVAL_MS)).toBe(true);
+  expect(await checkDueUpdates({ now: 10_000 + UPDATE_CHECK_INTERVAL_MS, persist: false, check })).toBe(true);
+  expect(calls).toBe(2);
+});
+
+test("disabling autoUpdateCheck prevents periodic checks", async () => {
+  setAutoUpdateCheck(false, false);
+  expect(autoUpdateCheck()).toBe(false);
+  expect(isUpdateCheckDue(100_000)).toBe(false);
+
+  let calls = 0;
+  const ran = await checkDueUpdates({
+    now: 100_000,
+    persist: false,
+    check: async () => {
+      calls += 1;
+      return offered;
+    },
+  });
+  expect(ran).toBe(false);
+  expect(calls).toBe(0);
+});
+
+test("quiet check failure preserves an already-discovered update instead of showing an error", async () => {
+  await checkForUpdates({
+    quiet: true,
+    now: 1_000,
+    persist: false,
+    check: async () => offered,
+  });
+  expect(hasUnreadUpdate()).toBe(true);
+
+  await checkForUpdates({
+    quiet: true,
+    now: 2_000,
+    persist: false,
+    check: async () => {
+      throw new Error("offline");
+    },
+  });
+
+  expect(updateState().status).toBe("available");
+  expect(updateState().update?.version).toBe("1.1.0");
+  expect(hasUnreadUpdate()).toBe(true);
+});
+
+test("scheduler runs an initial quiet check when autoUpdateCheck is enabled and cleans up its timer", async () => {
+  let calls = 0;
+  const stop = startUpdateScheduler({
+    now: () => 5_000,
+    heartbeatMs: 60_000,
+    persist: false,
+    check: async () => {
+      calls += 1;
+      return offered;
+    },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  stop();
+
+  expect(calls).toBe(1);
+  expect(hasUnreadUpdate()).toBe(true);
+  expect(updateDialogOpen()).toBe(false);
 });

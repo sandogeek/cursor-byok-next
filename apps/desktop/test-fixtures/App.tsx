@@ -21,6 +21,7 @@ import type {
 } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
+import { restoreUpdatePreferences, startUpdateScheduler } from "../src/screens/updates";
 import { restoreAppearance } from "../src/ui/appearance";
 import { installScrollbarTheme } from "../src/ui/ScrollArea";
 import trayIcon from "./tray.svg";
@@ -193,14 +194,16 @@ void Promise.all([
     if (appearance) await desktop.setAppearance(appearance);
   }),
   restoreLocale(),
+  restoreUpdatePreferences(),
   desktop.snapshot(),
-]).then(([, , desktopState]) => {
+]).then(([, , , desktopState]) => {
   const development = Boolean(host.params.development);
   const silentStart = !development && desktopState.silentStart;
   let window: WindowRef | undefined;
   installScrollbarTheme();
   mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} webTools={webTools} imageGen={imageGen} trayIcon={trayIcon} silentStart={silentStart} development={development} onWindow={(value) => { window = value; }} />);
   if (!silentStart) window?.focus();
+  if (!development && host.params.startUpdateScheduler) startUpdateScheduler();
   host.on("tray.open", () => window?.focus());
   host.on("window.minimize", () => window?.minimize());
 });

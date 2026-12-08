@@ -20,7 +20,16 @@ import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { motion } from "../ui/motion";
 import { chooseLocale, languageItems, localePreference } from "./Language";
-import { checkForUpdates, installUpdate, installedVersion, openUpdateDialog, updateState } from "./updates";
+import {
+  autoUpdateCheck,
+  checkForUpdates,
+  hasCheckedUpdates,
+  installUpdate,
+  installedVersion,
+  openUpdateDialog,
+  setAutoUpdateCheck,
+  updateState,
+} from "./updates";
 
 /** What the settings page needs of the call log: counts, mode and clearing. */
 export interface SettingsCallLog {
@@ -623,7 +632,11 @@ export function SystemSettings(props: {
         >
           <SettingRow
             title={t("settings.updates.current", { version: version() })}
-            description={updateState().status === "idle" ? t("settings.updates.upToDate") : t("settings.updates.description")}
+            description={
+              updateState().status === "idle" && hasCheckedUpdates()
+                ? t("settings.updates.upToDate")
+                : t("settings.updates.description")
+            }
           >
             <Button
               label={updateBusy() ? t("settings.updates.checking") : t("settings.updates.check")}
@@ -632,6 +645,17 @@ export function SystemSettings(props: {
               loading={updateBusy()}
               disabled={updateBusy()}
               onPress={() => void checkForUpdates()}
+            />
+          </SettingRow>
+          <SettingRow
+            title={t("settings.updates.autoCheckTitle")}
+            description={t("settings.updates.autoCheckDescription")}
+          >
+            <Switch
+              checked={autoUpdateCheck()}
+              testID="settings-auto-update"
+              label={t("settings.updates.autoCheckTitle")}
+              onChange={({ checked }) => setAutoUpdateCheck(checked)}
             />
           </SettingRow>
           <If when={updateState().update !== null && (updateState().status === "available" || updateState().status === "downloading" || updateState().status === "ready")}>

@@ -1,4 +1,4 @@
-import { cleanup, effect, platform, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, platform, Scroll, signal, Text, token, View } from "nsh";
 import { Application, Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
@@ -6,7 +6,7 @@ import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
-import { NavigationGroup, NavigationItem, Surface } from "../ui/Surface";
+import { NavigationGroup, NavigationItem, NotificationDot, Surface } from "../ui/Surface";
 import type { Appearance } from "../ui/appearance";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
@@ -23,6 +23,15 @@ import {
   type CursorTakeover,
 } from "./Takeover";
 import { UpdateDialog } from "./UpdateDialog";
+import {
+  acknowledgeCurrentUpdate,
+  checkDueUpdates,
+  currentUpdateVersion,
+  hasAvailableUpdate,
+  hasUnreadUpdate,
+  openUpdateDialog,
+  updateState,
+} from "./updates";
 
 export type { CursorTakeover };
 
@@ -74,20 +83,38 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       cleanup(Application.on("reopen", () => window.focus()));
     }
   } else {
-    Tray.set({
-      icon: props.trayIcon,
-      tooltip: "Cursor-BYOK-Next",
-      onClick: reopen,
-      menu: [
-        { label: t("tray.open"), onSelect: reopen },
-        { type: "separator" },
-        { role: "quit" },
-      ],
+    effect(() => {
+      const update = hasAvailableUpdate() ? updateState().update : null;
+      const unread = hasUnreadUpdate();
+      const version = update?.version ?? "";
+      Tray.set({
+        icon: props.trayIcon,
+        tooltip: update ? t("tray.tooltipUpdate", { version }) : "Cursor-BYOK-Next",
+        title: unread ? [{ text: "•", color: token("badge-dot") }] : undefined,
+        onClick: reopen,
+        menu: [
+          { label: t("tray.open"), onSelect: reopen },
+          ...(update
+            ? [{
+                label: t("tray.updateAvailable", { version }),
+                onSelect: () => {
+                  reopen();
+                  openUpdateDialog();
+                },
+              }]
+            : []),
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      });
     });
     if (platform.desktop) {
       window.set({ closeOnPress: false });
       window.on("closePress", () => window.hide());
       cleanup(Application.on("reopen", reopen));
+      cleanup(window.on("focusChange", ({ focused }) => {
+        if (focused) void checkDueUpdates();
+      }));
     }
     // NSH never shows the app host and opens the implicit main window with the
     // app root's first frame (`window.defaultVisible` has no effect in window
@@ -128,7 +155,25 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       selectedProviderId.set(null);
       addProviderOpen.set(false);
     }
+    if (next === "settings") {
+      acknowledgeCurrentUpdate();
+    }
     page.set(next);
+  };
+
+  effect(() => {
+    if (page() !== "settings" || !hasUnreadUpdate()) return;
+    const visible = !platform.desktop || Boolean(window.state()?.visible);
+    if (visible) acknowledgeCurrentUpdate();
+  });
+
+  const unreadUpdate = () => hasUnreadUpdate();
+  const settingsNavLabel = () => {
+    const base = t("nav.systemSettings");
+    const version = currentUpdateVersion();
+    return unreadUpdate() && version
+      ? t("nav.systemSettingsUpdate", { label: base, version })
+      : base;
   };
 
   return (
@@ -172,8 +217,15 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             <NavigationGroup label={t("nav.settings")} />
             <NavigationItem
               label={t("nav.systemSettings")}
+              accessibilityLabel={settingsNavLabel()}
+              testID="nav-settings"
               icon="settings"
               selected={page() === "settings"}
+              badge={
+                <If when={unreadUpdate()}>
+                  <NotificationDot testID="nav-settings-update-dot" />
+                </If>
+              }
               onPress={() => go("settings")}
             />
           </View>

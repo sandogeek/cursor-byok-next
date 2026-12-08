@@ -1,4 +1,4 @@
-import { Text, View, type JSX } from "nsh";
+import { createMotion, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
 import { colorMotion } from "./motion";
@@ -19,8 +19,27 @@ export function StatusBadge(props: { label: string; tone?: "neutral" | "success"
   );
 }
 
+export function NotificationDot(props: { testID?: string; class?: string }) {
+  const enter = createMotion({
+    enter: {
+      keyframes: [{ opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1 }],
+      duration: 180,
+      easing: "easeOut",
+    },
+  });
+  return (
+    <View
+      testID={props.testID}
+      style={enter.style}
+      class={`size-2 shrink-0 rounded-full bg-badge-dot ${props.class ?? ""}`}
+    />
+  );
+}
+
 export function NavigationItem(props: {
   label: string;
+  accessibilityLabel?: string;
+  testID?: string;
   icon: IconName;
   selected?: boolean;
   disabled?: boolean;
@@ -31,7 +50,8 @@ export function NavigationItem(props: {
     <Button
       selected={props.selected}
       disabled={props.disabled}
-      accessibilityLabel={props.label}
+      testID={props.testID}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
       onPress={props.onPress}
       class={`min-h-9 flex-row items-center gap-2 rounded-(--radius) px-2.5 text-sidebar-foreground ${colorMotion} hover:bg-sidebar-accent/60 active:bg-sidebar-accent selected:bg-sidebar-accent selected:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40`}
     >
