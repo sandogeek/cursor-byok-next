@@ -437,6 +437,120 @@ export function SystemSettings(props: {
   return (
     <PageScroll bottomClass="pb-6">
       <View class="gap-6" style={reveal.style}>
+        <SettingGroup label={t("settings.interface.title")}>
+          <SettingRow title={t("settings.appearance.title")} description={t("settings.appearance.description")}>
+            <ChoiceGroup
+              label={t("settings.appearance.title")}
+              value={appearance()}
+              options={appearanceOptions()}
+              onChange={(next) => applyAppearance(next as Appearance)}
+            />
+          </SettingRow>
+          <SettingRow title={t("settings.language.title")} description={t("settings.language.description")}>
+            <View class="w-36">
+              <SelectField
+                accessibilityLabel={t("settings.language.field")}
+                testID="settings-language"
+                value={localePreference()}
+                items={languageItems()}
+                onChange={(value) => chooseLocale(value === "system" ? null : value)}
+              />
+            </View>
+          </SettingRow>
+        </SettingGroup>
+
+        <SettingGroup label={t("settings.startup.title")}>
+          <SettingRow
+            title={t("settings.autostart.title")}
+            description={isDev() ? t("settings.autostart.devDescription") : t("settings.autostart.description")}
+            status={autostartApprovalPending() && !autostart() ? t("settings.autostart.approvalHint") : undefined}
+            statusTone="warning"
+          >
+            <Switch
+              checked={autostart()}
+              testID="settings-autostart"
+              label={t("settings.autostart.title")}
+              disabled={busy() || autostart.loading() || isDev()}
+              onChange={({ checked }) => toggleAutostart(checked)}
+            />
+          </SettingRow>
+          <SettingRow title={t("settings.silentStart.title")} description={t("settings.silentStart.description")}>
+            <Switch
+              checked={desktop().silentStart}
+              testID="settings-silent-start"
+              label={t("settings.silentStart.title")}
+              disabled={busy() || desktop.loading()}
+              onChange={({ checked }) => toggleSilentStart(checked)}
+            />
+          </SettingRow>
+          <If when={current().platform === "macos"}>
+            <SettingRow title={t("settings.dock.title")} description={t("settings.dock.description")}>
+              <Switch
+                checked={desktop().showDockIcon}
+                testID="settings-dock"
+                label={t("settings.dock.title")}
+                disabled={busy() || desktop.loading()}
+                onChange={({ checked }) => toggleDock(checked)}
+              />
+            </SettingRow>
+          </If>
+        </SettingGroup>
+
+        <SettingGroup label={t("settings.models.title")}>
+          <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
+            <View class="w-28">
+              <SelectField
+                accessibilityLabel={t("settings.models.defaultContext")}
+                testID="settings-default-context"
+                value={modelSettings().defaultContext}
+                items={contextItems()}
+                disabled={busy() || models.loading()}
+                onChange={chooseDefaultContext}
+              />
+            </View>
+          </SettingRow>
+        </SettingGroup>
+
+        <SettingGroup label={t("settings.autoReview.title")}>
+          <SettingRow
+            title={t("settings.autoReview.model")}
+            description={t("settings.autoReview.modelHint")}
+            status={autoReviewSelect().status.text}
+            statusTone={autoReviewSelect().status.tone}
+          >
+            <View class="w-56">
+              <SelectField
+                accessibilityLabel={t("settings.autoReview.model")}
+                testID="settings-auto-review-model"
+                value={autoReviewSelect().value}
+                items={autoReviewSelect().items}
+                disabled={busy() || models.loading()}
+                onChange={chooseAutoReviewModel}
+              />
+            </View>
+          </SettingRow>
+        </SettingGroup>
+
+        <SettingGroup label={t("settings.commitMessage.title")}>
+          <SettingRow
+            title={t("settings.commitMessage.model")}
+            description={t("settings.commitMessage.modelHint")}
+            status={commitMessageSelect().status.text}
+            statusTone={commitMessageSelect().status.tone}
+          >
+            <View class="w-56">
+              <SelectField
+                accessibilityLabel={t("settings.commitMessage.model")}
+                testID="settings-commit-message-model"
+                value={commitMessageSelect().value}
+                items={commitMessageSelect().items}
+                disabled={busy() || models.loading()}
+                onChange={chooseCommitMessageModel}
+              />
+            </View>
+          </SettingRow>
+        </SettingGroup>
+
         <SettingGroup label={t("settings.port.title")} detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}>
           <SettingRow
             title={t("settings.port.field")}
@@ -504,92 +618,11 @@ export function SystemSettings(props: {
           </If>
         </SettingGroup>
 
-        <If when={capture !== null}>
-          <SettingGroup label={t("settings.debug.title")}>
-            <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
-              <Switch
-                checked={captureEnabled()}
-                testID="settings-capture"
-                label={t("settings.debug.capture_enabled")}
-                disabled={busy()}
-                onChange={({ checked }) => toggleCapture(checked)}
-              />
-            </SettingRow>
-            <SettingRow title={t("settings.debug.open_debugger")}>
-              <Button
-                label={t("settings.debug.open_debugger")}
-                size="sm"
-                testID="settings-open-debugger"
-                disabled={busy() || !captureEnabled()}
-                onPress={() => void openDebugger()}
-              />
-            </SettingRow>
-            <SettingRow title={t("settings.debug.clear_captures")}>
-              <Button
-                label={t("settings.debug.clear_captures")}
-                size="sm"
-                testID="settings-clear-captures"
-                disabled={busy()}
-                onPress={() => confirmClear.set("captures")}
-              />
-            </SettingRow>
-          </SettingGroup>
-        </If>
-
-        <SettingGroup label={t("settings.models.title")}>
-          <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
-            <View class="w-28">
-              <SelectField
-                accessibilityLabel={t("settings.models.defaultContext")}
-                testID="settings-default-context"
-                value={modelSettings().defaultContext}
-                items={contextItems()}
-                disabled={busy() || models.loading()}
-                onChange={chooseDefaultContext}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.autoReview.title")}>
-          <SettingRow
-            title={t("settings.autoReview.model")}
-            description={t("settings.autoReview.modelHint")}
-            status={autoReviewSelect().status.text}
-            statusTone={autoReviewSelect().status.tone}
-          >
-            <View class="w-56">
-              <SelectField
-                accessibilityLabel={t("settings.autoReview.model")}
-                testID="settings-auto-review-model"
-                value={autoReviewSelect().value}
-                items={autoReviewSelect().items}
-                disabled={busy() || models.loading()}
-                onChange={chooseAutoReviewModel}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.commitMessage.title")}>
-          <SettingRow
-            title={t("settings.commitMessage.model")}
-            description={t("settings.commitMessage.modelHint")}
-            status={commitMessageSelect().status.text}
-            statusTone={commitMessageSelect().status.tone}
-          >
-            <View class="w-56">
-              <SelectField
-                accessibilityLabel={t("settings.commitMessage.model")}
-                testID="settings-commit-message-model"
-                value={commitMessageSelect().value}
-                items={commitMessageSelect().items}
-                disabled={busy() || models.loading()}
-                onChange={chooseCommitMessageModel}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
+        <AskQuestionSettings
+          value={() => modelSettings().askQuestion}
+          disabled={() => busy() || models.loading()}
+          onChange={saveAskQuestion}
+        />
 
         <If when={props.webTools !== undefined}>
           <WebToolsSettings
@@ -612,71 +645,6 @@ export function SystemSettings(props: {
             onSave={saveImageGen}
           />
         </If>
-
-        <AskQuestionSettings
-          value={() => modelSettings().askQuestion}
-          disabled={() => busy() || models.loading()}
-          onChange={saveAskQuestion}
-        />
-
-        <SettingGroup label={t("settings.startup.title")}>
-          <SettingRow
-            title={t("settings.autostart.title")}
-            description={isDev() ? t("settings.autostart.devDescription") : t("settings.autostart.description")}
-            status={autostartApprovalPending() && !autostart() ? t("settings.autostart.approvalHint") : undefined}
-            statusTone="warning"
-          >
-            <Switch
-              checked={autostart()}
-              testID="settings-autostart"
-              label={t("settings.autostart.title")}
-              disabled={busy() || autostart.loading() || isDev()}
-              onChange={({ checked }) => toggleAutostart(checked)}
-            />
-          </SettingRow>
-          <SettingRow title={t("settings.silentStart.title")} description={t("settings.silentStart.description")}>
-            <Switch
-              checked={desktop().silentStart}
-              testID="settings-silent-start"
-              label={t("settings.silentStart.title")}
-              disabled={busy() || desktop.loading()}
-              onChange={({ checked }) => toggleSilentStart(checked)}
-            />
-          </SettingRow>
-          <If when={current().platform === "macos"}>
-            <SettingRow title={t("settings.dock.title")} description={t("settings.dock.description")}>
-              <Switch
-                checked={desktop().showDockIcon}
-                testID="settings-dock"
-                label={t("settings.dock.title")}
-                disabled={busy() || desktop.loading()}
-                onChange={({ checked }) => toggleDock(checked)}
-              />
-            </SettingRow>
-          </If>
-        </SettingGroup>
-
-        <SettingGroup label={t("settings.interface.title")}>
-          <SettingRow title={t("settings.appearance.title")} description={t("settings.appearance.description")}>
-            <ChoiceGroup
-              label={t("settings.appearance.title")}
-              value={appearance()}
-              options={appearanceOptions()}
-              onChange={(next) => applyAppearance(next as Appearance)}
-            />
-          </SettingRow>
-          <SettingRow title={t("settings.language.title")} description={t("settings.language.description")}>
-            <View class="w-36">
-              <SelectField
-                accessibilityLabel={t("settings.language.field")}
-                testID="settings-language"
-                value={localePreference()}
-                items={languageItems()}
-                onChange={(value) => chooseLocale(value === "system" ? null : value)}
-              />
-            </View>
-          </SettingRow>
-        </SettingGroup>
 
         <SettingGroup
           label={t("settings.updates.title")}
@@ -770,6 +738,38 @@ export function SystemSettings(props: {
             </Text>
           </If>
         </SettingGroup>
+
+        <If when={capture !== null}>
+          <SettingGroup label={t("settings.debug.title")}>
+            <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
+              <Switch
+                checked={captureEnabled()}
+                testID="settings-capture"
+                label={t("settings.debug.capture_enabled")}
+                disabled={busy()}
+                onChange={({ checked }) => toggleCapture(checked)}
+              />
+            </SettingRow>
+            <SettingRow title={t("settings.debug.open_debugger")}>
+              <Button
+                label={t("settings.debug.open_debugger")}
+                size="sm"
+                testID="settings-open-debugger"
+                disabled={busy() || !captureEnabled()}
+                onPress={() => void openDebugger()}
+              />
+            </SettingRow>
+            <SettingRow title={t("settings.debug.clear_captures")}>
+              <Button
+                label={t("settings.debug.clear_captures")}
+                size="sm"
+                testID="settings-clear-captures"
+                disabled={busy()}
+                onPress={() => confirmClear.set("captures")}
+              />
+            </SettingRow>
+          </SettingGroup>
+        </If>
 
         <SettingGroup label={t("settings.about.title")} trailing={<StatusBadge label={current().platform} tone="neutral" />}>
           <SettingRow title={t("settings.about.dataDir")} description={current().dataDir || t("calls.none")} descriptionClass="font-mono" status={aboutNotice()} statusTone="muted">
