@@ -152,7 +152,7 @@ function options(
   let log = records;
   let showDockIcon = true;
   let silentStart = false;
-  let models: ModelsState = { defaultContext: "200k", autoReviewModel: null };
+  let models: ModelsState = { defaultContext: "200k", autoReviewModel: null, commitMessageModel: null };
   let webTools: WebToolsState = {
     searchMode: "local",
     searchProviders: [
@@ -245,6 +245,11 @@ function options(
         "models.setAutoReviewModel": ({ modelId }: { modelId: string | null }) => {
           calls.push(`auto-review:${modelId ?? "off"}`);
           models = { ...models, autoReviewModel: modelId };
+          return models;
+        },
+        "models.setCommitMessageModel": ({ modelId }: { modelId: string | null }) => {
+          calls.push(`commit-message:${modelId ?? "off"}`);
+          models = { ...models, commitMessageModel: modelId };
           return models;
         },
         "webTools.snapshot": () => webTools,
@@ -972,11 +977,85 @@ test("已保存的 Auto-Review 模型不可用时在设置页展示警告", asyn
   setup.host.handlers["models.snapshot"] = () => ({
     defaultContext: "200k" as const,
     autoReviewModel: "custom:removed/model",
+    commitMessageModel: null,
   });
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");
   expect(app.texts()).toContain("custom:removed/model (不可用)");
   expect(app.texts()).toContain("当前保存的模型已禁用或缺少可用密钥，Auto-Review 将默认拒绝自动执行，请改选模型或设为关闭。");
+});
+
+test("系统设置页可选择并关闭 Commit Message 模型", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "aihub",
+      name: "aihub",
+      kind: "custom",
+      baseUrl: "https://aihub.dog/v1",
+      host: "aihub.dog",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "gpt-4o-mini",
+          displayName: "GPT-4o Mini",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "decider",
+          displayName: "System One Decider",
+          protocol: "system-one",
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  expect(app.texts()).toContain("Commit Message");
+  expect(app.texts()).toContain("生成模型");
+
+  await app.press("id:settings-commit-message-model");
+  expect(app.texts()).toContain("GPT-4o Mini · aihub");
+  expect(app.texts()).not.toContain("System One Decider · aihub");
+  await app.press("GPT-4o Mini · aihub");
+  expect(calls).toEqual(["commit-message:custom:aihub/gpt-4o-mini"]);
+
+  await app.press("id:settings-commit-message-model");
+  await app.press("关闭（转发官方）");
+  expect(calls).toEqual(["commit-message:custom:aihub/gpt-4o-mini", "commit-message:off"]);
+});
+
+test("已保存的 Commit Message 模型不可用时在设置页展示警告", async () => {
+  const setup = options(ready);
+  setup.host.handlers["models.snapshot"] = () => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: null,
+    commitMessageModel: "custom:removed/commit-model",
+  });
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  expect(app.texts()).toContain("custom:removed/commit-model (不可用)");
+  expect(app.texts()).toContain("当前保存的模型已禁用或缺少可用密钥，生成提交信息将失败，请改选模型或设为关闭。");
 });
 
 test("系统设置页保存端口与清理存储都走真实边界", async () => {

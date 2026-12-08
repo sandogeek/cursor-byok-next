@@ -66,12 +66,16 @@ Local serve()
 ├── 从未订阅的本地 Run → 30s 握手超时后按断开清理（取消 invocation、关输出、删 route）
 ├── 最后读流断开 → 300s 重连宽限期；超时取消 Run / 插件 HTTP 并释放输出
 ├── ResolveSubagentModels → 已配置 Magpie hash
-└── Auto-Review（配置了系统设置里的 BYOK 分类器模型时生效）
-    ├── catalog.available_models → `AvailableModel.supports_smart_mode_classifier = Some(true)`
-    ├── RunReady.prompt_model_metadata → `smart_mode_classifier_mode = true`、`shadow_mode = false`、`invoked_files = true`
-    └── AiService/ClassifyAgentAutoReview
+├── Auto-Review（配置了系统设置里的 BYOK 分类器模型时生效）
+│   ├── catalog.available_models → `AvailableModel.supports_smart_mode_classifier = Some(true)`
+│   ├── RunReady.prompt_model_metadata → `smart_mode_classifier_mode = true`、`shadow_mode = false`、`invoked_files = true`
+│   └── AiService/ClassifyAgentAutoReview
+│       ├── 未设置（关闭） → 透明转发官方 *.cursor.sh
+│       └── 已设置模型 id → 按模型 `context_window` 裁剪 `invoked_files` 并仅对 shell 动作附带 `DELETE_CHECK_INSTRUCTIONS`；生成模型走 `ProviderStore::stream_model`，System One 决策模型走 `ProviderStore::decide_model`（抽离 `trusted_auto_run_policy` 并按规则存在性动态开放 `trusted_block_instruction`；均记 `CallRecorder`；超时/缺失按 fail-closed 返回 `SmartModeClassifierError`）
+└── Commit Message（配置了系统设置里的 BYOK 生成模型时生效）
+    └── AiService/WriteGitCommitMessage
         ├── 未设置（关闭） → 透明转发官方 *.cursor.sh
-        └── 已设置模型 id → 按模型 `context_window` 裁剪 `invoked_files` 并仅对 shell 动作附带 `DELETE_CHECK_INSTRUCTIONS`；生成模型走 `ProviderStore::stream_model`，System One 决策模型走 `ProviderStore::decide_model`（抽离 `trusted_auto_run_policy` 并按规则存在性动态开放 `trusted_block_instruction`；均记 `CallRecorder`；超时/缺失按 fail-closed 返回 `SmartModeClassifierError`）
+        └── 已设置模型 id → 拼接 `ExplicitContext` + 最多 8 条 `previous_commit_messages` + 按 `context_window` 裁剪的 `diffs`，走 `ProviderStore::stream_model`（`Reasoning::Off`，`30s` 超时，记 `CallRecorder`），剥离代码围栏后返回 `WriteGitCommitMessageResponse`
 ```
 
 `Plugins::new` / `Harness::new` 共用一个 `PluginHost`。同步构造运行在引擎线程，没有 Tokio 上下文，不启动异步任务；首次 `snapshot()` / `status()` / `set_enabled()` 启动 backend。backend 绑 `127.0.0.1:0` 后 `set_backend_addr`。App.test.tsx 走 mock host，不启真实 backend。
@@ -83,7 +87,7 @@ Local serve()
 | 1 | Provider | 内置 OpenAI/Anthropic HTTP + Magpie | Magpie `provider.invoke` + 宿主协议适配器 | AGENTS.md：不做 engine；标准协议在 `plugins/adapters/`，见 `PLUGIN_PROTOCOL_ADAPTERS.md` |
 | 2 | AgentService/Run* | 有 RunSSE handler + RunEngine | 不进白名单，无 handler | backend loop 需要 engine；local loop 拒绝的 turn 必须仍可达官方 |
 | 3 | 知识库 | 上游优先 + 本地 md 镜像 + journal 回放 | 同步策略相同；`RunReady.non_file_rules` 从同一规则存储投影，带规则 id 与 `USER` 来源 | Cursor 云端全局 / 团队规则不属于 KnowledgeBase memories，不能当作本地目录缺失的回归；读失败返回空列表，不阻断 RunInference |
-| 4 | WriteGitCommitMessage | 可配本地模型生成 | 一律转发官方 | 没有 commit settings / Store |
+| 4 | WriteGitCommitMessage | 可配本地模型生成 | `catalog.json` 保存 `commitMessageModel`；关闭时转发官方，开启时本地流式生成（见 §45） | 复用 `CatalogSettings` 与 `ProviderStore` / `CallRecorder`，不再另建独立配置存储 |
 | 5 | 模型目录 | SQLite 内置模型 + 插件模型 merge | 只 merge Magpie | 没有内置模型表 |
 | 6 | 调用记录 | CallRecorder + SQLite | `calls/` + Magpie 首个 HTTP 观测 | 见 `MODEL_CALLS.md`；只记录本地 Magpie，不记录官方模型 |
 | 7 | Free entitlement 缓存 | Stripe 失败时回落已确认的 free | 本地 token stub，官方 token 原样转发 | 没有 entitlement 缓存 |
@@ -124,6 +128,7 @@ Local serve()
 | 42 | `Run::append` 乱序帧 | `seqno != next` 立刻返回 `Error::Protocol`（仅 `AgentService` 侧用了 `OrderedInbox`） | `Run` 维护 `AppendInbox`（`BTreeMap<i64, RunInferenceClientMessage>`），允许 `MAX_APPEND_REORDER_WINDOW`（64）以内的乱序到达并按 `seqno` 顺序投递；重复序号幂等忽略，负数或超窗报错。补洞请求在 `drain_ready` 等待容量时被取消后，`DrainOnDrop` 把已 ACK 帧的后续投递收归 `Run`；当前帧 `reserve` 失败不推进 `next`。消费结束先关闭接收端，再等待在途模型任务；清理乱序缓冲时仅保留已 ACK 的序号（不含消息体），同一 Run 内重试这些序号仍成功，未接收的缺口仍失败 | Cursor `BidiBaseTransport` 的 `AppendWindow(32)` 会并发在途发送多条 `BidiAppend`（且失败重试时后续帧不等待前帧 ack），大 `InvokeModel` 易被小体积 `ClientHeartbeat` / `FinishRun` 抢跑，直接拒绝会触发不可重试的 `[invalid_argument]` 终止整轮。HTTP 取消不等于客户端收回 ACK；未进入 channel 的帧不能被记成已接收 |
 | 43 | `BidiAppend` 首帧判路由 | 根据 `RunRequest` 选择本地或上游，未知的其他 Bidi 流透传 | 识别首帧后，同一 `request_id` 在模型解析期间到达的 append 等待本次判定；不属于已知或正在判定的流仍直接透传 | `AppendInbox` 只能重排交给本地 Run 的帧。若后续帧在判定期间被转发，即便它获得上游 ACK，本地序列也无法补洞 |
 | 44 | Auto-Review 分类器（§38 补齐） | 云端自研分类器 + ReadFile/ListDir/Grep/Glob 多轮工具有限回路 | `catalog.json` 保存 `autoReviewModel`；通过 `watch::Receiver<Option<String>>` 注入 `InferenceService`；仅当非空时在 `AvailableModel` 与 `RunReady.prompt_model_metadata` 开启 `smart_mode_classifier_*`；`backend/auto_review/` 按协议分流：生成协议单轮调用 `classify_auto_review_action`（带 `9.5s` 超时与 JSON 文本兜底），`ProtocolKind::SystemOne` 走非流式结构化 `DecisionRequest`（同时询问 `verdict` 与 `block_category` 并映射 `block_reason` / `blocked_effect`，将 `project_permissions.auto_run` 抽离为 `trusted_auto_run_policy` 并仅在配置 `block_instructions` 时开放 `trusted_block_instruction`）；两路径均仅对 shell 动作附带 `DELETE_CHECK_INSTRUCTIONS` 并按模型上下文窗口对 `invoked_files` 做预算裁剪；未配置或置空则全部位保持缺省并原样转发上游 `ClassifyAgentAutoReview` | 用 `watch` 单向订阅传状态避免 `loop_service` 反向依赖 `backend`（守住 `deslop-please` 无环 DAG）；单向 unary RPC 无本地客户端读文件回路，不广告 `ReadFile` 等工具可避免模型先发读文件调用导致白费一轮或超时；System One 模型（如 `typesafe/jev-1.14`、`perplexity/pplx-decider-flash-v1.3:free`）通过 `auto_review_model()` 查询而不进入通用对话目录；将可信项目规则与不可信参数隔离、按动作与规则裁剪提示词可同时降低非 shell token 开销与 `block_category` 误归类；默认关闭不改变既有工具段前缀 |
+| 45 | `AiService/WriteGitCommitMessage` 接管 | 云端 RPC 或客户端 `localMode` 下 `cursor-agent-exec` `O7e`（硬编码 `16,000` 字符 diff、`8` 条历史、仅传 `explicitContext.context`） | `catalog.json` 保存可选 `commitMessageModel`；为空时 `proxy::forward_request` 透明转发上游；非空时由 `backend/commit_message/` 解码 `WriteGitCommitMessageRequest`，全空 diff 直接返回空响应，否则汇总 `ExplicitContext`（`context` / `repo_context` / `mode_specific_context` / `always_apply` 规则，限 `4,000` 字符）、最多 `8` 条 `previous_commit_messages` 与按 `context_window` 缩放（`4,000..=48,000`，默认 `16,000` 字符）并按 UTF-8 边界截断的 `diffs`，通过 `ProviderStore::stream_model`（`Reasoning::Off`，`30s` 超时，写入 `CallRecorder`）生成并剥离 Markdown 代码块围栏后返回 `WriteGitCommitMessageResponse`；模型缺失返回 `Error::Config`（HTTP 400），空输出或上游失败返回错误而非静默空串 | 与 Cursor `O7e` 保持相同的提示词语义与 Markdown 围栏清洗，同时保留 `.cursorrules` / `alwaysApply` 规则供提交规范参考、按模型上下文窗口自适应 diff 预算，并显式报错让 Cursor 弹出通知而不是把空白写进 SCM 输入框；配置复用 `CatalogSettings` + `Models` 而不新增独立配置存储与原生类，避免平行抽象 |
 
 ## 知识库同步边界
 

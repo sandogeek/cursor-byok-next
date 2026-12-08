@@ -45,11 +45,12 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── 编辑 → signal 草稿（null = 未编辑，空串 = 清掉选择）
 │   └── 保存 → Harness.setPreferredPort(number | null) → HarnessStatus → signal 镜像
 │                 └── harness.json preferredPort（下次 enable 时优先尝试）
-├── 模型选择器 / Auto-Review
-│   ├── resource(() => models.snapshot())         读 defaultContext / autoReviewModel（来自 catalog.json）
-│   ├── resource(() => providers.snapshot())      筛选已启用且具备可用密钥或 Local Magpie 的模型供 Auto-Review 下拉选择（同时包含生成模型与 `system-one` 决策模型，并按 `system-one` 分类器 → Flash 模型 → 其余模型的稳定顺序排列；传给 WebTools BYOK 搜索时过滤掉 `system-one` 且保持原顺序）
+├── 模型选择器 / Auto-Review / Commit Message
+│   ├── resource(() => models.snapshot())         读 defaultContext / autoReviewModel / commitMessageModel（来自 catalog.json）
+│   ├── resource(() => providers.snapshot())      筛选已启用且具备可用密钥或 Local Magpie 的模型供 Auto-Review（含 `system-one` 决策模型）与 Commit Message（仅对话模型）下拉选择
 │   ├── Models.setDefaultContext                  持久化默认上下文档位
-│   └── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
+│   ├── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
+│   └── Models.setCommitMessageModel(id | null)   持久化 commitMessageModel；设为关闭时清空为 null（转发官方）；已保存模型不可用时行内显示 warning 提示
 ├── 调用记录（详细模式与清理只在这里；调用列表页只读）
 │   ├── resource(() => calls.snapshot())        detailed / storage 计数 / degraded
 │   ├── 详细记录开关 → Calls.setDetailed → CallsSnapshot
@@ -110,7 +111,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 | 2 | 端口语义 | `network_ports.proxy_port`/`service_port`，重启生效 | 只有 `preferredPort`（`null` = 没选过，`0` = 系统挑），下次开启接管时生效 | 本应用没有独立的服务端口；代理端口在 enable 时绑定，这个时机本来就是现有的重启点 |
 | 3 | 实际端口 | 与配置值分开存 DB | `proxyPort` 只存在于 status（运行时），`harness.json` 保留上次绑定值 | 状态只读接口不返回错误（不变量 7）；端口被占用时的回落要能被界面看见 |
 | 4 | 出站代理 | `outbound_proxy` + 所有 reqwest client 重建 | 不做 | 本仓库没有内置 HTTP provider，出站只有 Magpie worker，代理由插件网关自身决定 |
-| 5 | TAB / commit 模型 | 可配置公益服务地址与 commit 模型 | 不做 | `LOCAL_LOOP.md` 刻意不做清单：没有 commit settings / TAB 直连需求 |
+| 5 | TAB / commit 模型 | 可配置公益服务地址与 commit 模型 | 不做 TAB 直连；Commit Message 复用 `catalog.json` 的 `commitMessageModel`（在设置页下拉选择已有 BYOK 对话模型或关闭转发官方） | 本仓库没有 TAB 服务；Commit Message 接管只需要从现有供应商中选一个对话模型，无需另设公益服务地址或独立存储 |
 | 6 | 外部 API | 本地 OpenAI/Anthropic 端点开关 + 密钥 | 不做 | 本仓库不对外提供模型 API，模型只经 Cursor 的 local loop |
 | 7 | Token 定价 | 四个单价字段，前端换算首页用量 | 不做 | 没有首页用量概览（`MODEL_CALLS.md` 刻意不做） |
 | 8 | 应用生命周期 | 开机启动 / 静默启动 / Dock 图标 / 托盘 | 接入全部四项：开机自启走 NSH 原生 `Application.launchAtLogin` / `setLaunchAtLogin`；静默启动走 `desktop.json` `silentStart` + `Cursor` 渲染期 `WindowRef.hide()`（窗口模型 v2 里 `nsh.json` `window.defaultVisible` 无效）；Dock 通过 `objc2-app-kit` 在 NSH 主线程切换；托盘与关闭进托盘扩展到全桌面平台并开启 `singleInstance: true` | NSH 原生登录项（`SMAppService.mainApp` / `Run` / XDG `.desktop`）不注入自定义 `--autostart` 参数，因此不再自建 LaunchAgent/注册表并行实现，静默启动改为控制所有启动是否直接进入托盘 |

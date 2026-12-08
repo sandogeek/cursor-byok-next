@@ -507,6 +507,14 @@ settings:
     unavailable: 不可用
     missingNotice: 当前保存的模型已禁用或缺少可用密钥，Auto-Review 将默认拒绝自动执行，请改选模型或设为关闭。
     emptyHint: 暂无可用模型，请先在「供应商」页启用供应商、密钥和模型。
+  commitMessage:
+    title: Commit Message
+    model: 生成模型
+    modelHint: 当 Cursor 生成 Git 提交信息（输入框星标、Diff Review 提交或创建 PR）时，由指定自定义模型在本地生成；设为关闭则原样转发官方。推荐选择响应较快的轻量对话模型。
+    off: 关闭（转发官方）
+    unavailable: 不可用
+    missingNotice: 当前保存的模型已禁用或缺少可用密钥，生成提交信息将失败，请改选模型或设为关闭。
+    emptyHint: 暂无可用对话模型，请先在「供应商」页启用供应商、密钥和模型。
   webTools:
     title: 联网工具
     configure: 配置后端…

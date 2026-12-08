@@ -240,8 +240,8 @@ struct DefaultModelNudgeDataResponse {
     conversion_model_override: String,
 }
 
-/// The catalog settings the picker publishes: the preset marked default and
-/// the optional BYOK model used for local Auto-Review classification.
+/// The catalog settings the picker publishes: the preset marked default plus
+/// optional BYOK models used for local Auto-Review and commit message generation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogState {
@@ -249,6 +249,8 @@ struct CatalogState {
     default_context: ContextPreset,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_review_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit_message_model: Option<String>,
 }
 
 /// The app's model picker settings, persisted next to the takeover state.
@@ -260,7 +262,7 @@ pub struct CatalogSettings {
     auto_review_tx: watch::Sender<Option<String>>,
 }
 
-fn normalize_auto_review_model(model: Option<String>) -> Option<String> {
+fn normalize_optional_model(model: Option<String>) -> Option<String> {
     model
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
@@ -303,7 +305,8 @@ impl CatalogSettings {
                 CatalogState::default()
             }
         };
-        state.auto_review_model = normalize_auto_review_model(state.auto_review_model);
+        state.auto_review_model = normalize_optional_model(state.auto_review_model);
+        state.commit_message_model = normalize_optional_model(state.commit_message_model);
         let (auto_review_tx, _) = watch::channel(state.auto_review_model.clone());
         Self {
             path,
@@ -321,6 +324,12 @@ impl CatalogSettings {
     /// Auto-Review classification, or `None` when disabled.
     pub fn auto_review_model(&self) -> Option<String> {
         self.state.read().auto_review_model.clone()
+    }
+
+    /// The configured BYOK model id (`custom:<provider>/<model>`) for local
+    /// Git commit message generation, or `None` when disabled.
+    pub fn commit_message_model(&self) -> Option<String> {
+        self.state.read().commit_message_model.clone()
     }
 
     /// Live subscription to the selected Auto-Review model id.
@@ -346,10 +355,22 @@ impl CatalogSettings {
     /// Fails when the directory cannot be created, the state cannot be
     /// serialized, or the file cannot be written.
     pub fn set_auto_review_model(&self, model: Option<String>) -> Result<()> {
-        let normalized = normalize_auto_review_model(model);
+        let normalized = normalize_optional_model(model);
         self.update_state(|state| state.auto_review_model.clone_from(&normalized))?;
         let _ = self.auto_review_tx.send(normalized);
         Ok(())
+    }
+
+    /// Saves the BYOK model used for local Git commit message generation, or
+    /// `None` to turn local generation off and forward upstream.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_commit_message_model(&self, model: Option<String>) -> Result<()> {
+        let normalized = normalize_optional_model(model);
+        self.update_state(|state| state.commit_message_model = normalized)
     }
 
     fn update_state(&self, mutate: impl FnOnce(&mut CatalogState)) -> Result<()> {
@@ -1152,6 +1173,31 @@ mod tests {
         settings.set_auto_review_model(Some("   ".into())).unwrap();
         assert_eq!(settings.auto_review_model(), None);
         assert_eq!(*rx.borrow(), None);
+    }
+
+    #[test]
+    fn commit_message_model_persists_and_normalizes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        let settings = CatalogSettings::at(path.clone());
+        assert_eq!(settings.commit_message_model(), None);
+
+        settings
+            .set_commit_message_model(Some("  custom:aihub/gpt-4o-mini  ".into()))
+            .unwrap();
+        assert_eq!(
+            settings.commit_message_model().as_deref(),
+            Some("custom:aihub/gpt-4o-mini")
+        );
+        assert_eq!(
+            CatalogSettings::at(path).commit_message_model().as_deref(),
+            Some("custom:aihub/gpt-4o-mini")
+        );
+
+        settings
+            .set_commit_message_model(Some("   ".into()))
+            .unwrap();
+        assert_eq!(settings.commit_message_model(), None);
     }
 
     #[test]

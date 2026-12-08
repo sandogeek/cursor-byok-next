@@ -47,9 +47,10 @@ use self::harness::{
     IntegrationState as HarnessIntegration,
 };
 pub use self::providers::{
-    CustomProviderView, DetectModelsView, DetectionView, FetchedModelView, LocalMagpieStatusView,
-    ModelDetectionView, ProtocolKind, ProviderCreateResult, ProviderImageModelView,
-    ProviderKeyView, ProviderKind, ProviderModelView, Providers, ProvidersSnapshot,
+    CallIdPolicy, CustomProviderView, DetectModelsView, DetectionView, FetchedModelView,
+    LocalMagpieStatusView, ModelDetectionView, ProtocolKind, ProviderCreateResult,
+    ProviderImageModelView, ProviderKeyView, ProviderKind, ProviderModelView, Providers,
+    ProvidersSnapshot,
 };
 
 /// The crate's UI set (`nsh.json` `"rust"`).
@@ -73,6 +74,9 @@ pub struct ModelsState {
     /// The configured BYOK model id (`custom:<provider>/<model>`) used for
     /// local Auto-Review classification, or `null` when disabled.
     pub auto_review_model: Option<String>,
+    /// The configured BYOK model id (`custom:<provider>/<model>`) used for
+    /// local Git commit message generation, or `null` when disabled.
+    pub commit_message_model: Option<String>,
 }
 
 /// Model picker settings shared with the local loop.
@@ -89,6 +93,7 @@ impl Models {
         ModelsState {
             default_context: settings.default_context(),
             auto_review_model: settings.auto_review_model(),
+            commit_message_model: settings.commit_message_model(),
         }
     }
 }
@@ -98,6 +103,10 @@ impl std::fmt::Debug for Models {
         f.debug_struct("Models")
             .field("default_context", &self.settings.default_context())
             .field("auto_review_model", &self.settings.auto_review_model())
+            .field(
+                "commit_message_model",
+                &self.settings.commit_message_model(),
+            )
             .finish()
     }
 }
@@ -144,6 +153,20 @@ impl Models {
         let settings = this.with(|models| Arc::clone(&models.settings));
         let worker = Arc::clone(&settings);
         blocking(move || worker.set_auto_review_model(model_id))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
+    }
+
+    /// Sets the BYOK model used for local Git commit message generation, or
+    /// `null` to disable local generation and forward upstream.
+    pub async fn set_commit_message_model(
+        this: Instance<Self>,
+        model_id: Option<String>,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_commit_message_model(model_id))
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
         Ok(Self::state_from(&settings))

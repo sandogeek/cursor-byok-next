@@ -507,6 +507,14 @@ settings:
     unavailable: unavailable
     missingNotice: The saved Auto-Review model is disabled or has no enabled key. Tool calls fail closed until you choose another model or turn Auto-Review off.
     emptyHint: No callable models are configured yet. Enable a provider, key, and model in Providers first.
+  commitMessage:
+    title: Commit Message
+    model: Generator model
+    modelHint: Uses the selected custom model to generate Git commit messages locally (SCM sparkle, Diff Review commit, or PR creation), or forwards upstream when Off. Fast chat models are recommended.
+    off: Off (forward upstream)
+    unavailable: unavailable
+    missingNotice: The saved commit message model is disabled or has no enabled key. Commit message generation will fail until you choose another model or turn it off.
+    emptyHint: No callable chat models are configured yet. Enable a provider, key, and model in Providers first.
   webTools:
     title: Web tools
     configure: Configure…

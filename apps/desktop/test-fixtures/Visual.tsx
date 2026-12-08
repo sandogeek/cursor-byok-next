@@ -203,11 +203,25 @@ const desktop = {
 };
 
 const models = {
-  snapshot: async () => ({ defaultContext: "200k" as const, autoReviewModel: null }),
-  setDefaultContext: async () => ({ defaultContext: "200k" as const, autoReviewModel: null }),
+  snapshot: async () => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: null,
+    commitMessageModel: null,
+  }),
+  setDefaultContext: async () => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: null,
+    commitMessageModel: null,
+  }),
   setAutoReviewModel: async (modelId: string | null) => ({
     defaultContext: "200k" as const,
     autoReviewModel: modelId,
+    commitMessageModel: null,
+  }),
+  setCommitMessageModel: async (modelId: string | null) => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: null,
+    commitMessageModel: modelId,
   }),
 };
 

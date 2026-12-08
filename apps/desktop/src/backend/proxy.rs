@@ -4,7 +4,6 @@ use std::time::Instant;
 
 use axum::{
     body::{Body, Bytes},
-    extract::Extension,
     http::{HeaderValue, Request, Response, header},
 };
 
@@ -107,14 +106,6 @@ fn with_body(
 #[cfg(feature = "cursor-capture")]
 fn mark_upstream_route(headers: &mut axum::http::HeaderMap) {
     headers.insert(harness::ROUTE_HEADER, HeaderValue::from_static("upstream"));
-}
-
-/// Axum handler for the forward-only paths.
-pub async fn forward(
-    Extension(proxy): Extension<CursorProxy>,
-    request: Request<Body>,
-) -> Result<Response<Body>> {
-    forward_request(&proxy, request).await
 }
 
 /// The client request's parts that reach the upstream as-is: method, resolved

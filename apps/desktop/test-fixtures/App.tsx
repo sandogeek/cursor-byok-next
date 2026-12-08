@@ -96,6 +96,8 @@ const models = {
   setDefaultContext: (preset: string) => host.call<ModelsState>("models.setDefaultContext", { preset }),
   setAutoReviewModel: (modelId: string | null) =>
     host.call<ModelsState>("models.setAutoReviewModel", { modelId }),
+  setCommitMessageModel: (modelId: string | null) =>
+    host.call<ModelsState>("models.setCommitMessageModel", { modelId }),
 };
 const providers = {
   snapshot: () => host.call<ProvidersSnapshot>("providers.snapshot"),

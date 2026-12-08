@@ -50,6 +50,7 @@ export interface ModelPreferences {
   snapshot(): Promise<ModelsState>;
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
   setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
+  setCommitMessageModel(modelId: string | null): Promise<ModelsState>;
 }
 
 export type { ImageGenPreferences, WebToolsPreferences };

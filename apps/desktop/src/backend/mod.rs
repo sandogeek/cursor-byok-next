@@ -4,6 +4,7 @@ mod account;
 mod analytics;
 mod auto_review;
 pub(crate) mod catalog;
+mod commit_message;
 mod compatibility;
 mod context;
 pub(crate) mod image_gen;
@@ -217,14 +218,13 @@ pub(crate) const KNOWLEDGE_PATHS: [&str; 4] = [
 ];
 
 /// Paths served by [`misc_routes`], in route order.
-pub(crate) const MISC_PATHS: [&str; 9] = [
+pub(crate) const MISC_PATHS: [&str; 8] = [
     "/aiserver.v1.AiService/AvailableDocs",
     "/aiserver.v1.DashboardService/GetEffectiveUserPlugins",
     "/aiserver.v1.DashboardService/GetUserPrivacyMode",
     "/agent.v1.AgentService/UpdateConversationMetadata",
     "/aiserver.v1.AiService/GetServerConfig",
     "/aiserver.v1.ServerConfigService/GetServerConfig",
-    "/aiserver.v1.AiService/WriteGitCommitMessage",
     "/aiserver.v1.NetworkService/IsConnected",
     analytics::BOOTSTRAP_STATSIG_PATH,
 ];
@@ -236,12 +236,13 @@ pub(crate) const MISC_PATHS: [&str; 9] = [
 /// Each path lives in the group constant next to the handler that serves it, so
 /// the route table and this list cannot drift apart.
 pub(crate) fn provided_paths() -> impl Iterator<Item = &'static str> {
-    const GROUPS: [&[&str]; 8] = [
+    const GROUPS: [&[&str]; 9] = [
         &INFERENCE_PATHS,
         &ACCOUNT_PATHS,
         &CATALOG_PATHS,
         &KNOWLEDGE_PATHS,
         &auto_review::AUTO_REVIEW_PATHS,
+        &commit_message::COMMIT_MESSAGE_PATHS,
         &web_tools::WEB_TOOLS_PATHS,
         &image_gen::IMAGE_GEN_PATHS,
         &MISC_PATHS,
@@ -288,6 +289,7 @@ fn router(
         .merge(catalog_routes())
         .merge(knowledge_routes())
         .merge(auto_review_routes())
+        .merge(commit_message_routes())
         .merge(web_tools_routes())
         .merge(image_gen_routes())
         .merge(misc_routes());
@@ -361,6 +363,13 @@ fn auto_review_routes() -> Router {
     )
 }
 
+fn commit_message_routes() -> Router {
+    Router::new().route(
+        commit_message::COMMIT_MESSAGE_PATHS[0],
+        post(commit_message::generate),
+    )
+}
+
 fn web_tools_routes() -> Router {
     Router::new()
         .route(
@@ -391,9 +400,8 @@ fn misc_routes() -> Router {
         )
         .route(MISC_PATHS[4], post(server_config::get))
         .route(MISC_PATHS[5], post(server_config::get))
-        .route(MISC_PATHS[6], post(proxy::forward))
-        .route(MISC_PATHS[7], post(is_connected))
-        .route(MISC_PATHS[8], post(analytics::bootstrap_statsig))
+        .route(MISC_PATHS[6], post(is_connected))
+        .route(MISC_PATHS[7], post(analytics::bootstrap_statsig))
 }
 
 async fn is_connected() -> Result<Response<Body>> {
@@ -615,7 +623,7 @@ mod tests {
         let owned: Vec<&str> = provided_paths().collect();
         assert_eq!(
             owned.len(),
-            2 + 9 + 7 + 4 + 1 + 2 + 1 + 9,
+            2 + 9 + 7 + 4 + 1 + 1 + 2 + 1 + 8,
             "route count changed"
         );
         for (index, path) in owned.iter().enumerate() {

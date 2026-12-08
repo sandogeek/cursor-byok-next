@@ -67,9 +67,9 @@ const emptyCalls: CallsSnapshot = {
   degraded: false,
 };
 
-const initialModels: ModelsState = { defaultContext: "200k", autoReviewModel: null };
+const initialModels: ModelsState = { defaultContext: "200k", autoReviewModel: null, commitMessageModel: null };
 const emptyProviders: ProvidersSnapshot = { providers: [] };
-const AUTO_REVIEW_OFF = "__off__";
+const MODEL_OFF = "__off__";
 
 const FLASH_MODEL_PATTERN = /(?:^|[^a-z0-9])flash(?:[^a-z0-9]|$)/i;
 
@@ -242,11 +242,20 @@ export function SystemSettings(props: {
   };
 
   const chooseAutoReviewModel = (value: string) => {
-    const next = value === AUTO_REVIEW_OFF || value === "" ? null : value;
+    const next = value === MODEL_OFF || value === "" ? null : value;
     const saved = modelSettings().autoReviewModel ?? null;
     if (next === saved) return;
     void perform(async () => {
       models.mutate(await props.models.setAutoReviewModel(next));
+    });
+  };
+
+  const chooseCommitMessageModel = (value: string) => {
+    const next = value === MODEL_OFF || value === "" ? null : value;
+    const saved = modelSettings().commitMessageModel ?? null;
+    if (next === saved) return;
+    void perform(async () => {
+      models.mutate(await props.models.setCommitMessageModel(next));
     });
   };
 
@@ -377,29 +386,43 @@ export function SystemSettings(props: {
     };
   };
 
-  const savedAutoReviewModel = () => modelSettings().autoReviewModel ?? null;
-  const selectedAutoReviewValue = () => savedAutoReviewModel() ?? AUTO_REVIEW_OFF;
-  const autoReviewItems = () => {
-    const items = [{ value: AUTO_REVIEW_OFF, title: t("settings.autoReview.off") }, ...callableAutoReviewModels()];
-    const saved = savedAutoReviewModel();
+  const optionalModelSelect = (
+    saved: string | null,
+    candidates: { value: string; title: string }[],
+    copy: { off: string; unavailable: string; missingNotice: string; emptyHint: string },
+  ) => {
+    const items = [{ value: MODEL_OFF, title: copy.off }, ...candidates];
     if (saved && !items.some((item) => item.value === saved)) {
-      items.push({ value: saved, title: `${saved} (${t("settings.autoReview.unavailable")})` });
+      items.push({ value: saved, title: `${saved} (${copy.unavailable})` });
     }
-    return items;
+    const missing = Boolean(saved && !providers.loading() && !candidates.some((item) => item.value === saved));
+    const status = missing
+      ? { text: copy.missingNotice, tone: "warning" as const }
+      : !saved && !providers.loading() && candidates.length === 0
+        ? { text: copy.emptyHint, tone: "muted" as const }
+        : { text: undefined, tone: "muted" as const };
+    return {
+      value: saved ?? MODEL_OFF,
+      items,
+      status,
+    };
   };
-  const autoReviewMissing = () => {
-    const saved = savedAutoReviewModel();
-    return Boolean(saved && !providers.loading() && !callableAutoReviewModels().some((item) => item.value === saved));
-  };
-  const autoReviewStatus = () => {
-    if (autoReviewMissing()) {
-      return { text: t("settings.autoReview.missingNotice"), tone: "warning" as const };
-    }
-    if (!savedAutoReviewModel() && !providers.loading() && callableAutoReviewModels().length === 0) {
-      return { text: t("settings.autoReview.emptyHint"), tone: "muted" as const };
-    }
-    return { text: undefined, tone: "muted" as const };
-  };
+
+  const autoReviewSelect = () =>
+    optionalModelSelect(modelSettings().autoReviewModel ?? null, callableAutoReviewModels(), {
+      off: t("settings.autoReview.off"),
+      unavailable: t("settings.autoReview.unavailable"),
+      missingNotice: t("settings.autoReview.missingNotice"),
+      emptyHint: t("settings.autoReview.emptyHint"),
+    });
+
+  const commitMessageSelect = () =>
+    optionalModelSelect(modelSettings().commitMessageModel ?? null, callableChatModels(), {
+      off: t("settings.commitMessage.off"),
+      unavailable: t("settings.commitMessage.unavailable"),
+      missingNotice: t("settings.commitMessage.missingNotice"),
+      emptyHint: t("settings.commitMessage.emptyHint"),
+    });
 
   return (
     <PageScroll bottomClass="pb-6">
@@ -522,17 +545,37 @@ export function SystemSettings(props: {
           <SettingRow
             title={t("settings.autoReview.model")}
             description={t("settings.autoReview.modelHint")}
-            status={autoReviewStatus().text}
-            statusTone={autoReviewStatus().tone}
+            status={autoReviewSelect().status.text}
+            statusTone={autoReviewSelect().status.tone}
           >
             <View class="w-56">
               <SelectField
                 accessibilityLabel={t("settings.autoReview.model")}
                 testID="settings-auto-review-model"
-                value={selectedAutoReviewValue()}
-                items={autoReviewItems()}
+                value={autoReviewSelect().value}
+                items={autoReviewSelect().items}
                 disabled={busy() || models.loading()}
                 onChange={chooseAutoReviewModel}
+              />
+            </View>
+          </SettingRow>
+        </SettingGroup>
+
+        <SettingGroup label={t("settings.commitMessage.title")}>
+          <SettingRow
+            title={t("settings.commitMessage.model")}
+            description={t("settings.commitMessage.modelHint")}
+            status={commitMessageSelect().status.text}
+            statusTone={commitMessageSelect().status.tone}
+          >
+            <View class="w-56">
+              <SelectField
+                accessibilityLabel={t("settings.commitMessage.model")}
+                testID="settings-commit-message-model"
+                value={commitMessageSelect().value}
+                items={commitMessageSelect().items}
+                disabled={busy() || models.loading()}
+                onChange={chooseCommitMessageModel}
               />
             </View>
           </SettingRow>
