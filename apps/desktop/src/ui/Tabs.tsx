@@ -26,8 +26,8 @@ export function Tabs(props: {
     <BaseTabs
       orientation="horizontal"
       accessibilityLabel={props.label}
-      class={`relative flex-row items-center rounded-(--radius-inset) border border-border bg-segment-track p-0.5 ${props.fullWidth ? "w-full" : "w-fit"}`}
-      indicatorClass="inset-y-0.5 rounded-(--radius) border border-segment-selected-border bg-segment-selected shadow-sm"
+      class={`relative flex-row items-center rounded-(--radius-lg) border border-border/50 bg-segment-track p-1 ${props.fullWidth ? "w-full" : "w-fit"}`}
+      indicatorClass="inset-y-1 rounded-(--radius) border border-segment-selected-border/50 bg-segment-selected shadow-sm"
     >
       <Each of={props.items} key={(item) => item.value}>
         {(item) => {
@@ -40,7 +40,7 @@ export function Tabs(props: {
               testID={item().testID}
               accessibilityLabel={item().title}
               onPress={() => props.onChange(item().value)}
-              class={`group relative min-h-8 ${props.fullWidth ? "min-w-0 flex-1" : "shrink-0"} flex-row items-center justify-center gap-1.5 rounded-(--radius) px-3 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 ${selected() || isDisabled() ? "" : "hover:bg-segment-hover/70 active:bg-segment-selected/50"}`}
+              class={`group relative min-h-7 ${props.fullWidth ? "min-w-0 flex-1" : "shrink-0"} flex-row items-center justify-center gap-1.5 rounded-(--radius) px-3 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 ${selected() || isDisabled() ? "" : "hover:bg-segment-hover/70 active:bg-segment-selected/50"}`}
             >
               <Text
                 class={`min-w-0 truncate text-xs ${colorMotion} ${selected() ? "font-medium text-segment-selected-foreground" : "text-muted-foreground group-hover:text-foreground"}`}

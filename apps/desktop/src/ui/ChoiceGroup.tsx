@@ -55,13 +55,13 @@ export function ChoiceGroup(props: {
   return (
     <RadioGroup
       accessibilityLabel={props.label}
-      class="w-fit max-w-full rounded-(--radius-inset) border border-border bg-segment-track p-0.5"
+      class="w-fit max-w-full rounded-(--radius-lg) border border-border/50 bg-segment-track p-1"
     >
       <View class="relative flex-row flex-wrap gap-0.5">
         <If when={indicator()}>
           {(frame) => (
             <View
-              class="absolute rounded-(--radius) border border-segment-selected-border bg-segment-selected shadow-sm"
+              class="absolute rounded-(--radius) border border-segment-selected-border/50 bg-segment-selected shadow-sm"
               style={{
                 pointerEvents: "none",
                 left: frame().x,
@@ -93,17 +93,17 @@ export function ChoiceGroup(props: {
                     syncIndicator(false);
                   }
                 }}
-                class={`min-h-7 shrink-0 flex-row items-center justify-center rounded-(--radius) border px-2.5 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
+                class={`group min-h-6 shrink-0 flex-row items-center justify-center rounded-(--radius) border px-3 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
                   selected()
                     ? indicator()
                       ? "border-transparent"
-                      : "border-segment-selected-border bg-segment-selected shadow-sm"
+                      : "border-segment-selected-border/50 bg-segment-selected shadow-sm"
                     : props.disabled
                       ? "border-transparent"
-                      : "border-transparent hover:bg-segment-hover active:bg-segment-selected/70"
+                      : "border-transparent hover:bg-segment-hover/70 active:bg-segment-selected/60"
                 } disabled:opacity-45`}
               >
-                <Text class={`text-xs ${colorMotion} ${selected() ? "font-medium text-segment-selected-foreground" : "text-muted-foreground"}`}>{option().title}</Text>
+                <Text class={`text-xs ${colorMotion} ${selected() ? "font-medium text-segment-selected-foreground" : "text-muted-foreground group-hover:text-foreground"}`}>{option().title}</Text>
               </Radio>
             );
           }}

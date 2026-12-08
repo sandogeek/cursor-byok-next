@@ -86,6 +86,10 @@ for (const colorScheme of ["light", "dark"] as const) {
     await app.press("系统设置");
     expect(app.texts()).toContain("/Users/test/.cursor-byok-next");
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-settings.png`);
+    await app.press("id:settings-language");
+    await app.waitUntil(() => app.texts().includes("English"));
+    await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-settings-select-open.png`);
+    await app.keyboard.press("Escape");
     await app.scroll("本地端口", 400);
     await app.screenshot(`/tmp/cursor-byok-next-${colorScheme}-settings-appearance.png`);
     await app.window("main").pressClose();

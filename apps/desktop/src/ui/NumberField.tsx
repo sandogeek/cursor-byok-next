@@ -32,7 +32,7 @@ export function NumberField(props: {
         autoCorrect={false}
         autoCapitalize="none"
         onChange={({ value }) => props.onChange(value)}
-        class={`min-h-8 rounded-(--radius) border bg-background px-2.5 font-mono text-sm tabular-nums text-foreground ${colorMotion} ${props.invalid ? "border-destructive" : "border-input"} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring`}
+        class={`min-h-8 rounded-(--radius) border bg-background/50 px-2.5 font-mono text-xs tabular-nums text-foreground ${colorMotion} ${props.invalid ? "border-destructive focus-visible:ring-destructive/25" : "border-border/90 hover:border-muted-foreground/45 focus:border-ring focus:bg-card focus-visible:ring-ring/25"} focus-visible:ring-2 disabled:opacity-50`}
       />
     </View>
   );

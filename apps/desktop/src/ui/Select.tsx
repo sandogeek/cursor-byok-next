@@ -1,17 +1,18 @@
 import { Text, View, createMotion, effect, reduceMotion, signal } from "nsh";
-import { Select, type SelectItem } from "nsh/base";
+import { Select, type SelectEntry, type SelectItem } from "nsh/base";
 import { Icon } from "./Icon";
 import { colorMotion, motion, popupEndingClass, popupMotion, popupStartingClass } from "./motion";
 import { hostOverlayBindings } from "./overlay";
 
 /**
- * One value from a short list. The trigger is a field: it shares the input
- * border, height and inset so a form's text fields and selects line up.
+ * One value from a short list. The trigger shares the app's control height and
+ * horizontal inset so text in the trigger and in its dropdown aligns on one
+ * spine, with a persistent open state and a checked indicator on the chosen row.
  *
  * Motion: a title wider than the field ping-pongs inside a clipped viewport
  * (`createMotion`, linear, hold at each end from `motion.marqueeHold`). Reduced
  * motion keeps the start of the title; the control's name still carries the
- * full value. Hover is only the field's wash.
+ * full value.
  */
 export function SelectField(props: {
   /** The visible label above the field; without one the row's title names it. */
@@ -71,6 +72,18 @@ export function SelectField(props: {
     void reduceMotion();
     syncMarquee();
   });
+
+  const renderItem = (entry: SelectEntry) => (
+    <View class="min-w-0 flex-row items-center gap-2">
+      <View class="w-3.5 shrink-0 items-center justify-center opacity-0 transition-opacity duration-120 ease-out motion-reduce:transition-none group-selected:opacity-100">
+        <Icon name="check" size="xs" tone="primary" />
+      </View>
+      <Text class="min-w-0 flex-1 truncate text-xs text-popover-foreground group-selected:font-medium group-selected:text-primary">
+        {entry.title}
+      </Text>
+    </View>
+  );
+
   return (
     <View class="min-w-0 w-full gap-1.5">
       <If when={props.label}>
@@ -83,17 +96,23 @@ export function SelectField(props: {
         disabled={props.disabled}
         accessibilityLabel={props.accessibilityLabel}
         testID={props.testID}
-        onOpen={() => {
-          open.set(true);
-          overlay.onOpen();
-        }}
-        onClose={() => {
-          open.set(false);
-          overlay.onClose();
-        }}
+        cover={false}
+        offset={4}
+        margin={8}
+        onOpenChange={({ open: next }) => open.set(next)}
+        onOpen={overlay.onOpen}
+        onClose={overlay.onClose}
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
-          <View class={`min-h-8 w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted active:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring`}>
+          <View
+            class={`min-h-8 w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border px-2.5 text-foreground shadow-sm ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
+              props.disabled
+                ? "border-input bg-muted/40 opacity-50"
+                : open()
+                  ? "border-ring bg-segment-selected ring-2 ring-ring/20"
+                  : "border-segment-selected-border bg-segment-selected hover:border-muted-foreground/45 hover:bg-segment-hover active:bg-muted"
+            }`}
+          >
             <View
               class="min-w-0 flex-1 overflow-hidden"
               onLayout={({ bounds }) => {
@@ -109,7 +128,7 @@ export function SelectField(props: {
                   syncMarquee();
                 }}
               >
-                <Text class="whitespace-nowrap text-sm">{title()}</Text>
+                <Text class="whitespace-nowrap text-xs font-medium text-foreground">{title()}</Text>
               </View>
             </View>
             <View
@@ -117,14 +136,18 @@ export function SelectField(props: {
                 open() ? "rotate-180" : "rotate-0"
               }`}
             >
-              <Icon name="chevronDown" size="sm" tone="muted" />
+              <Icon name="chevronDown" size="xs" tone={open() ? "foreground" : "muted"} />
             </View>
           </View>
         }
-        popupClass={`min-w-40 rounded-(--radius) border border-border bg-popover p-1 shadow-lg ${popupMotion}`}
+        popupClass={`rounded-(--radius-lg) border border-border bg-popover p-1 shadow-lg ${popupMotion}`}
         popupStartingClass={popupStartingClass}
         popupEndingClass={popupEndingClass}
-        itemClass={`rounded-(--radius) px-2.5 py-1.5 text-sm text-popover-foreground ${colorMotion} focus:bg-muted selected:text-primary`}
+        backdropClass="bg-black/40"
+        listClass="max-h-72 gap-0.5"
+        itemClass={`group min-h-7 w-full flex-row items-center rounded-(--radius) px-2.5 py-1.5 text-popover-foreground ${colorMotion} focus:bg-muted selected:bg-primary/10 disabled:opacity-45`}
+        groupClass="px-2.5 pb-1 pt-2 text-xs font-medium text-muted-foreground"
+        renderItem={renderItem}
       />
     </View>
   );
