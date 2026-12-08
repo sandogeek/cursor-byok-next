@@ -153,9 +153,16 @@ tag v<version> / workflow_dispatch(tag, force_rebuild)
 ## 本机验证（不依赖 GitHub）
 
 ```sh
-node .github/scripts/check-release.mjs
-node --test .github/scripts/*.test.mjs
+# 发版硬性预检：把 CI 在本机平台会跑的检查全部跑一遍，并在打标签前
+# 校验 Git 形状、标签不存在、nsh / Rust 版本与仓库钉住的一致。
+npm run preflight
+```
 
+`npm run preflight`（`scripts/preflight-release.mjs`）按顺序执行：工作区干净、当前在 `main`、`HEAD` 是 `origin/main` 的后代、`v<version>` 本地与远端都不存在 → `check-release.mjs --tag` → 图标检查与脚本测试 → `cargo fmt --check` → `cargo clippy ... -D warnings` → `deslop-please --all-features` → workspace 测试 → `nsh check` / `nsh build` / `nsh test`。任一失败即停，不写出任何发布结论。
+
+它只证明宿主平台：其他平台的 `cfg` 分支不在本机参与编译，Linux / Windows clippy 与五平台 `nsh package` 仍由 CI 负责。本机另有清单半步：
+
+```sh
 # 清单半步：用 nsh package 的产物跑 finalize 的核心
 nsh package --target macos -o "$TMPDIR/out"     # 本机会写 macos-aarch64 与 macos-x86_64 两个归档
 # 其余平台的归档可以先用占位文件，只验证清单/校验逻辑

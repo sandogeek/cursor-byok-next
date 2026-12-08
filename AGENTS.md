@@ -99,6 +99,7 @@ cursor-byok-nsh/
 
 ```sh
 # 仓库根
+npm run preflight # 发版硬性预检：版本/格式/clippy/架构/测试/nsh check+build+test
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo test -p cursor-protocol-extractor
@@ -114,6 +115,8 @@ nsh test         # crate 单测 + *.test.tsx
 nsh run          # 看真实界面
 nsh package --target macos
 ```
+
+打 `v*` 标签前必须在本机跑 `npm run preflight` 并全绿：它要求工作区干净、当前在 `main`、`HEAD` 是 `origin/main` 的后代、目标标签尚不存在，且 `nsh` / Rust 版本与仓库钉住的一致。它只覆盖宿主平台的 clippy，Linux / Windows 的 `cfg` 分支与五平台打包仍由 CI 负责。
 
 改了 Rust 导出签名后 `nsh check` 会重写 `.nsh/types/cursor-byok-next/native.d.ts`，该文件不要手改。
 

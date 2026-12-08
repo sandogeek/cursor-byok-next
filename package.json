@@ -2,6 +2,7 @@
   "name": "cursor-byok-next",
   "private": true,
   "scripts": {
+    "preflight": "node scripts/preflight-release.mjs",
     "icons:sync": "node scripts/sync-icons.mjs",
     "icons:check": "node scripts/sync-icons.mjs --check",
     "icons:test": "node --test scripts/sync-icons.test.mjs"
