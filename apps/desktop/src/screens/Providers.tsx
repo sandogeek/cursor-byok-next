@@ -1,5 +1,5 @@
-import { Text, View, cleanup, createMotion, effect, resource, signal } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Text, View, cleanup, effect, resource, signal } from "nsh";
+import { Button as BaseButton, Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
   CustomProviderView,
@@ -11,7 +11,7 @@ import { Icon } from "../ui/Icon";
 import { PageScroll } from "../ui/ScrollArea";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
-import { motion } from "../ui/motion";
+import { colorMotion, createPageReveal } from "../ui/motion";
 import {
   ProviderDetailDialog,
   protocolTitle,
@@ -80,7 +80,7 @@ function ProviderRow(props: {
         accessibilityLabel={p().name}
         testID={`provider-row-${p().id}`}
         onPress={props.onOpen}
-        class="min-w-0 flex-1 flex-row items-center justify-between gap-3 rounded-(--radius) py-0.5 text-left hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring"
+        class={`-mx-2 min-w-0 flex-1 flex-row items-center justify-between gap-3 rounded-(--radius) px-2 py-0.5 text-left ${colorMotion} hover:bg-muted/50 active:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring`}
       >
         <View class="min-w-0 flex-1 gap-0.5">
           <View class="flex-row items-center gap-2">
@@ -138,16 +138,7 @@ export function Providers(props: {
   const busy = signal(false);
   const actionError = signal<string | null>(null);
 
-  const reveal = createMotion({
-    enter: {
-      keyframes: [
-        { opacity: 0, translateY: motion.distance },
-        { opacity: 1, translateY: 0 },
-      ],
-      duration: motion.base,
-      easing: "easeOut",
-    },
-  });
+  const reveal = createPageReveal();
 
   let lastTick = props.refreshTick?.() ?? 0;
   effect(() => {
@@ -288,6 +279,7 @@ export function Providers(props: {
             </If>
 
             <If when={current().providers.length > 0}>
+              <View class="gap-4" style={reveal.style}>
               <View class="flex-row items-center justify-between gap-3">
                 <View class="min-w-0 flex-1 max-w-xs">
                   <SearchField
@@ -342,28 +334,11 @@ export function Providers(props: {
               </If>
 
               <If when={disabledProviders().length > 0}>
-                <View class="gap-2">
-                  <BaseButton
-                    accessibilityLabel={t("providers.section.disabled", {
-                      count: String(disabledProviders().length),
-                    })}
-                    testID="providers-disabled-toggle"
-                    onPress={() => disabledExpanded.update((value) => !value)}
-                    class="flex-row items-center gap-1.5 self-start rounded-(--radius) px-1 py-1 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Text class="text-xs font-medium text-muted-foreground">
-                      {t("providers.section.disabled", {
-                        count: String(disabledProviders().length),
-                      })}
-                    </Text>
-                    <Icon
-                      name={disabledExpanded() ? "chevronDown" : "chevronRight"}
-                      size="xs"
-                      tone="muted"
-                    />
-                  </BaseButton>
-                  <If when={disabledExpanded()}>
-                    <Surface class="overflow-hidden">
+                <Collapsible
+                  open={disabledExpanded()}
+                  reveal
+                  content={
+                    <Surface class="mt-2 overflow-hidden">
                       <Each of={disabledProviders()} key={(p) => p.id}>
                         {(p) => (
                           <ProviderRow
@@ -377,9 +352,33 @@ export function Providers(props: {
                         )}
                       </Each>
                     </Surface>
-                  </If>
-                </View>
+                  }
+                >
+                  <BaseButton
+                    expanded={disabledExpanded()}
+                    accessibilityLabel={t("providers.section.disabled", {
+                      count: String(disabledProviders().length),
+                    })}
+                    testID="providers-disabled-toggle"
+                    onPress={() => disabledExpanded.update((value) => !value)}
+                    class={`flex-row items-center gap-1.5 self-start rounded-(--radius) px-1 py-1 text-muted-foreground ${colorMotion} hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring`}
+                  >
+                    <Text class="text-xs font-medium text-muted-foreground">
+                      {t("providers.section.disabled", {
+                        count: String(disabledProviders().length),
+                      })}
+                    </Text>
+                    <View
+                      class={`shrink-0 transition-transform duration-180 ease-soft motion-reduce:transition-none ${
+                        disabledExpanded() ? "rotate-90" : "rotate-0"
+                      }`}
+                    >
+                      <Icon name="chevronRight" size="xs" tone="muted" />
+                    </View>
+                  </BaseButton>
+                </Collapsible>
               </If>
+              </View>
             </If>
           </If>
         </PageScroll>

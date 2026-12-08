@@ -1,9 +1,7 @@
 import { type JSX } from "nsh";
 import { Popover as BasePopover } from "nsh/base";
+import { popoverEndingClass, popoverMotion, popoverStartingClass } from "./motion";
 import { hostOverlayBindings } from "./overlay";
-
-const popupMotion =
-  "origin-top-right transition duration-240 ease-out motion-reduce:transition-none";
 
 /**
  * Content anchored to a trigger. Escape and a press outside close it.
@@ -28,9 +26,9 @@ export function Popover(props: {
       onClose={overlay.onClose}
       onOpenChange={({ open }) => props.onOpenChange?.(open)}
       trigger={props.trigger}
-      popupClass={`min-w-72 max-w-sm rounded-(--radius-lg) border border-border bg-popover p-3 shadow-lg ${popupMotion}`}
-      popupStartingClass="opacity-0 translate-y-1 scale-[0.97]"
-      popupEndingClass="opacity-0 translate-y-1 scale-[0.97] duration-180"
+      popupClass={`min-w-72 max-w-sm rounded-(--radius-lg) border border-border bg-popover p-3 shadow-lg ${popoverMotion}`}
+      popupStartingClass={popoverStartingClass}
+      popupEndingClass={popoverEndingClass}
     >
       {props.children}
     </BasePopover>

@@ -1,7 +1,7 @@
-import { Text, View, createMotion, effect, reduceMotion } from "nsh";
+import { Text, View, createMotion, effect, reduceMotion, signal } from "nsh";
 import { Select, type SelectItem } from "nsh/base";
 import { Icon } from "./Icon";
-import { colorMotion, motion } from "./motion";
+import { colorMotion, motion, popupEndingClass, popupMotion, popupStartingClass } from "./motion";
 import { hostOverlayBindings } from "./overlay";
 
 /**
@@ -25,6 +25,7 @@ export function SelectField(props: {
 }) {
   const title = () => props.items.find((item) => item.value === props.value)?.title ?? props.value;
   const overlay = hostOverlayBindings();
+  const open = signal(false);
   const marquee = createMotion();
   let viewportWidth = 0;
   let runWidth = 0;
@@ -82,8 +83,14 @@ export function SelectField(props: {
         disabled={props.disabled}
         accessibilityLabel={props.accessibilityLabel}
         testID={props.testID}
-        onOpen={overlay.onOpen}
-        onClose={overlay.onClose}
+        onOpen={() => {
+          open.set(true);
+          overlay.onOpen();
+        }}
+        onClose={() => {
+          open.set(false);
+          overlay.onClose();
+        }}
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
           <View class={`min-h-8 w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border border-input bg-background px-2.5 text-foreground ${colorMotion} hover:bg-muted`}>
@@ -105,11 +112,19 @@ export function SelectField(props: {
                 <Text class="whitespace-nowrap text-sm">{title()}</Text>
               </View>
             </View>
-            <Icon name="chevronDown" size="sm" tone="muted" />
+            <View
+              class={`shrink-0 transition-transform duration-180 ease-soft motion-reduce:transition-none ${
+                open() ? "rotate-180" : "rotate-0"
+              }`}
+            >
+              <Icon name="chevronDown" size="sm" tone="muted" />
+            </View>
           </View>
         }
-        popupClass="min-w-40 rounded-(--radius) border border-border bg-popover p-1 shadow-lg"
-        itemClass="rounded-(--radius) px-2.5 py-1.5 text-sm text-popover-foreground focus:bg-muted selected:text-primary"
+        popupClass={`min-w-40 rounded-(--radius) border border-border bg-popover p-1 shadow-lg ${popupMotion}`}
+        popupStartingClass={popupStartingClass}
+        popupEndingClass={popupEndingClass}
+        itemClass={`rounded-(--radius) px-2.5 py-1.5 text-sm text-popover-foreground ${colorMotion} focus:bg-muted selected:text-primary`}
       />
     </View>
   );

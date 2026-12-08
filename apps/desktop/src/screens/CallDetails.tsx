@@ -1,8 +1,8 @@
-import { createMotion, resource, Text, View } from "nsh";
+import { resource, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { CallDetail as CallDetailRecord, CallRecord } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
-import { motion } from "../ui/motion";
+import { createDrillReveal } from "../ui/motion";
 import { CallStatus, CodeBlock, FieldRow, modelLabel } from "../ui/Record";
 import { PageScroll } from "../ui/ScrollArea";
 import { Surface } from "../ui/Surface";
@@ -91,9 +91,7 @@ function CallFields(props: { call: CallRecord }) {
 
 export function CallDetails(props: { callId: string; inspector: CallInspector; onBack: () => void }) {
   const state = resource(() => props.inspector.detail(props.callId));
-  const reveal = createMotion({
-    enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
-  });
+  const reveal = createDrillReveal();
   const detail = () => state();
   const request = () => detail()?.request;
   const chunks = () => detail()?.chunks ?? [];

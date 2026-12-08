@@ -1,8 +1,8 @@
-import { List, cleanup, createMotion, signal, Text, View } from "nsh";
+import { List, cleanup, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { CallDetail, CallRecord, CallsSnapshot, Overview } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
-import { motion } from "../ui/motion";
+import { createPageReveal } from "../ui/motion";
 import { CallStatus, RowButton } from "../ui/Record";
 import { Surface } from "../ui/Surface";
 import { SnapshotSync } from "./callSync";
@@ -51,9 +51,7 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
   const sync = new SnapshotSync();
   let refreshing = false;
   let initialized = false;
-  const reveal = createMotion({
-    enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
-  });
+  const reveal = createPageReveal();
   const calls = () => state().calls;
 
   const refresh = () => {

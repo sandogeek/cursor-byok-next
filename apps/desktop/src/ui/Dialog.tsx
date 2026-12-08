@@ -1,8 +1,9 @@
-import { cleanup, effect, Scroll, Text, View, type JSX } from "nsh";
+import { cleanup, createMotion, effect, reduceMotion, Scroll, Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog as BaseDialog } from "nsh/base";
 import { Button } from "./Button";
 import { Icon, type IconName } from "./Icon";
+import { motion } from "./motion";
 import { beginHostOverlay } from "./overlay";
 
 /**
@@ -36,6 +37,28 @@ export function Dialog(props: {
     if (!props.open) return;
     const end = beginHostOverlay();
     cleanup(end);
+  });
+  const enter = createMotion();
+  let wasOpen = false;
+  effect(() => {
+    const open = props.open;
+    if (open && !wasOpen) {
+      if (!reduceMotion()) {
+        void enter.play({
+          keyframes: [
+            { scale: 0.97, translateY: motion.dialogDistance },
+            { scale: 1, translateY: 0 },
+          ],
+          duration: motion.dialogDuration,
+          easing: "easeOut",
+        });
+      } else {
+        enter.reset();
+      }
+    } else if (!open) {
+      enter.reset();
+    }
+    wasOpen = open;
   });
   const wide = props.size === "xl";
   // A sheet is the wide frame without the wrapped Scroll: its child is a
@@ -80,6 +103,7 @@ export function Dialog(props: {
       onCancel={props.onCancel}
       onOpenChange={({ open }) => { if (!open) props.onCancel(); }}
       backdropClass="bg-scrim"
+      style={{ transform: enter.transform }}
       class={`m-auto flex-col ${shell()} max-w-[90%] ${sheet ? "gap-0 p-0" : wide ? "gap-3 pt-4 pb-3" : "gap-3 px-5 pt-4 pb-3"} rounded-(--radius-lg) border border-border bg-popover shadow-lg`}
     >
       <If when={!sheet}>

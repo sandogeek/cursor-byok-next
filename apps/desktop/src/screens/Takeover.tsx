@@ -1,5 +1,5 @@
 import { resource, signal, Text, View } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { HarnessState } from "cursor-byok-next/native";
 import { Button, IconButton } from "../ui/Button";
@@ -313,37 +313,41 @@ export function TakeoverBanner(props: { controller: TakeoverController }) {
   };
 
   return (
-    <If when={visible()}>
-      <View
-        class={`flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius-lg) border px-4 py-3 ${isWarning() ? "border-warning/30 bg-warning/10" : "border-border bg-muted"}`}
-      >
-        <View class="min-w-0 flex-1 gap-0.5">
-          <Text role="header" class="text-sm font-semibold text-foreground">{heading()}</Text>
-          <Text class="text-xs text-muted-foreground">{body()}</Text>
-        </View>
-        <View class="shrink-0 flex-row items-center gap-2">
-          <If when={Boolean(c.statusError())}>
-            <Button label={t("common.retry")} variant="primary" size="sm" loading={c.loading()} onPress={c.refresh} />
-          </If>
-          <If when={!c.statusError() && c.current().ca === "missing"}>
-            <Button label={t("takeover.ca.initialize")} variant="primary" size="sm" loading={c.busy()} onPress={() => void c.initialize()} />
-          </If>
-          <If when={!c.statusError() && c.current().ca === "untrusted"}>
-            <Button label={t("takeover.ca.install")} variant="primary" size="sm" disabled={!c.current().caInstallCommand} onPress={c.openDetail} />
-            <Button label={t("takeover.ca.refresh")} size="sm" loading={c.loading()} disabled={c.busy()} onPress={c.refresh} />
-          </If>
-          <If when={!c.statusError() && c.current().ca === "invalid"}>
-            <Button label={t("takeover.ca.recheck")} variant="primary" size="sm" loading={c.loading()} onPress={c.refresh} />
-          </If>
-          <If when={!c.statusError() && c.caReady() && (c.degraded() || !c.enabled())}>
-            <Button label={t("takeover.switch.enable")} variant="primary" size="sm" loading={c.busy()} onPress={() => c.requestToggle(true)} />
-            <If when={c.degraded()}>
+    <Collapsible
+      open={visible()}
+      reveal
+      content={
+        <View
+          class={`flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius-lg) border px-4 py-3 ${isWarning() ? "border-warning/30 bg-warning/10" : "border-border bg-muted"}`}
+        >
+          <View class="min-w-0 flex-1 gap-0.5">
+            <Text role="header" class="text-sm font-semibold text-foreground">{heading()}</Text>
+            <Text class="text-xs text-muted-foreground">{body()}</Text>
+          </View>
+          <View class="shrink-0 flex-row items-center gap-2">
+            <If when={Boolean(c.statusError())}>
+              <Button label={t("common.retry")} variant="primary" size="sm" loading={c.loading()} onPress={c.refresh} />
+            </If>
+            <If when={!c.statusError() && c.current().ca === "missing"}>
+              <Button label={t("takeover.ca.initialize")} variant="primary" size="sm" loading={c.busy()} onPress={() => void c.initialize()} />
+            </If>
+            <If when={!c.statusError() && c.current().ca === "untrusted"}>
+              <Button label={t("takeover.ca.install")} variant="primary" size="sm" disabled={!c.current().caInstallCommand} onPress={c.openDetail} />
               <Button label={t("takeover.ca.refresh")} size="sm" loading={c.loading()} disabled={c.busy()} onPress={c.refresh} />
             </If>
-          </If>
+            <If when={!c.statusError() && c.current().ca === "invalid"}>
+              <Button label={t("takeover.ca.recheck")} variant="primary" size="sm" loading={c.loading()} onPress={c.refresh} />
+            </If>
+            <If when={!c.statusError() && c.caReady() && (c.degraded() || !c.enabled())}>
+              <Button label={t("takeover.switch.enable")} variant="primary" size="sm" loading={c.busy()} onPress={() => c.requestToggle(true)} />
+              <If when={c.degraded()}>
+                <Button label={t("takeover.ca.refresh")} size="sm" loading={c.loading()} disabled={c.busy()} onPress={c.refresh} />
+              </If>
+            </If>
+          </View>
         </View>
-      </View>
-    </If>
+      }
+    />
   );
 }
 

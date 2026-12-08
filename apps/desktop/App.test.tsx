@@ -891,7 +891,7 @@ test("系统设置页的默认上下文档位立即保存并回读到选择器",
   await app.press("500K");
   expect(calls).toEqual(["context:500k"]);
   expect(app.texts()).toContain("500K");
-  expect(app.texts()).not.toContain("200K");
+  await app.waitUntil(() => !app.texts().includes("200K"));
 });
 
 test("默认上下文档位保存失败时显示错误并保留已确认值", async () => {

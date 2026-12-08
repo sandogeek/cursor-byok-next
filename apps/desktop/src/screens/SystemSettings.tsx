@@ -1,4 +1,4 @@
-import { appInfo, openUrl, createMotion, resource, signal, Text, View } from "nsh";
+import { appInfo, openUrl, resource, signal, Text, View } from "nsh";
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
@@ -19,7 +19,7 @@ import { SelectField } from "../ui/Select";
 import { SettingGroup, SettingRow } from "../ui/SettingRow";
 import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
-import { motion } from "../ui/motion";
+import { createPageReveal } from "../ui/motion";
 import { chooseLocale, languageItems, localePreference } from "./Language";
 import {
   autoUpdateCheck,
@@ -139,9 +139,7 @@ export function SystemSettings(props: {
   const confirmClear = signal<"details" | "all" | "captures" | null>(null);
   const capture = captureControls(props.takeover);
   const captureEnabled = signal(capture?.captureEnabled() ?? false);
-  const reveal = createMotion({
-    enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
-  });
+  const reveal = createPageReveal();
 
   currentWindow().on("focusChange", ({ focused }) => {
     if (focused && !isDev()) autostart.refetch();

@@ -5,10 +5,11 @@ import {
   MenuItem as BaseMenuItem,
   MenuSeparator as BaseMenuSeparator,
 } from "nsh/base";
+import { colorMotion, popupEndingClass, popupMotion, popupStartingClass } from "./motion";
 import { hostOverlayBindings } from "./overlay";
 
-const menuPopupClass = "min-w-44 rounded-(--radius) border border-border bg-popover p-1 shadow-lg";
-const menuItemClass = "rounded-(--radius) px-3 py-1.5 text-sm text-popover-foreground hover:bg-muted active:bg-muted disabled:opacity-45";
+const menuPopupClass = `min-w-44 rounded-(--radius) border border-border bg-popover p-1 shadow-lg ${popupMotion}`;
+const menuItemClass = `rounded-(--radius) px-3 py-1.5 text-sm text-popover-foreground ${colorMotion} hover:bg-muted active:bg-muted disabled:opacity-45`;
 
 export function Menu(props: {
   trigger: JSX.Element;
@@ -20,6 +21,8 @@ export function Menu(props: {
     <BaseMenu
       offset={props.offset ?? 4}
       popupClass={menuPopupClass}
+      popupStartingClass={popupStartingClass}
+      popupEndingClass={popupEndingClass}
       backdropClass="bg-black/40"
       onOpen={overlay.onOpen}
       onClose={overlay.onClose}
@@ -63,6 +66,8 @@ export function ContextMenu(props: {
       offset={2}
       disabled={props.disabled}
       popupClass={menuPopupClass}
+      popupStartingClass={popupStartingClass}
+      popupEndingClass={popupEndingClass}
       backdropClass="bg-black/40"
       onOpen={overlay.onOpen}
       onClose={overlay.onClose}

@@ -1,4 +1,4 @@
-import { cleanup, createMotion, effect, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import { Arc, Bar, Cell, Grid, Plot, PlotAxis } from "nsh/base/plot";
 import { t } from "nsh/i18n";
 import type {
@@ -16,7 +16,7 @@ import { Popover } from "../ui/Popover";
 import { PageScroll } from "../ui/ScrollArea";
 import { Surface } from "../ui/Surface";
 import { InfoTip } from "../ui/Tooltip";
-import { motion } from "../ui/motion";
+import { createPageReveal } from "../ui/motion";
 import { SnapshotSync } from "./callSync";
 import {
   buildContributionCalendar,
@@ -517,9 +517,7 @@ export function Overview(props: { log: UsageLog; providers: OverviewCatalog }) {
   let initialized = false;
   const sync = new SnapshotSync();
   const yearSync = new SnapshotSync();
-  const reveal = createMotion({
-    enter: { keyframes: [{ opacity: 0, translateY: motion.distance }, { opacity: 1, translateY: 0 }], duration: motion.base, easing: "easeOut" },
-  });
+  const reveal = createPageReveal();
   void props.providers.snapshot().then((snapshot) => {
     if (active) providers.set(snapshot);
   }).catch(() => undefined);

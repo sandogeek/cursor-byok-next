@@ -1,4 +1,5 @@
 import { cleanup, effect, platform, Scroll, signal, Text, token, View } from "nsh";
+import { Tabs as BaseTabs } from "nsh/base";
 import { Application, Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { AskQuestionSettings as AskQuestionConfig, DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
@@ -190,7 +191,12 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
           <View class="shrink-0" style={{ height: titleBar().height }} desktop={{ windowDrag: true }} />
         </If>
         <Scroll class="min-h-0 flex-1" contentClass="py-1.5 pl-1.5 pr-3">
-          <View class="gap-0.5">
+          <BaseTabs
+            orientation="vertical"
+            accessibilityLabel={t("nav.overview")}
+            class="relative gap-0.5"
+            indicatorClass="inset-x-0 rounded-(--radius) bg-sidebar-accent"
+          >
             <NavigationItem
               label={t("nav.overview")}
               icon="chart"
@@ -231,7 +237,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
               }
               onPress={() => go("settings")}
             />
-          </View>
+          </BaseTabs>
         </Scroll>
         <TakeoverDock controller={takeoverController} />
       </Surface>

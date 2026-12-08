@@ -20,7 +20,7 @@ import { Icon } from "../ui/Icon";
 import { LetterMark } from "../ui/LetterMark";
 import { ContextMenu, Menu, MenuItem, MenuSeparator } from "../ui/Menu";
 import { copyText } from "../ui/Record";
-import { StatusBadge } from "../ui/Surface";
+import { StatusBadge, SectionReveal } from "../ui/Surface";
 import { colorMotion } from "../ui/motion";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { protocolOptions, protocolTitle, type CustomProvidersCatalog } from "./ProviderDetail";
@@ -527,7 +527,7 @@ export function ProviderAddDialog(props: {
           />
         </View>
         <If when={detectResults().length > 0}>
-          <View class="gap-1.5 rounded-(--radius) border border-border bg-muted/40 px-2.5 py-2">
+          <SectionReveal class="gap-1.5 rounded-(--radius) border border-border bg-muted/40 px-2.5 py-2">
             <Each of={detectResults()} key={(item) => item.protocol}>
               {(item) => <DetectionLine item={item} />}
             </Each>
@@ -540,7 +540,7 @@ export function ProviderAddDialog(props: {
                 onPress={useDetected}
               />
             </If>
-          </View>
+          </SectionReveal>
         </If>
         <If when={modelGrid().length > 0}>
           <View class="gap-1 rounded-(--radius) border border-border px-2.5 py-2">
@@ -631,6 +631,7 @@ export function ProviderAddDialog(props: {
           <Text class="text-xs text-muted-foreground">{fetchNote()}</Text>
         </If>
         <If when={fetchedModels().length > 0}>
+          <SectionReveal class="gap-2">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-xs text-muted-foreground">
               {t("providers.add.fetchPicked", {
@@ -738,6 +739,7 @@ export function ProviderAddDialog(props: {
               )}
             </Each>
           </View>
+          </SectionReveal>
         </If>
       </FormRow>
 

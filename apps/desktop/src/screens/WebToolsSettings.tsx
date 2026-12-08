@@ -1,4 +1,5 @@
 import { effect, signal, Text, View } from "nsh";
+import { Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
   FetchProviderKind,
@@ -16,6 +17,7 @@ import { Field, SecretInput } from "../ui/Field";
 import { RadioCard, RadioCardGroup } from "../ui/RadioCard";
 import { SelectField } from "../ui/Select";
 import { SettingGroup, SettingRow } from "../ui/SettingRow";
+import { SectionReveal } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { Tabs } from "../ui/Tabs";
 
@@ -472,7 +474,7 @@ export function WebToolsSettings(props: {
         onConfirm={saveDialog}
       >
         <If when={activeTab() === "search"}>
-          <View class="gap-2.5">
+          <SectionReveal class="gap-2.5">
             <Each of={searchDrafts()} key={(item) => item.kind}>
               {(item) => {
                 const meta = () => searchProviderMeta(item().kind);
@@ -488,138 +490,143 @@ export function WebToolsSettings(props: {
                   return t("settings.webTools.search.apiKeyPlaceholder");
                 };
                 return (
-                  <View class="gap-2.5 rounded-(--radius-lg) border border-border bg-card px-3.5 py-3">
-                    <View class="flex-row items-center justify-between gap-4">
-                      <View class="min-w-0 flex-1 gap-0.5">
-                        <Text class="text-sm text-foreground">{meta().name}</Text>
-                        <Text class="text-xs text-muted-foreground">{meta().hint}</Text>
-                      </View>
-                      <Switch
-                        checked={item().enabled}
-                        testID={`web-search-provider-${item().kind}`}
-                        label={meta().name}
-                        onChange={({ checked }) =>
-                          updateProviderDraft(item().kind, (draft) => ({ ...draft, enabled: checked }))
-                        }
-                      />
-                    </View>
-                    <If when={hasDetails()}>
-                      <View class="gap-2 border-t border-border/60 pt-2.5">
-                        <If when={item().enabled && item().kind === "byok-model"}>
-                          <View class="gap-1.5">
-                            <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.byokModelLabel")}</Text>
-                            <SelectField
-                              accessibilityLabel={t("settings.webTools.search.byokModelLabel")}
-                              testID="web-search-byok-model"
-                              value={item().modelId || FOLLOW_TURN_MODEL}
-                              items={byokModelItems()}
-                              onChange={(value) =>
-                                updateProviderDraft(item().kind, (draft) => ({
-                                  ...draft,
-                                  modelId: value === FOLLOW_TURN_MODEL ? "" : value,
-                                }))
-                              }
-                            />
-                          </View>
-                        </If>
-                        <If when={item().enabled && item().kind === "grok"}>
-                          <View class="gap-1.5">
-                            <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.grokProtocolLabel")}</Text>
-                            <ChoiceGroup
-                              label={t("settings.webTools.search.grokProtocolLabel")}
-                              value={item().grokProtocol}
-                              options={[
-                                {
-                                  value: "responses",
-                                  title: t("settings.webTools.search.grokProtocolResponses"),
-                                  testID: "web-search-grok-protocol-responses",
-                                },
-                                {
-                                  value: "chat-completions",
-                                  title: t("settings.webTools.search.grokProtocolChat"),
-                                  testID: "web-search-grok-protocol-chat-completions",
-                                },
-                              ]}
-                              onChange={(value) =>
-                                updateProviderDraft(item().kind, (draft) => ({
-                                  ...draft,
-                                  grokProtocol: value as GrokSearchProtocol,
-                                }))
-                              }
-                            />
-                          </View>
-                        </If>
-                        <If when={showKeyInput()}>
-                          <View class="gap-1.5">
-                            <View class="flex-row items-center justify-between">
-                              <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
-                              <If when={item().hasApiKey && !item().clearApiKey && item().apiKeyInput === ""}>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  label={t("settings.webTools.clearKey")}
-                                  onPress={() =>
-                                    updateProviderDraft(item().kind, (draft) => ({ ...draft, clearApiKey: true }))
-                                  }
-                                />
-                              </If>
-                            </View>
-                            <SecretInput
-                              value={item().apiKeyInput}
-                              placeholder={keyPlaceholder()}
-                              accessibilityLabel={`${meta().name} ${t("settings.webTools.search.apiKeyLabel")}`}
-                              testID={`web-search-key-${item().kind}`}
-                              onChange={(value) =>
-                                updateProviderDraft(item().kind, (draft) => ({
-                                  ...draft,
-                                  apiKeyInput: value,
-                                  clearApiKey: false,
-                                }))
-                              }
-                            />
-                          </View>
-                        </If>
-                        <If when={item().enabled && meta().hasBaseUrl}>
-                          <Field
-                            label={t("settings.webTools.search.baseUrlLabel")}
-                            value={item().baseUrl}
-                            placeholder={meta().baseUrlPlaceholder ?? t("settings.webTools.search.baseUrlPlaceholder")}
-                            testID={`web-search-base-url-${item().kind}`}
-                            keyboardType="url"
-                            onChange={(value) =>
-                              updateProviderDraft(item().kind, (draft) => ({ ...draft, baseUrl: value }))
-                            }
-                          />
-                        </If>
-                        <If when={item().enabled && item().kind === "grok"}>
-                          <Field
-                            label={t("settings.webTools.search.grokModelLabel")}
-                            value={item().modelId}
-                            placeholder={t("settings.webTools.search.grokModelPlaceholder")}
-                            testID="web-search-grok-model"
-                            onChange={(value) =>
-                              updateProviderDraft(item().kind, (draft) => ({ ...draft, modelId: value }))
-                            }
-                          />
-                          <If when={item().grokProtocol === "responses"}>
-                            <View class="flex-row items-center justify-between gap-4 pt-1">
-                              <View class="min-w-0 flex-1 gap-0.5">
-                                <Text class="text-sm text-foreground">{t("settings.webTools.search.grokXSearchLabel")}</Text>
-                                <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.grokXSearchHint")}</Text>
-                              </View>
-                              <Switch
-                                checked={item().grokXSearch}
-                                testID="web-search-grok-x-search"
-                                label={t("settings.webTools.search.grokXSearchLabel")}
-                                onChange={({ checked }) =>
-                                  updateProviderDraft(item().kind, (draft) => ({ ...draft, grokXSearch: checked }))
+                  <View class="rounded-(--radius-lg) border border-border bg-card px-3.5 py-3">
+                    <Collapsible
+                      open={hasDetails()}
+                      reveal
+                      content={
+                        <View class="mt-2.5 gap-2 border-t border-border/60 pt-2.5">
+                          <If when={item().enabled && item().kind === "byok-model"}>
+                            <View class="gap-1.5">
+                              <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.byokModelLabel")}</Text>
+                              <SelectField
+                                accessibilityLabel={t("settings.webTools.search.byokModelLabel")}
+                                testID="web-search-byok-model"
+                                value={item().modelId || FOLLOW_TURN_MODEL}
+                                items={byokModelItems()}
+                                onChange={(value) =>
+                                  updateProviderDraft(item().kind, (draft) => ({
+                                    ...draft,
+                                    modelId: value === FOLLOW_TURN_MODEL ? "" : value,
+                                  }))
                                 }
                               />
                             </View>
                           </If>
-                        </If>
+                          <If when={item().enabled && item().kind === "grok"}>
+                            <View class="gap-1.5">
+                              <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.grokProtocolLabel")}</Text>
+                              <ChoiceGroup
+                                label={t("settings.webTools.search.grokProtocolLabel")}
+                                value={item().grokProtocol}
+                                options={[
+                                  {
+                                    value: "responses",
+                                    title: t("settings.webTools.search.grokProtocolResponses"),
+                                    testID: "web-search-grok-protocol-responses",
+                                  },
+                                  {
+                                    value: "chat-completions",
+                                    title: t("settings.webTools.search.grokProtocolChat"),
+                                    testID: "web-search-grok-protocol-chat-completions",
+                                  },
+                                ]}
+                                onChange={(value) =>
+                                  updateProviderDraft(item().kind, (draft) => ({
+                                    ...draft,
+                                    grokProtocol: value as GrokSearchProtocol,
+                                  }))
+                                }
+                              />
+                            </View>
+                          </If>
+                          <If when={showKeyInput()}>
+                            <View class="gap-1.5">
+                              <View class="flex-row items-center justify-between">
+                                <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.apiKeyLabel")}</Text>
+                                <If when={item().hasApiKey && !item().clearApiKey && item().apiKeyInput === ""}>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    label={t("settings.webTools.clearKey")}
+                                    onPress={() =>
+                                      updateProviderDraft(item().kind, (draft) => ({ ...draft, clearApiKey: true }))
+                                    }
+                                  />
+                                </If>
+                              </View>
+                              <SecretInput
+                                value={item().apiKeyInput}
+                                placeholder={keyPlaceholder()}
+                                accessibilityLabel={`${meta().name} ${t("settings.webTools.search.apiKeyLabel")}`}
+                                testID={`web-search-key-${item().kind}`}
+                                onChange={(value) =>
+                                  updateProviderDraft(item().kind, (draft) => ({
+                                    ...draft,
+                                    apiKeyInput: value,
+                                    clearApiKey: false,
+                                  }))
+                                }
+                              />
+                            </View>
+                          </If>
+                          <If when={item().enabled && meta().hasBaseUrl}>
+                            <Field
+                              label={t("settings.webTools.search.baseUrlLabel")}
+                              value={item().baseUrl}
+                              placeholder={meta().baseUrlPlaceholder ?? t("settings.webTools.search.baseUrlPlaceholder")}
+                              testID={`web-search-base-url-${item().kind}`}
+                              keyboardType="url"
+                              onChange={(value) =>
+                                updateProviderDraft(item().kind, (draft) => ({ ...draft, baseUrl: value }))
+                              }
+                            />
+                          </If>
+                          <If when={item().enabled && item().kind === "grok"}>
+                            <Field
+                              label={t("settings.webTools.search.grokModelLabel")}
+                              value={item().modelId}
+                              placeholder={t("settings.webTools.search.grokModelPlaceholder")}
+                              testID="web-search-grok-model"
+                              onChange={(value) =>
+                                updateProviderDraft(item().kind, (draft) => ({ ...draft, modelId: value }))
+                              }
+                            />
+                            <If when={item().grokProtocol === "responses"}>
+                              <View class="flex-row items-center justify-between gap-4 pt-1">
+                                <View class="min-w-0 flex-1 gap-0.5">
+                                  <Text class="text-sm text-foreground">{t("settings.webTools.search.grokXSearchLabel")}</Text>
+                                  <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.grokXSearchHint")}</Text>
+                                </View>
+                                <Switch
+                                  checked={item().grokXSearch}
+                                  testID="web-search-grok-x-search"
+                                  label={t("settings.webTools.search.grokXSearchLabel")}
+                                  onChange={({ checked }) =>
+                                    updateProviderDraft(item().kind, (draft) => ({ ...draft, grokXSearch: checked }))
+                                  }
+                                />
+                              </View>
+                            </If>
+                          </If>
+                        </View>
+                      }
+                    >
+                      <View class="flex-row items-center justify-between gap-4">
+                        <View class="min-w-0 flex-1 gap-0.5">
+                          <Text class="text-sm text-foreground">{meta().name}</Text>
+                          <Text class="text-xs text-muted-foreground">{meta().hint}</Text>
+                        </View>
+                        <Switch
+                          checked={item().enabled}
+                          testID={`web-search-provider-${item().kind}`}
+                          label={meta().name}
+                          onChange={({ checked }) =>
+                            updateProviderDraft(item().kind, (draft) => ({ ...draft, enabled: checked }))
+                          }
+                        />
                       </View>
-                    </If>
+                    </Collapsible>
                   </View>
                 );
               }}
@@ -652,11 +659,12 @@ export function WebToolsSettings(props: {
                 </View>
               </SettingRow>
             </View>
-          </View>
+          </SectionReveal>
         </If>
 
         <If when={activeTab() === "fetch"}>
-          <RadioCardGroup label={t("settings.webTools.fetch.providerLabel")}>
+          <SectionReveal>
+            <RadioCardGroup label={t("settings.webTools.fetch.providerLabel")}>
             <RadioCard
               title={fetchProviderName("builtin")}
               description={fetchProviderHint("builtin")}
@@ -798,6 +806,7 @@ export function WebToolsSettings(props: {
               )}
             />
           </RadioCardGroup>
+          </SectionReveal>
         </If>
       </Dialog>
     </>
