@@ -10,6 +10,7 @@ import {
   checkDueUpdates,
   checkForUpdates,
   closeUpdateDialog,
+  formatReleaseNotes,
   hasAvailableUpdate,
   hasCheckedUpdates,
   hasUnreadUpdate,
@@ -246,4 +247,46 @@ test("scheduler runs an initial quiet check when autoUpdateCheck is enabled and 
   expect(calls).toBe(1);
   expect(hasUnreadUpdate()).toBe(true);
   expect(updateDialogOpen()).toBe(false);
+});
+
+test("formatReleaseNotes picks the active locale section and strips redundant headings", () => {
+  const bilingual = [
+    "# Cursor-BYOK-Next v0.1.1",
+    "",
+    "<!-- lang:zh-CN -->",
+    "> 中文摘要",
+    "",
+    "## 新增",
+    "- **能力 A**",
+    "<!-- /lang:zh-CN -->",
+    "",
+    "---",
+    "",
+    "<!-- lang:en-US -->",
+    "> English summary",
+    "",
+    "## Added",
+    "- **Feature A**",
+    "<!-- /lang:en-US -->",
+  ].join("\n");
+
+  const zh = formatReleaseNotes(bilingual, "zh-CN");
+  expect(zh).toContain("中文摘要");
+  expect(zh.includes("English summary")).toBe(false);
+  expect(zh.includes("# Cursor-BYOK-Next")).toBe(false);
+
+  const en = formatReleaseNotes(bilingual, "en-US");
+  expect(en).toContain("English summary");
+  expect(en.includes("中文摘要")).toBe(false);
+
+  // Prefix fallback (e.g. "zh" -> "zh-CN") and unknown locale fallback ("en-US").
+  expect(formatReleaseNotes(bilingual, "zh")).toContain("中文摘要");
+  expect(formatReleaseNotes(bilingual, "ja-JP")).toContain("English summary");
+
+  // Legacy notes without language markers keep full body without the duplicate H1.
+  const legacy = "# Cursor-BYOK-Next v0.1.0\n\n## 更新内容\n- 旧格式";
+  expect(formatReleaseNotes(legacy, "zh-CN")).toBe("## 更新内容\n- 旧格式");
+
+  // Leading H2 headings are preserved.
+  expect(formatReleaseNotes("## 新功能\n\n- 内容", "zh-CN")).toBe("## 新功能\n\n- 内容");
 });

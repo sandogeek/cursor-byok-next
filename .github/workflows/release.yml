@@ -218,6 +218,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           ref: ${{ needs.prepare.outputs.commit }}
 
       - uses: ./.github/actions/package-desktop
@@ -256,6 +257,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           ref: ${{ needs.prepare.outputs.commit }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -375,11 +377,24 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
         run: |
-          cat ".github/release-notes/${VERSION}.md" > RELEASE_NOTES.md
+          set -euo pipefail
+          # Strip the top `# Cursor-BYOK-Next v...` title since the GitHub Release already shows it.
+          awk 'NR == 1 && /^# / { skip_blank = 1; next } skip_blank && /^[[:space:]]*$/ { skip_blank = 0; next } { skip_blank = 0; print }' \
+            ".github/release-notes/${VERSION}.md" > RELEASE_NOTES.md
+
+          prev_tag=$(git describe --tags --abbrev=0 "v${VERSION}^" --match 'v*' 2>/dev/null || true)
+          if [[ -n "${prev_tag}" ]]; then
+            changelog_url="https://github.com/${GITHUB_REPOSITORY}/compare/${prev_tag}...v${VERSION}"
+          else
+            changelog_url="https://github.com/${GITHUB_REPOSITORY}/commits/v${VERSION}"
+          fi
+
           app="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}"
           cat >> RELEASE_NOTES.md <<EOF
 
-          ## Download / 下载安装
+          ---
+
+          ## 下载安装 / Download
 
           | Platform | Package |
           | --- | --- |
@@ -389,13 +404,11 @@ jobs:
           | Linux x86_64 | [Download](${app}/Cursor-BYOK-Next-${VERSION}-linux-x86_64.tar.gz) |
           | Linux arm64 | [Download](${app}/Cursor-BYOK-Next-${VERSION}-linux-aarch64.tar.gz) |
 
-          Each archive holds the whole app. Unpack it and run it; macOS apps are ad hoc signed, so Gatekeeper may ask for confirmation.
+          - 解压后直接运行；macOS 为自签名包，首次打开如遇 Gatekeeper 提示请允许运行。Each archive contains the full app; macOS builds are ad hoc signed, so Gatekeeper may ask for confirmation on first launch.
+          - Assets 中的 \`latest.json\` 与 \`latest.json.sig\` 供应用内自动更新使用。\`latest.json\` and \`latest.json.sig\` are used by the built-in updater.
+          - 当前仍为 beta 版本，不保证配置与数据跨版本向后兼容；本项目为非官方项目，与 Cursor 无关。Still in beta — breaking changes may not carry old configuration or data. Unofficial project, not affiliated with Cursor.
 
-          The other files in Assets, including \`latest.json\` and \`latest.json.sig\`, are used by automatic updates.
-
-          **Changes:** https://github.com/${GITHUB_REPOSITORY}/commits/v${VERSION}
-
-          This is an unofficial project and is not affiliated with Cursor.
+          **Full Changelog**: ${changelog_url}
           EOF
 
       - name: Update the draft release description

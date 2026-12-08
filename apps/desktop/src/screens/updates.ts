@@ -360,6 +360,40 @@ export async function installUpdate() {
   }
 }
 
+const LANG_SECTION_RE = /<!--\s*lang:([\w-]+)\s*-->([\s\S]*?)<!--\s*\/lang:\1\s*-->/gi;
+
+/**
+ * Extracts the active locale's section from bilingual release notes (marked with
+ * `<!-- lang:zh-CN -->` / `<!-- lang:en-US -->`) and strips a redundant leading
+ * `# Title` heading that duplicates the dialog title.
+ */
+export function formatReleaseNotes(raw: string, activeLocale: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+
+  const sections: Array<{ tag: string; body: string }> = [];
+  for (const match of normalized.matchAll(LANG_SECTION_RE)) {
+    const tag = match[1]?.toLowerCase();
+    const body = match[2]?.trim();
+    if (tag && body) {
+      sections.push({ tag, body });
+    }
+  }
+
+  if (sections.length > 0) {
+    const target = activeLocale.toLowerCase();
+    const primary = target.split("-")[0] ?? target;
+    const picked =
+      sections.find((s) => s.tag === target) ??
+      sections.find((s) => (s.tag.split("-")[0] ?? s.tag) === primary) ??
+      sections.find((s) => s.tag === "en-us" || s.tag === "en") ??
+      sections[0];
+    return picked ? picked.body : "";
+  }
+
+  return normalized.replace(/^#[ \t]+[^\n]*(?:\n[ \t]*\n|\n)?/, "").trim();
+}
+
 /** Resets in-memory update state and scheduler for isolated tests. */
 export function resetUpdatesForTest() {
   stopUpdateScheduler();

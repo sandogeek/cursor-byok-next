@@ -1,9 +1,10 @@
-import { openUrl, Text, View } from "nsh";
+import { locale, openUrl, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog } from "../ui/Dialog";
 import { Markdown } from "../ui/Markdown";
 import {
   closeUpdateDialog,
+  formatReleaseNotes,
   installUpdate,
   installedVersion,
   updateDialogOpen,
@@ -21,6 +22,7 @@ export function UpdateDialog() {
   const canInstall = () => Boolean(update()?.canInstall);
   const open = () => updateDialogOpen() && update() !== null;
   const current = () => installedVersion();
+  const notes = () => formatReleaseNotes(update()?.notes ?? "", locale());
 
   const confirm = () => {
     const next = update();
@@ -55,10 +57,10 @@ export function UpdateDialog() {
         <If when={update()?.shell}>
           <Text class="text-xs text-muted-foreground">{t("settings.updates.shell")}</Text>
         </If>
-        <If when={update()?.notes}>
-          <Markdown source={update()?.notes ?? ""} />
+        <If when={notes()}>
+          <Markdown source={notes()} />
         </If>
-        <If when={!update()?.notes}>
+        <If when={!notes()}>
           <Text class="text-sm text-muted-foreground">{t("settings.updates.emptyNotes")}</Text>
         </If>
         <If when={status() === "downloading"}>
