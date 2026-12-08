@@ -299,6 +299,10 @@ pub async fn pick_directory() -> Option<String> {
 
 /// Strips the trailing newline and slash `choose folder` appends to a POSIX
 /// path. Empty output is treated as a cancel.
+///
+/// Only macOS produces the output; the tests exercise it on every host, where
+/// an ungated copy would be dead code in the library target.
+#[cfg(any(target_os = "macos", test))]
 fn normalize_picked_path(stdout: &str) -> Option<String> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
