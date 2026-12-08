@@ -7,7 +7,7 @@
 cursor-byok-nsh/
 ├── Cargo.toml                     # workspace：apps/desktop + crates/*
 ├── AGENTS.md                      # 本文件：移植边界与约定
-├── .agents/skills/                # nsh / nsh-design-guides 技能（只读参考）
+├── .agents/skills/                # nsh / nsh-design-guides 技能（只读参考）；nsh-upgrade 技能：按 pinned 版本同步它们
 ├── docs/
 │   └── protocol/                  # 协议分析：README / agent-v1 / aiserver-v1 / cursor-inference-service / cursor-agent-loop-routing
 ├── protocols/cursor/              # 提取器产物：agent_v1.proto、aiserver_v1.proto
