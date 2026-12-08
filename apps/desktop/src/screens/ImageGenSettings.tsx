@@ -317,6 +317,7 @@ export function ImageGenSettings(props: {
         open={dialogOpen()}
         title={t("settings.imageGen.dialogTitle")}
         size="lg"
+        scroll
         cancelLabel={t("common.cancel")}
         confirmLabel={t("settings.imageGen.save")}
         confirmTestID="image-gen-save"

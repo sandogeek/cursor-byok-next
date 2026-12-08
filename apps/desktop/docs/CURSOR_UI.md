@@ -45,6 +45,8 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 |---|---|---|---|
 | 应用壳 | 浮动卡片侧栏（距窗口左/底 8px）+ 独立浮动操作条 | 侧栏贴紧窗口左缘并顶底拉满，右侧细线分隔；操作条仍浮动 | 根布局 `p-4` 把导航从左缘推开 16pt；贴边侧栏符合桌面 sidebar workspace，不再用外层 padding 冒充浮动卡片 |
 | 窗口 chrome | Tauri `titleBarStyle: Overlay` + `hidden_title`，网页内容画到窗口顶边，交通灯浮在内容上 | `nsh.json` 的 `"window": { "titleBar": { "style": "hidden" } }`；macOS 侧栏顶部留 `titleBar().height` 的空白带（`windowDrag`），页头右侧留 `titleBar().right`（Windows / GTK 的按钮） | 与上游同一形态：系统不画标题栏，应用内容顶到窗口边缘；用启动默认值而不是挂载后再 `set`，避免首帧前闪一条系统标题栏 |
+| 窗口最小尺寸 | 上游 Tauri 未设最小尺寸，可缩到只剩侧栏 | `nsh.json` 的 `"window"."minSize"` = `960×640`（同样是启动默认，不在 TSX 里 `set`）；固定高度的弹层按窗口高度的 88% 封顶 | 侧栏 240 之外仍留 720 给页面；860 宽的供应商详情刚好落在弹层的 90% 宽度上限内；640 高窗口下固定弹层上限 563pt、上下各留约 38pt，最高的配置图片生成约 582pt、上下各留约 29pt |
+| 弹窗高度与滚动 | 各弹窗高度随内容撑开，超长时由浏览器裁剪 | `xl` / `sheet` 固定 720pt（`max-h-[88%]`）；`lg` + `scroll` 外框随内容收缩，只给正文 450pt 上限；页头 16pt、页脚 12pt 内边距，列间距 12pt | NSH 的弹层会把外框截到窗口上限、但子节点仍按内容高度排版，纯靠内容撑高的长表单（配置图片生成）会把保存 / 取消推出下边框；固定外框又会让短内容模式（复用已有供应商）留下一大块按钮专属空带。因此 `scroll` 只约束正文：450pt + 页头页脚仍在 640pt 最小窗口内，按钮紧跟最后一行 |
 | 导航 | 数据概览 / 调用详细 / 模型配置 / Cursor / 设置分组 | 模型配置下改为 `供应商`，接管迁至侧栏底部固定区 `TakeoverDock`；调用详细、数据概览与插件配置可进页 | 主区留给供应商列表，接管作为全局通道在任意页面可见 |
 | 接管状态与入口 | 独立 Cursor 页内全屏空态 + 顶栏右侧开关胶囊 | `TakeoverDock`（侧栏底卡，左区打开详情、右区独立 Switch）+ `TakeoverBanner`（供应商页顶部，仅未就绪或未启用时出现）+ `TakeoverDialog`（单层详情与确认弹窗互斥切换） | 避免接管后整页只剩占位卡，同时不阻塞先配供应商；不在单层弹窗上再叠 CA 命令弹窗 |
 | 状态读取 | 全应用 `refresh()` 轮询 | 外壳 `createTakeoverController` 持有唯一一份 `HarnessState` 镜像并传入 `SystemSettings`；失败保留最后状态 | 改完端口或切换开关后全局同步，避免多份 `resource` 状态漂移 |
@@ -66,7 +68,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 4. 状态刷新失败不覆盖最后可用状态，不用假数据填空。
 5. 证书命令只在弹窗里复制，绝不执行。
 6. 不接触模型配置、数据库、后端地址；不扩大本步移植范围。
-7. **窗口 chrome 由启动默认值决定，不由首帧后的 `set` 决定。** `nsh.json` 的 `"window"."titleBar"` 是隐藏标题栏的唯一声明处；应用只负责给系统窗口按钮留位置（macOS 侧栏顶部 `titleBar().height`，页头右侧 `titleBar().right`），并在这些空白带里 `windowDrag`。不新增第二个开关，不在 TSX 里再 `currentWindow().set({ titleBar })`。
+7. **窗口 chrome 与最小尺寸由启动默认值决定，不由首帧后的 `set` 决定。** `nsh.json` 的 `"window"."titleBar"` 是隐藏标题栏的唯一声明处，`"window"."minSize"` 是窗口最小尺寸的唯一声明处；应用只负责给系统窗口按钮留位置（macOS 侧栏顶部 `titleBar().height`，页头右侧 `titleBar().right`），并在这些空白带里 `windowDrag`。不新增第二个开关，不在 TSX 里再 `currentWindow().set({ titleBar })` / `set({ minSize })`。
 
 ## 验证
 

@@ -16,6 +16,9 @@ export function Dialog(props: {
   titleIcon?: IconName;
   description?: string;
   size?: "md" | "lg" | "xl" | "sheet";
+  /** Pins the frame and scrolls its body, keeping the action row inside the
+   * border when the form is taller than the window can show. */
+  scroll?: boolean;
   subHeader?: () => JSX.Element;
   children?: JSX.Element;
   cancelLabel?: string;
@@ -38,7 +41,7 @@ export function Dialog(props: {
   // A sheet is the wide frame without the wrapped Scroll: its child is a
   // full detail surface that brings its own scroll viewport.
   const sheet = props.size === "sheet";
-  const framed = wide || sheet;
+  const scrolled = wide || Boolean(props.scroll);
   // The changelog / form dialogs and the provider detail sheet both get a
   // wider frame than the old 680px, so long Markdown and detail rows breathe.
   const width = () =>
@@ -46,16 +49,22 @@ export function Dialog(props: {
   // A sheet's child keeps the page's own `px-4` gutter, so the title and the
   // buttons share that edge instead of adding a second 20px inset.
   const gutter = sheet ? "px-4" : wide ? "px-5" : "";
-  // NSH Scroll has no content intrinsic size. `flex-1 min-h-0` inside a
-  // shrink-to-fit dialog therefore collapses to 0 — the add-provider form
-  // showed only its title and buttons. Magpie's framed editor gives the
-  // sheet a bounded height and lets the field list fill the middle.
-  // 720 leaves 40pt above and below in the 1200×800 default window, while
-  // `max-h-screen` still keeps the frame inside a window the user shrank.
+  // NSH caps the popup at the window but lays its children out at their
+  // content height: a body that shrinks to fit cannot shrink, so a long form
+  // pushes its action row past the bottom border. A `scroll` dialog keeps its
+  // natural height — the action row right under the last field instead of a
+  // reserved band — and caps only the body. 450pt plus the header and footer
+  // stays inside the 640pt minimum window with a margin; a taller form scrolls
+  // under the pinned header and footer. The `xl` and sheet frames are tall
+  // enough to stay fixed and let their body fill the middle.
   const shell = () =>
-    framed
-      ? `${width()} h-[720px] max-h-screen overflow-hidden`
-      : `${width()} max-h-screen`;
+    wide || sheet
+      ? `${width()} h-[720px] max-h-[88%] overflow-hidden`
+      : props.scroll
+        ? `${width()}`
+        : `${width()} max-h-[88%]`;
+  // Chrome stays compact: 16pt above the title, 12pt under the action row, and
+  // 12pt between the header, the body and the footer.
   // Escape / backdrop always report `onCancel`. `closeOn*` decides whether
   // the dialog also closes natively (`onOpenChange(false)`). Dirty forms
   // set those flags false so the attempt can ask before discarding.
@@ -71,7 +80,7 @@ export function Dialog(props: {
       onCancel={props.onCancel}
       onOpenChange={({ open }) => { if (!open) props.onCancel(); }}
       backdropClass="bg-scrim"
-      class={`m-auto flex-col ${shell()} max-w-[90%] ${sheet ? "gap-0 p-0" : wide ? "gap-4 py-5" : "gap-4 p-5"} rounded-(--radius-lg) border border-border bg-popover shadow-lg`}
+      class={`m-auto flex-col ${shell()} max-w-[90%] ${sheet ? "gap-0 p-0" : wide ? "gap-3 pt-4 pb-3" : "gap-3 px-5 pt-4 pb-3"} rounded-(--radius-lg) border border-border bg-popover shadow-lg`}
     >
       <If when={!sheet}>
         <View class={`shrink-0 flex-row items-center gap-2 ${gutter}`}>
@@ -94,7 +103,15 @@ export function Dialog(props: {
           {props.children}
         </Scroll>
       </If>
-      <If when={!wide}>
+      <If when={scrolled && !wide}>
+        <Scroll class="max-h-[450px]">
+          {props.children}
+        </Scroll>
+      </If>
+      <If when={!scrolled && !sheet}>
+        {props.children}
+      </If>
+      <If when={sheet}>
         {props.children}
       </If>
       <If when={!sheet}>

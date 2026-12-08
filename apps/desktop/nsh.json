@@ -10,7 +10,8 @@
   "icon": "assets/icon.png",
   "singleInstance": true,
   "window": {
-    "titleBar": { "style": "hidden" }
+    "titleBar": { "style": "hidden" },
+    "minSize": { "width": 960, "height": 640 }
   },
   "rust": ".",
   "locales": ["zh-CN", "en-US"],

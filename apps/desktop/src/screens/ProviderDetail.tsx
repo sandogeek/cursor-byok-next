@@ -1315,7 +1315,7 @@ export function ProviderDetail(props: {
             testID="provider-fetch-search"
             onChange={(value) => fetchSearch.set(value)}
           />
-          <Scroll class="max-h-96 rounded-(--radius) border border-border" contentClass="py-1 pl-1 pr-3">
+          <Scroll class="max-h-80 rounded-(--radius) border border-border" contentClass="py-1 pl-1 pr-3">
             <If when={filteredFetched().length === 0}>
               <Text class="p-4 text-center text-xs text-muted-foreground">
                 {t("providers.models.fetchDialog.empty")}
