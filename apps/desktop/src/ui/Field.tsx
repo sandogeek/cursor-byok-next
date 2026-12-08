@@ -6,7 +6,7 @@ import { Icon } from "./Icon";
 import { colorMotion } from "./motion";
 
 export const fieldInputClass = (invalid?: boolean, mono?: boolean) =>
-  `min-h-8 min-w-0 rounded-(--radius) border bg-background px-2.5 ${mono ? "font-mono text-xs" : "text-sm"} text-foreground ${colorMotion} ${invalid ? "border-destructive" : "border-input"} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50`;
+  `min-h-8 min-w-0 rounded-(--radius) border bg-background px-2.5 ${mono ? "font-mono text-xs" : "text-sm"} text-foreground ${colorMotion} ${invalid ? "border-destructive" : "border-input hover:border-muted-foreground/45 focus:hover:border-ring disabled:hover:border-input"} focus:border-ring focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50`;
 
 export function FieldInput(props: {
   value: string;
@@ -188,17 +188,19 @@ export function SecretInput(props: {
         autoCapitalize="none"
         accessibilityLabel={props.accessibilityLabel}
         onChange={({ value }) => props.onChange(value)}
-        class={`${fieldInputClass()} flex-1`}
+        class={`${fieldInputClass(false, true)} flex-1`}
       />
       <Button
-        variant="ghost"
+        variant="secondary"
         size="sm"
-        label={shown() ? t("common.hide") : t("common.show")}
         accessibilityLabel={shown() ? t("common.hide") : t("common.show")}
         testID={`${props.testID ?? "secret"}-reveal`}
         disabled={props.disabled}
         onPress={() => shown.update((value) => !value)}
-      />
+      >
+        <Icon name={shown() ? "eyeOff" : "eye"} size="xs" tone="muted" />
+        <Text class="text-xs">{shown() ? t("common.hide") : t("common.show")}</Text>
+      </Button>
     </View>
   );
 }

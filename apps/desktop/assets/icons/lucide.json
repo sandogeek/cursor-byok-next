@@ -2,6 +2,7 @@
   "arrowLeft": "arrow-left",
   "box": "box",
   "chart": "chart-column",
+  "check": "check",
   "chevronDown": "chevron-down",
   "chevronRight": "chevron-right",
   "ellipsis": "ellipsis",
@@ -17,5 +18,6 @@
   "search": "search",
   "settings": "settings",
   "trash": "trash",
-  "x": "x"
+  "x": "x",
+  "zap": "zap"
 }

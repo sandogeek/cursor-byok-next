@@ -55,13 +55,13 @@ export function ChoiceGroup(props: {
   return (
     <RadioGroup
       accessibilityLabel={props.label}
-      class="rounded-(--radius) border border-input bg-segment-track p-0.5"
+      class="w-fit max-w-full rounded-(--radius-inset) border border-border bg-segment-track p-0.5"
     >
       <View class="relative flex-row flex-wrap gap-0.5">
         <If when={indicator()}>
           {(frame) => (
             <View
-              class="absolute rounded-sm border border-segment-selected-border bg-segment-selected shadow-sm"
+              class="absolute rounded-(--radius) border border-segment-selected-border bg-segment-selected shadow-sm"
               style={{
                 pointerEvents: "none",
                 left: frame().x,
@@ -93,7 +93,7 @@ export function ChoiceGroup(props: {
                     syncIndicator(false);
                   }
                 }}
-                class={`min-h-7 shrink-0 flex-row items-center justify-center rounded-sm border px-2.5 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
+                class={`min-h-7 shrink-0 flex-row items-center justify-center rounded-(--radius) border px-2.5 ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
                   selected()
                     ? indicator()
                       ? "border-transparent"

@@ -52,7 +52,7 @@ apps/desktop/src/
 | 协议选择 | 供应商协议选择 | 供应商默认协议 + 可选单模型协议覆盖（`protocol: Option<ProtocolKind>`） | 同一兼容网关常混合路由 OpenAI 与 Claude 系列模型 |
 | 密钥管理 | 多密钥管理与列表页「账号打码」切换 | 每供应商维护多个密钥（备注 / 启停 / 轮询索引），`账号打码` 控制列表与详情脱敏显示 | 支持多 key 负载均衡，同时保护录屏或共享屏幕时的片段预览 |
 | 模型目录 | 同步 `/models`、手动配置；模型行右键菜单（测试 / 复制 ID / 图片开关 / 设置）；改动先写 `draft.modelPrefs`，保存时一次落盘 | `GET /models` 拉取 + 搜索多选弹窗 + 手动添加；模型行右键菜单与「模型设置」对话框；改动写 `draftModels`，页面「保存更改」一次 `updateModels` | 同时兼容提供标准 `/models` 与仅文档给出模型 ID 的上游；草稿层让多项模型修改只产生一次原子写盘 |
-| 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型；framed sheet 给标题栏 / 字段区 / 按钮栏划定高度，字段区滚动；有未保存输入时 Cancel / Escape / 点遮罩先问 Discard | 同布局（不含高级 / 更多端点分组）；`Dialog size="xl"` 用 `h-[720px] max-h-[88%]` 给 NSH `Scroll` 一块确定高度（`flex-1 min-h-0` 在 shrink-to-fit 的弹层里会塌成 0，只剩标题和按钮）；协议包含 Chat / Responses / Anthropic / Gemini / System One；图标只做字母块（不存图）；名称 / Base URL / 密钥 / 模型 / 试用模型任一有内容时，关闭前弹出放弃确认（空表单直接关） | System One 只用于 Auto-Review，不进入聊天目录；图标持久化会改 `providers.json` 形状，留给有真实调用需求时再加；高级与多端点预览无实际调用价值，直接去掉以减少噪声；NSH 的 `closeOnEscape` / `closeOnBackdropPress` 必须在 dirty 时预先关掉，handler 不能否决已发生的关闭 |
+| 添加表单 | 两列编辑器：协议芯片、检测协议、字母图标、逗号分隔模型；framed sheet 给标题栏 / 字段区 / 按钮栏划定高度，字段区滚动；有未保存输入时 Cancel / Escape / 点遮罩先问 Discard | `Dialog size="sheet"`（860×720、`max-h-[88%]`）原生 Inspector Sheet（与详情页同构）：固定 `bg-popover` 实时预览页头（可点击头像切换域名/名称首字母）+ `bg-background` 滚动凹槽（基本信息、协议探测、模型目录三张 `bg-card` 卡片，`InspectorRow` 对齐）+ 固定 `bg-popover` 底栏；协议包含 Chat / Responses / Anthropic / Gemini / System One；名称 / Base URL / 密钥 / 模型 / 试用模型 / 候选草稿任一有内容时，关闭前弹出放弃确认（空表单直接关） | 与详情页形成连续一致的 Inspector Sheet 体验；探测区块放在 Base URL 与 API 密钥之后以符合填写顺序；不存图标文件、去掉无实际调用价值的端点预览与高级开关；NSH 的 `closeOnEscape` / `closeOnBackdropPress` 必须在 dirty 时预先关掉 |
 | 协议探测 | `Detect APIs` 对每个协议发流式最小请求，读到首个 delta 即返回；每协议挑为它而生的模型；连不上的 host 一次判死 | `providers.detectProtocols` / `detectModels`，12s 超时、10s 连接上限，最多 30 个模型、8 并发（见下文「协议探测的请求形态」） | 添加时就能知道中转站讲哪种协议，不必先保存再试；耗时按首字算而不是整轮回复 |
 | 未保存就拉模型 | 添加表单 `Fetch models` 用当前 URL+密钥问 `/models` | `providers.previewModels`，保存前不写盘；拉取后以芯片展示候选模型，带实时「已选 n / all」计数与「全选 / 全不选」按钮 | 与 Magpie 一样：先挑模型再添加；一键全选 / 全不选避免逐个点选 |
 | 余额查询与批量模式 | 行内显示余额、工具栏「选择」批量编辑 | v1 暂不包含余额查询与批量选择模式 | 先收敛核心配置、多密钥轮询与 Cursor 端到端推理闭环 |
@@ -103,6 +103,17 @@ apps/desktop/src/
 | 滚动区与分组卡片 | `bg-popover` 上堆叠三层嵌套边框（`Surface` 内再套 `bg-muted/30` 边框盒） | 滚动视口使用 `bg-background` 作为凹槽底色，各区块（基本信息、API 密钥、模型目录）以 eyebrow 标题 + 单层 `bg-card` 卡片承载 | 利用背景明度差与单层 `border-border/60` 形成清晰层次，取消内嵌边框盒 |
 | 表单行（`ui/FormRow.tsx` `InspectorRow` + `ui/Field.tsx` `FieldInput` / `DirInput`） | 每个控件垂直堆叠标签与全宽输入框 | 水平键值行：`w-28` 左标签 + `flex-1` 控件，行间用 `border-t border-border/50` 发丝线分隔；URL 与目录路径使用 `font-mono text-xs`；目录选择按钮改用 `outline` 方框图标按钮 | 在 860px 宽 sheet 中形成稳定的垂直对齐脊线，显著降低纵向高度与视觉散乱度 |
 | 固定底栏 | 保存与放弃按钮缩在「基本信息」卡片底部，「关闭」孤立在 sheet 最底行 | 固定 `bg-popover` 底栏左侧展示状态点与保存/未保存提示，右侧统一收口 `放弃更改`、`保存更改`、竖线分隔与 `关闭` | 无论是改基本信息、目录还是模型草稿，保存与关闭都在同一操作焦距内 |
+
+## 添加供应商弹窗视觉重设计（2026-12-08）
+
+为对齐 `ProviderDetail` 的 macOS Inspector Sheet 形态、修正操作顺序并收敛暗色边框与分段器质感，对 `ProviderAddDialog` 与共用 `ui/` 基础控件做如下重设计：
+
+| 改动点 | 改前 | 现设计 | 原因 |
+|---|---|---|---|
+| Sheet 框架与层次 | `Dialog size="xl"` 扁平单层 `bg-popover` + 5 个浮动 `FormRow` + 底部大块空白 | `Dialog size="sheet"`：固定 `bg-popover` 实时预览页头 + `bg-background` 滚动凹槽 + 3 张单层 `bg-card` 卡片（`基本信息`、`协议探测`、`模型目录`）+ 固定 `bg-popover` 底栏 | 与添加后自动打开的 `ProviderDetail` 保持完全同构的材质层次与 `w-28` 垂直对齐脊线 |
+| 页头身份预览 | 表单中部单独占一行的 `?` 图标行 | 36pt 可点击头像触发器（未输入时为 `primary/10` 主色图标块，输入后实时切换为 `LetterMark`），右侧动态预览名称徽章、状态点、解析后端点 URL、协议与模型数 | 消除空表单 `?` 占用主区并即时反馈 `respellUrl` 解析结果 |
+| 工作流顺序与探测反馈 | 「检测协议」挤在 Base URL 行内、位于 API 密钥之前；结果矩阵直接输出 `"✓"` / `"✗"` 字符 | 探测独立成第二张卡片置于 Base URL 与密钥之后；结果摘要行展示可用比例与「使用这些」，协议结果与逐模型矩阵使用 SVG `check` / `x` 图标与等宽毫秒徽标 | 用户填好 URL 与密钥后再发起探测；矢量图标与列头让矩阵状态清晰可读 |
+| 暗色令牌与控件统一 | `dark.input` `#52525b`、`segment-selected` `#52525c`、`ChoiceGroup` 圆角 `rounded-sm` 与全宽拉伸、`Chip`/`GroupHeading` 文本 `✓` | 调柔暗色 `input`（`#43434c`）与 `segment-selected`（`#3a3a44`）；`ChoiceGroup` 改为 `w-fit` + `rounded-(--radius-inset)` / `rounded-(--radius)` 同心圆角；`SecretInput` 使用等宽输入与图标化 `secondary` 切换按钮；全应用 `✓` 文本统一改为 Lucide SVG `check` | 消除暗色下输入框刺眼边框与分段器粉白描边，保证所有选中对勾遵守 SVG 图标规范 |
 
 ## 协议探测的请求形态（2026-12-04，对齐 Magpie `probe`）
 

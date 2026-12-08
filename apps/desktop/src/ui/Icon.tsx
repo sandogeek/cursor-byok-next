@@ -11,7 +11,11 @@ export type IconTone =
   | "card"
   | "sidebar"
   | "sidebarActive"
-  | "destructive";
+  | "destructive"
+  | "primary"
+  | "primaryForeground"
+  | "success"
+  | "warning";
 
 const ICON_SIZES: Record<IconSize, number> = {
   xs: 12,
@@ -35,6 +39,14 @@ function resolveTone(tone: IconTone) {
       return token("sidebar-accent-foreground");
     case "destructive":
       return token("destructive");
+    case "primary":
+      return token("primary");
+    case "primaryForeground":
+      return token("primary-foreground");
+    case "success":
+      return token("success");
+    case "warning":
+      return token("warning");
   }
 }
 

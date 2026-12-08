@@ -1,5 +1,6 @@
 import { Text } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { Icon } from "./Icon";
 import { colorMotion, controlMotion } from "./motion";
 
 /**
@@ -27,7 +28,7 @@ export function GroupHeading(props: {
     >
       <Text class="text-xs font-medium">{props.label}</Text>
       <If when={props.all}>
-        <Text class="shrink-0 text-[10px] font-semibold text-primary">✓</Text>
+        <Icon name="check" size="xs" tone="primary" />
       </If>
     </BaseButton>
   );

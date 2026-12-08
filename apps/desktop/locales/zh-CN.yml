@@ -37,18 +37,24 @@ providers:
     submit: 添加
     detect: 检测协议
     detecting: 正在检测…
-    detectModel: 试用的模型，留空则从供应商的模型列表中挑选
+    detectModel: 指定探测模型（可选，留空自动挑选）
     detectEach: 逐个检测已选模型
     detectNeedModels: 请先填写或勾选模型，或输入一个试用模型后检测协议。
     useDetected: 使用这些
+    probeTitle: 协议探测
+    probeHint: 发送流式最小请求验证可用协议与首字延迟
+    probeModelLabel: 试用模型
+    detectSummary: "%{ok} / %{total} 个协议可用"
+    systemOneHint: System One 决策模型仅用于 Auto-Review 风险分类，不进入对话模型列表。
     icon:
-      label: 图标
       get: 获取图标
       automatic: 自动
       automaticHint: 按上面填的 Base URL 找到对应网站的图标
       letter: 字母图标
       letterHint: 名称的首字母，放在彩色底块上
+    modelsInputLabel: 模型 ID
     modelsPlaceholder: 模型 ID，逗号分隔 · 例如 gpt-5.5, claude-sonnet-5
+    modelsHint: 点击「获取模型」从 /models 拉取并勾选，或直接填写逗号分隔的模型 ID（也可添加后再配置）。
     fetchModels: 获取模型
     testNeedsUrl: 填写 Base URL 后才能测试模型。
     fetchEmpty: 供应商的列表是空的。请改为填写模型 ID。
@@ -56,6 +62,9 @@ providers:
     selectAll: 全选
     selectNone: 全不选
     groupToggle: "全选或全不选 %{group} 组"
+    statusIncomplete: 填写名称与 Base URL 后即可添加
+    statusReadyNoKey: 可先添加，稍后在详情中补充密钥
+    statusReady: 配置已就绪
     discard:
       title: 放弃已填写的内容？
       body: 关闭后这些内容将丢失。
@@ -83,6 +92,12 @@ providers:
     gemini: Gemini GenerateContent
     systemOne: System One 决策
     inherit: 跟随供应商默认
+  protocolShort:
+    openaiChat: Chat
+    openaiResponses: Responses
+    anthropic: Anthropic
+    gemini: Gemini
+    systemOne: System One
   fields:
     name: 名称
     namePlaceholder: 例如 My Relay

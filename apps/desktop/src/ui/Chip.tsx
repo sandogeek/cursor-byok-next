@@ -1,5 +1,6 @@
 import { Text, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { Icon } from "./Icon";
 import { colorMotion, controlMotion } from "./motion";
 
 /**
@@ -40,7 +41,7 @@ export function Chip(props: {
     >
       <View class="size-3 shrink-0 items-center justify-center">
         <If when={props.selected}>
-          <Text class="text-[10px] font-semibold text-primary">✓</Text>
+          <Icon name="check" size="xs" tone="primary" />
         </If>
       </View>
       <Text

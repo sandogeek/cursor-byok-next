@@ -1950,6 +1950,96 @@ test("添加供应商的候选模型可按前缀分组全选与全不选", async
   await app.waitUntil(() => app.texts().includes("已选 2 / 4"));
 });
 
+test("添加供应商支持协议探测、逐模型矩阵、全选与图标模式切换", async () => {
+  const fetched: FetchedModelView[] = [
+    { id: "gpt-5", displayName: "GPT-5", images: false, fast: true },
+    { id: "claude-sonnet-4", displayName: "Claude Sonnet 4", images: false, fast: true },
+  ];
+  const setup: OpenOptions = options(ready, [], emptyCalls, [], fetched);
+  setup.host!.handlers!["providers.detectProtocols"] = () => [
+    {
+      protocol: "openai-chat",
+      ok: false,
+      status: 404,
+      error: "not found",
+      ms: 85,
+      base: "https://relay.example.com/v1",
+      model: "gpt-5",
+    },
+    {
+      protocol: "openai-responses",
+      ok: true,
+      status: 200,
+      error: "",
+      ms: 42,
+      base: "https://relay.example.com/v1",
+      model: "gpt-5",
+    },
+  ];
+  setup.host!.handlers!["providers.detectModels"] = () => ({
+    results: [
+      {
+        protocol: "openai-responses",
+        ok: true,
+        status: 200,
+        error: "",
+        ms: 42,
+        base: "https://relay.example.com/v1",
+        model: "gpt-5",
+      },
+    ],
+    models: [
+      {
+        model: "gpt-5",
+        results: [
+          { protocol: "openai-chat", ok: false, status: 404, error: "not found", ms: 85, base: "", model: "gpt-5" },
+          { protocol: "openai-responses", ok: true, status: 200, error: "", ms: 42, base: "", model: "gpt-5" },
+          { protocol: "anthropic", ok: false, status: 400, error: "bad", ms: 30, base: "", model: "gpt-5" },
+          { protocol: "gemini", ok: false, status: 404, error: "no", ms: 25, base: "", model: "gpt-5" },
+        ],
+      },
+    ],
+  });
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
+  await app.press("id:providers-add-open");
+  await app.waitUntil(() => app.texts().includes("自定义供应商"));
+
+  await app.type("id:provider-add-name", "Relay");
+  await app.type("id:provider-add-base-url", "https://relay.example.com");
+
+  await app.press("id:provider-add-icon-trigger");
+  await app.waitUntil(() => app.texts().includes("自动"));
+  await app.press("自动");
+  await app.waitUntil(() => app.texts().includes("RE"));
+
+  await app.press("id:provider-add-detect");
+  await app.waitUntil(() => app.texts().includes("1 / 2 个协议可用"));
+  await app.press("id:provider-add-use-detected");
+  expect(app.texts()).toContain("https://relay.example.com/v1");
+
+  await app.press("id:provider-add-fetch-models");
+  await app.waitUntil(() => app.texts().includes("已选 0 / 2"));
+  await app.press("id:provider-add-select-all");
+  await app.waitUntil(() => app.texts().includes("已选 2 / 2"));
+  await app.press("id:provider-add-select-none");
+  await app.waitUntil(() => app.texts().includes("已选 0 / 2"));
+  await app.press("id:provider-add-fetch-chip-gpt-5");
+  await app.waitUntil(() => app.texts().includes("已选 1 / 2"));
+
+  await app.press("id:provider-add-detect-each");
+  await app.waitUntil(() => app.texts().includes("42ms"));
+  expect(app.texts()).toContain("Chat");
+  expect(app.texts()).toContain("Responses");
+  expect(app.texts()).toContain("Anthropic");
+  expect(app.texts()).toContain("Gemini");
+
+  await app.press("id:provider-add-submit");
+  await app.waitUntil(() => app.texts().includes("基本信息"));
+  expect(app.texts()).toContain("OpenAI Responses");
+});
+
 test("可选择并保存 Gemini 原生协议", async () => {
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));

@@ -1344,7 +1344,7 @@ export function ProviderDetail(props: {
                           }`}
                         >
                           <If when={checked()}>
-                            <Text class="text-[11px] font-semibold text-primary-foreground">✓</Text>
+                            <Icon name="check" size="xs" tone="primaryForeground" />
                           </If>
                         </View>
                         <View class="min-w-0 flex-1">

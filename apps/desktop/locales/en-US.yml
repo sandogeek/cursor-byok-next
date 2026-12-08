@@ -37,18 +37,24 @@ providers:
     submit: Add
     detect: Detect APIs
     detecting: Asking each API…
-    detectModel: model to try · empty picks one from the vendor's list
+    detectModel: optional model ID · blank picks from vendor list
     detectEach: Each picked model
     detectNeedModels: Pick models first, or type one and press Detect APIs.
     useDetected: Use these
+    probeTitle: Protocol probe
+    probeHint: Sends a minimal streaming probe to measure first-token latency
+    probeModelLabel: Probe model
+    detectSummary: "%{ok} of %{total} protocols reachable"
+    systemOneHint: System One decision models are used only for Auto-Review classification, not chat.
     icon:
-      label: Icon
       get: Get icon
       automatic: Automatic
       automaticHint: The site's own icon, looked for from the base URL
       letter: Letter icon
       letterHint: The name's first letters on a coloured tile
+    modelsInputLabel: Model IDs
     modelsPlaceholder: model ids, comma separated · e.g. gpt-5.5, claude-sonnet-5
+    modelsHint: Fetch from /models to pick interactively, or enter comma-separated model IDs (you can also add models later).
     fetchModels: Fetch models
     testNeedsUrl: Type a Base URL before testing a model.
     fetchEmpty: The vendor's list is empty. Type the model ids instead.
@@ -56,6 +62,9 @@ providers:
     selectAll: Select all
     selectNone: Deselect all
     groupToggle: "Select all or none in %{group}"
+    statusIncomplete: Enter a name and Base URL to add
+    statusReadyNoKey: Ready to add · API keys can be added later
+    statusReady: Ready to add
     discard:
       title: Discard what you typed?
       body: Closing loses these fields.
@@ -83,6 +92,12 @@ providers:
     gemini: Gemini GenerateContent
     systemOne: System One (Decisions)
     inherit: Use provider default
+  protocolShort:
+    openaiChat: Chat
+    openaiResponses: Responses
+    anthropic: Anthropic
+    gemini: Gemini
+    systemOne: System One
   fields:
     name: Name
     namePlaceholder: e.g. My Relay
