@@ -1,8 +1,9 @@
-import { resource, Text, View } from "nsh";
+import { createMotion, reduceMotion, resource, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { CallDetail as CallDetailRecord, CallRecord } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
-import { createDrillReveal } from "../ui/motion";
+import { Icon } from "../ui/Icon";
+import { continuityEase, motion } from "../ui/motion";
 import { CallStatus, CodeBlock, FieldRow, modelLabel } from "../ui/Record";
 import { PageScroll } from "../ui/ScrollArea";
 import { Surface } from "../ui/Surface";
@@ -90,20 +91,83 @@ function CallFields(props: { call: CallRecord }) {
   );
 }
 
-export function CallDetails(props: { callId: string; onBack: () => void }) {
+export function CallDetails(props: {
+  callId: string;
+  preview?: CallRecord | null;
+  onBack: () => void;
+}) {
   const { calls } = useAppServices();
   const state = resource(() => calls.detail(props.callId));
-  const reveal = createDrillReveal();
   const detail = () => state();
+  const summaryCall = () => detail()?.call ?? props.preview ?? null;
   const request = () => detail()?.request;
   const chunks = () => detail()?.chunks ?? [];
   const response = () => chunks().map((chunk) => chunk.data).join("");
   const responseBytes = () => chunks().reduce((total, chunk) => total + chunk.byteCount, 0);
 
+  const shellMotion = createMotion({
+    enter: reduceMotion()
+      ? {
+          keyframes: [{ opacity: 0 }, { opacity: 1 }],
+          duration: motion.reducedFadeDuration,
+          easing: "easeOut",
+          ignoreReduceMotion: true,
+        }
+      : {
+          keyframes: {
+            opacity: [
+              { offset: 0, value: 0, easing: "easeOut" },
+              { offset: 0.4, value: 1 },
+              { offset: 1, value: 1 },
+            ],
+            translateX: [
+              { offset: 0, value: 26, easing: continuityEase },
+              { offset: 1, value: 0 },
+            ],
+          },
+          duration: 300,
+        },
+  });
+
+  const bodyMotion = createMotion({
+    enter: reduceMotion()
+      ? {
+          keyframes: [{ opacity: 0 }, { opacity: 1 }],
+          duration: motion.reducedFadeDuration,
+          easing: "easeOut",
+          ignoreReduceMotion: true,
+        }
+      : {
+          keyframes: {
+            opacity: [
+              { offset: 0, value: 0 },
+              { offset: 0.45, value: 0, easing: "easeOut" },
+              { offset: 1, value: 1 },
+            ],
+          },
+          duration: 300,
+        },
+  });
+
   return (
-    <View class="min-h-0 flex-1 gap-4">
-      <View class="flex-row items-center gap-2 px-4">
-        <Button label={t("common.back")} onPress={props.onBack} />
+    <View class="min-h-0 flex-1 gap-4 bg-background" style={shellMotion.style}>
+      <View class="flex-row items-center justify-between gap-3 px-4">
+        <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
+          <Button size="sm" accessibilityLabel={t("common.back")} onPress={props.onBack}>
+            <Icon name="arrowLeft" size="xs" tone="foreground" />
+            <Text class="text-xs font-medium text-foreground">{t("common.back")}</Text>
+          </Button>
+          <If when={summaryCall()}>
+            {(call) => (
+              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                <Text class="min-w-0 truncate text-sm font-semibold text-foreground">
+                  {call().displayName}
+                </Text>
+                <CallStatus status={call().status} />
+              </View>
+            )}
+          </If>
+        </View>
       </View>
       <If when={state.error()}>
         <Surface class="mx-4 gap-2 p-4">
@@ -125,7 +189,7 @@ export function CallDetails(props: { callId: string; onBack: () => void }) {
       <If when={detail()}>
         {(current) => (
           <PageScroll contentClass="gap-4">
-            <View class="gap-4" style={reveal.style}>
+            <View class="gap-4" style={bodyMotion.style}>
               <CallFields call={current().call} />
               <Surface class="gap-3 p-4">
                 <Text role="header" class="text-sm font-semibold text-foreground">{t("calls.detail.request")}</Text>

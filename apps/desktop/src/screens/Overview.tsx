@@ -1,4 +1,4 @@
-import { cleanup, effect, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { cleanup, createMotion, effect, reduceMotion, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import { Arc, Bar, Cell, Grid, Plot, PlotAxis } from "nsh/base/plot";
 import { t } from "nsh/i18n";
 import type {
@@ -16,7 +16,7 @@ import { Popover } from "../ui/Popover";
 import { PageScroll } from "../ui/ScrollArea";
 import { Surface } from "../ui/Surface";
 import { InfoTip } from "../ui/Tooltip";
-import { createPageReveal } from "../ui/motion";
+import { continuityEase, motion } from "../ui/motion";
 import { SnapshotSync } from "./callSync";
 import { useAppServices } from "./services";
 import {
@@ -243,8 +243,13 @@ function TokenChart(props: {
                 }
               : undefined
           }
-          appearGeneration={props.rows.length}
-          motion={{ appear: { duration: 450, easing: "easeOut" }, enter: { duration: 120 }, exit: { duration: 160 } }}
+          appearGeneration={1}
+          motion={{
+            appear: { duration: 400, easing: continuityEase },
+            update: { duration: 320, easing: continuityEase },
+            enter: { duration: 120 },
+            exit: { duration: 160 },
+          }}
           crossLineClass="h-full w-full bg-foreground/5"
           tooltipPlacement="pointer"
           tooltipOffset={10}
@@ -324,8 +329,11 @@ function CacheGauge(props: { rate: number | null; generation: number }) {
       <Plot
         data={[{ n: 1 }]}
         interactive={false}
-        appearGeneration={props.generation}
-        motion={{ appear: { duration: 500, easing: "easeOut" }, update: { duration: 360, easing: "easeOut" } }}
+        appearGeneration={1}
+        motion={{
+          appear: { duration: 420, easing: continuityEase },
+          update: { duration: 320, easing: continuityEase },
+        }}
         class="size-36"
       >
         <Arc
@@ -370,6 +378,31 @@ function MetricCard(props: {
   divider?: boolean;
   children?: JSX.Element;
 }) {
+  const valueMotion = createMotion();
+  let lastValue: string | undefined;
+  effect(() => {
+    const next = props.value;
+    if (lastValue !== undefined && next !== undefined && next !== lastValue) {
+      if (reduceMotion()) {
+        void valueMotion.play({
+          keyframes: [{ opacity: 0.45 }, { opacity: 1 }],
+          duration: motion.reducedFadeDuration,
+          easing: "easeOut",
+          ignoreReduceMotion: true,
+        });
+      } else {
+        void valueMotion.play({
+          keyframes: [
+            { opacity: 0.55, scale: 0.96, translateY: 3 },
+            { opacity: 1, scale: 1, translateY: 0 },
+          ],
+          duration: 220,
+          easing: continuityEase,
+        });
+      }
+    }
+    lastValue = next;
+  });
   return (
     <View
       class={`min-w-40 min-h-[7.25rem] flex-1 justify-between gap-2.5 p-4 ${
@@ -387,7 +420,7 @@ function MetricCard(props: {
         {props.children}
       </If>
       <If when={!props.children}>
-        <View class="gap-1">
+        <View class="gap-1" style={valueMotion.style}>
           <Text class="text-2xl font-semibold tabular-nums text-foreground">{props.value ?? ""}</Text>
           <Text class="text-xs tabular-nums text-muted-foreground">{props.secondary ?? ""}</Text>
         </View>
@@ -462,8 +495,13 @@ function CalendarChart(props: { calendar: ContributionCalendarData; generation: 
               }
             : undefined
         }
-        appearGeneration={props.generation}
-        motion={{ appear: { duration: 360, easing: "easeOut" }, enter: { duration: 120 }, exit: { duration: 160 } }}
+        appearGeneration={1}
+        motion={{
+          appear: { duration: 360, easing: continuityEase },
+          update: { duration: 280, easing: continuityEase },
+          enter: { duration: 120 },
+          exit: { duration: 160 },
+        }}
         tooltipPlacement="pointer"
         tooltipOffset={10}
         tooltipContent={
@@ -519,7 +557,6 @@ export function Overview() {
   let initialized = false;
   const sync = new SnapshotSync();
   const yearSync = new SnapshotSync();
-  const reveal = createPageReveal();
   void providersCatalog.snapshot().then((snapshot) => {
     if (active) providers.set(snapshot);
   }).catch(() => undefined);
@@ -668,7 +705,7 @@ export function Overview() {
 
   return (
     <PageScroll contentClass="gap-3" bottomClass="pb-4">
-      <View class="flex-row flex-wrap items-center justify-between gap-2" style={reveal.style}>
+      <View class="flex-row flex-wrap items-center justify-between gap-2">
         <View class="flex-row flex-wrap items-center gap-2">
           <ChoiceGroup
             label={t("overview.range.label")}
@@ -834,7 +871,7 @@ export function Overview() {
         </Surface>
       </If>
       <If when={!readError()}>
-        <View class="gap-3" style={reveal.style}>
+        <View class="gap-3">
           <TokenChart
             rows={rows()}
             granularity={overview().tokenUsageGranularity}

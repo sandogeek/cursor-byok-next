@@ -1,15 +1,34 @@
-import { type JSX } from "nsh";
+import { context, createMotion, effect, signal, View, type JSX } from "nsh";
 import {
   ContextMenu as BaseContextMenu,
   Menu as BaseMenu,
   MenuItem as BaseMenuItem,
   MenuSeparator as BaseMenuSeparator,
 } from "nsh/base";
-import { colorMotion, popupEndingClass, popupMotion, popupStartingClass } from "./motion";
+import { colorMotion, playPopupItemStagger, popupEndingClass, popupMotion, popupStartingClass } from "./motion";
 import { hostOverlayBindings } from "./overlay";
 
-const menuPopupClass = `min-w-44 rounded-(--radius) border border-border bg-popover p-1 shadow-lg ${popupMotion}`;
+const menuPopupClass = `origin-top-left min-w-44 rounded-(--radius) border border-border bg-popover p-1 shadow-lg ${popupMotion}`;
 const menuItemClass = `rounded-(--radius) px-3 py-1.5 text-sm text-popover-foreground ${colorMotion} hover:bg-muted active:bg-muted disabled:opacity-45`;
+
+interface MenuStaggerContextValue {
+  openTick: () => number;
+  nextIndex: () => number;
+}
+
+const MenuStaggerContext = context<MenuStaggerContextValue | null>(null);
+
+function createMenuStagger() {
+  const openTick = signal(0);
+  let count = 0;
+  return {
+    open: () => openTick.update((n) => n + 1),
+    context: {
+      openTick: () => openTick(),
+      nextIndex: () => count++,
+    },
+  };
+}
 
 export function Menu(props: {
   trigger: JSX.Element;
@@ -17,19 +36,25 @@ export function Menu(props: {
   offset?: number;
 }) {
   const overlay = hostOverlayBindings();
+  const stagger = createMenuStagger();
   return (
-    <BaseMenu
-      offset={props.offset ?? 4}
-      popupClass={menuPopupClass}
-      popupStartingClass={popupStartingClass}
-      popupEndingClass={popupEndingClass}
-      backdropClass="bg-black/40"
-      onOpen={overlay.onOpen}
-      onClose={overlay.onClose}
-      trigger={props.trigger}
-    >
-      {props.children}
-    </BaseMenu>
+    <MenuStaggerContext.Provider value={stagger.context}>
+      <BaseMenu
+        offset={props.offset ?? 4}
+        popupClass={menuPopupClass}
+        popupStartingClass={popupStartingClass}
+        popupEndingClass={popupEndingClass}
+        backdropClass="bg-black/40"
+        onOpen={() => {
+          overlay.onOpen();
+          stagger.open();
+        }}
+        onClose={overlay.onClose}
+        trigger={props.trigger}
+      >
+        {props.children}
+      </BaseMenu>
+    </MenuStaggerContext.Provider>
   );
 }
 
@@ -39,9 +64,20 @@ export function MenuItem(props: {
   tooltip?: string;
   onSelect?: () => void;
 }) {
+  const stagger = MenuStaggerContext();
+  const index = stagger ? stagger.nextIndex() : -1;
+  const reveal = createMotion();
+  effect(() => {
+    const tick = stagger?.openTick() ?? 0;
+    if (tick > 0 && index >= 0) {
+      playPopupItemStagger(reveal, index);
+    }
+  });
   return (
     <BaseMenuItem disabled={props.disabled} tooltip={props.tooltip} onSelect={props.onSelect} class={menuItemClass}>
-      {props.children}
+      <View class="flex-row items-center" style={reveal.style}>
+        {props.children}
+      </View>
     </BaseMenuItem>
   );
 }
@@ -61,19 +97,25 @@ export function ContextMenu(props: {
   children?: JSX.Element;
 }) {
   const overlay = hostOverlayBindings();
+  const stagger = createMenuStagger();
   return (
-    <BaseContextMenu
-      offset={2}
-      disabled={props.disabled}
-      popupClass={menuPopupClass}
-      popupStartingClass={popupStartingClass}
-      popupEndingClass={popupEndingClass}
-      backdropClass="bg-black/40"
-      onOpen={overlay.onOpen}
-      onClose={overlay.onClose}
-      trigger={props.trigger}
-    >
-      {props.children}
-    </BaseContextMenu>
+    <MenuStaggerContext.Provider value={stagger.context}>
+      <BaseContextMenu
+        offset={2}
+        disabled={props.disabled}
+        popupClass={menuPopupClass}
+        popupStartingClass={popupStartingClass}
+        popupEndingClass={popupEndingClass}
+        backdropClass="bg-black/40"
+        onOpen={() => {
+          overlay.onOpen();
+          stagger.open();
+        }}
+        onClose={overlay.onClose}
+        trigger={props.trigger}
+      >
+        {props.children}
+      </BaseContextMenu>
+    </MenuStaggerContext.Provider>
   );
 }

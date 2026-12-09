@@ -1,6 +1,6 @@
 import { type JSX } from "nsh";
 import { Popover as BasePopover } from "nsh/base";
-import { popoverEndingClass, popoverMotion, popoverStartingClass } from "./motion";
+import { popoverMotion, popupOriginClass, popupSlideClass } from "./motion";
 import { hostOverlayBindings } from "./overlay";
 
 /**
@@ -16,19 +16,21 @@ export function Popover(props: {
   onOpenChange?: (open: boolean) => void;
 }) {
   const overlay = hostOverlayBindings();
+  const placement = () => props.placement ?? "bottom";
+  const align = () => props.align ?? "end";
   return (
     <BasePopover
       open={props.open}
-      placement={props.placement ?? "bottom"}
-      align={props.align ?? "end"}
+      placement={placement()}
+      align={align()}
       offset={props.offset ?? 6}
       onOpen={overlay.onOpen}
       onClose={overlay.onClose}
       onOpenChange={({ open }) => props.onOpenChange?.(open)}
       trigger={props.trigger}
-      popupClass={`min-w-72 max-w-sm rounded-(--radius-lg) border border-border bg-popover p-3 shadow-lg ${popoverMotion}`}
-      popupStartingClass={popoverStartingClass}
-      popupEndingClass={popoverEndingClass}
+      popupClass={`min-w-72 max-w-sm rounded-(--radius-lg) border border-border bg-popover p-3 shadow-lg ${popupOriginClass(placement(), align())} ${popoverMotion}`}
+      popupStartingClass={popupSlideClass(placement())}
+      popupEndingClass={popupSlideClass(placement(), true)}
     >
       {props.children}
     </BasePopover>

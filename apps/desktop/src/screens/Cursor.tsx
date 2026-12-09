@@ -1,11 +1,13 @@
-import { cleanup, computed, effect, platform, Scroll, signal, Text, token, View } from "nsh";
+import { cleanup, computed, createMotion, effect, platform, reduceMotion, Scroll, signal, Text, token, View } from "nsh";
 import { Tabs as BaseTabs } from "nsh/base";
 import { Application, Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
+import type { CallRecord } from "cursor-byok-next/native";
 import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
+import { continuityEase, motion, playDirectionalReveal } from "../ui/motion";
 import { NavigationGroup, NavigationItem, NotificationDot, Surface } from "../ui/Surface";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
@@ -36,7 +38,8 @@ import {
 
 export type { CursorTakeover, DesktopPreferences, ImageGenPreferences, ModelPreferences, WebToolsPreferences };
 
-type Page = "overview" | "providers" | "calls" | "settings";
+type Page = "overview" | "calls" | "providers" | "settings";
+const PAGE_ORDER: readonly Page[] = ["overview", "calls", "providers", "settings"];
 
 export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; imageGen?: ImageGenPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
@@ -126,9 +129,70 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   }
   const page = signal<Page>("providers");
   const selectedCall = signal<string | null>(null);
+  const selectedCallPreview = signal<CallRecord | null>(null);
   const selectedProviderId = signal<string | null>(null);
   const addProviderOpen = signal(false);
   const providersRefresh = signal(0);
+  const titleMotion = createMotion();
+  const actionsMotion = createMotion();
+  const pageMotion = createMotion();
+  const callsListMotion = createMotion();
+
+  const openCallDetail = (callId: string, preview?: CallRecord) => {
+    selectedCallPreview.set(preview ?? null);
+    selectedCall.set(callId);
+    if (reduceMotion()) {
+      void callsListMotion.play({
+        keyframes: [{ opacity: 1 }, { opacity: 0 }],
+        duration: motion.reducedFadeDuration,
+        easing: "easeOut",
+        ignoreReduceMotion: true,
+      });
+    } else {
+      void callsListMotion.play({
+        keyframes: {
+          opacity: [
+            { offset: 0, value: 1, easing: "easeOut" },
+            { offset: 0.35, value: 0 },
+            { offset: 1, value: 0 },
+          ],
+          translateX: [
+            { offset: 0, value: 0, easing: continuityEase },
+            { offset: 1, value: -18 },
+          ],
+        },
+        duration: 280,
+      });
+    }
+  };
+
+  const closeCallDetail = () => {
+    if (selectedCall() === null) return;
+    selectedCall.set(null);
+    selectedCallPreview.set(null);
+    if (reduceMotion()) {
+      void callsListMotion.play({
+        keyframes: [{ opacity: 0 }, { opacity: 1 }],
+        duration: motion.reducedFadeDuration,
+        easing: "easeOut",
+        ignoreReduceMotion: true,
+      });
+    } else {
+      void callsListMotion.play({
+        keyframes: {
+          opacity: [
+            { offset: 0, value: 0, easing: "easeOut" },
+            { offset: 1, value: 1 },
+          ],
+          translateX: [
+            { offset: 0, value: -18, easing: continuityEase },
+            { offset: 1, value: 0 },
+          ],
+        },
+        duration: 240,
+      });
+    }
+  };
   const takeoverController = createTakeoverController(props.takeover);
   const services = {
     takeover: props.takeover,
@@ -146,6 +210,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       : page() === "settings" ? t("nav.systemSettings")
         : t("nav.providers");
   const go = (next: Page) => {
+    const prev = page();
     if (next !== "providers") {
       selectedProviderId.set(null);
       addProviderOpen.set(false);
@@ -154,6 +219,26 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       acknowledgeCurrentUpdate();
     }
     page.set(next);
+    if (next !== prev) {
+      const direction = PAGE_ORDER.indexOf(next) > PAGE_ORDER.indexOf(prev) ? 1 : -1;
+      playDirectionalReveal(titleMotion, {
+        axis: "y",
+        direction,
+        distance: motion.headerTitleDistance,
+      });
+      playDirectionalReveal(pageMotion, {
+        axis: "y",
+        direction,
+        distance: motion.pageShiftDistance,
+      });
+      if (next === "providers") {
+        playDirectionalReveal(actionsMotion, {
+          axis: "y",
+          direction,
+          distance: motion.headerTitleDistance,
+        });
+      }
+    }
   };
 
   effect(() => {
@@ -171,9 +256,16 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       : base;
   };
 
+  const takeoverExpanded = () => takeoverController.dialog() === "detail";
+
   return (
     <AppServicesContext.Provider value={services}>
-      <View class="flex-1 flex-row bg-background">
+      <View class="flex-1 bg-background">
+        <View
+          class={`flex-1 flex-row bg-background transition duration-300 ease-continuity motion-reduce:transition-none ${
+            takeoverExpanded() ? "scale-[0.94] opacity-70 motion-reduce:scale-100" : "scale-100 opacity-100"
+          }`}
+        >
       <Surface variant="sidebar" class="w-60 shrink-0 flex-col self-stretch pt-[env(safe-area-inset-top)]">
         {/* The system title bar is hidden: macOS's traffic lights float over the
             sidebar's top left, so the strip keeps their height free and drags
@@ -202,7 +294,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
               icon="list"
               selected={page() === "calls"}
               onPress={() => {
-                selectedCall.set(null);
+                closeCallDetail();
                 go("calls");
               }}
             />
@@ -244,9 +336,11 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
           class={`flex-row items-center justify-between gap-4 px-5 pb-3 ${titleBar().right > 0 ? "min-h-11 pt-1" : "min-h-14 pt-3.5"}`}
           desktop={{ windowDrag: titleBar().right === 0 }}
         >
-          <Text role="header" class="text-xl font-semibold text-foreground">{title()}</Text>
+          <View style={titleMotion.style}>
+            <Text role="header" class="text-xl font-semibold text-foreground">{title()}</Text>
+          </View>
           <If when={page() === "providers"}>
-            <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
+            <View class="flex-row items-center gap-2" style={actionsMotion.style} desktop={{ windowDrag: false }}>
               <Button
                 size="sm"
                 accessibilityLabel={t("providers.add.open")}
@@ -267,35 +361,52 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
           </If>
         </View>
 
-        <If when={page() === "overview"}>
-          <Overview />
-        </If>
-        <If when={page() === "settings"}>
-          <SystemSettings />
-        </If>
-        <If when={page() === "calls" && selectedCall() === null}>
-          <Calls onOpen={(callId) => selectedCall.set(callId)} />
-        </If>
-        <If when={page() === "calls" && selectedCall() !== null}>
-          <CallDetails
-            callId={selectedCall() ?? ""}
-            onBack={() => selectedCall.set(null)}
-          />
-        </If>
-        <If when={page() === "providers"}>
-          <Providers
-            selectedId={selectedProviderId}
-            onSelectId={(id) => selectedProviderId.set(id)}
-            addOpen={addProviderOpen}
-            onAddOpenChange={(open) => addProviderOpen.set(open)}
-            refreshTick={providersRefresh}
-          />
-        </If>
+        <View class="min-h-0 flex-1" style={pageMotion.style}>
+          <If when={page() === "overview"}>
+            <Overview />
+          </If>
+          <If when={page() === "settings"}>
+            <SystemSettings />
+          </If>
+          <If when={page() === "calls"}>
+            <View class="relative min-h-0 flex-1">
+              <View
+                class="min-h-0 flex-1"
+                accessibilityElementsHidden={selectedCall() !== null}
+                style={{
+                  ...callsListMotion.style,
+                  pointerEvents: selectedCall() !== null ? "none" : "auto",
+                }}
+              >
+                <Calls onOpen={openCallDetail} />
+              </View>
+              <If when={selectedCall() !== null}>
+                <View class="absolute inset-0">
+                  <CallDetails
+                    callId={selectedCall() ?? ""}
+                    preview={selectedCallPreview()}
+                    onBack={closeCallDetail}
+                  />
+                </View>
+              </If>
+            </View>
+          </If>
+          <If when={page() === "providers"}>
+            <Providers
+              selectedId={selectedProviderId}
+              onSelectId={(id) => selectedProviderId.set(id)}
+              addOpen={addProviderOpen}
+              onAddOpenChange={(open) => addProviderOpen.set(open)}
+              refreshTick={providersRefresh}
+            />
+          </If>
+        </View>
+        </View>
       </View>
 
       <TakeoverDialog onOpenSettings={() => go("settings")} />
       <UpdateDialog />
-    </View>
+      </View>
     </AppServicesContext.Provider>
   );
 }

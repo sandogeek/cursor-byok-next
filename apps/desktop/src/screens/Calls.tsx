@@ -2,7 +2,6 @@ import { List, cleanup, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { CallDetail, CallRecord, CallsSnapshot, Overview } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
-import { createPageReveal } from "../ui/motion";
 import { CallStatus, RowButton } from "../ui/Record";
 import { Surface } from "../ui/Surface";
 import { SnapshotSync } from "./callSync";
@@ -44,7 +43,7 @@ function formatCount(value: number | undefined) {
   return value == null ? t("calls.none") : String(value);
 }
 
-export function Calls(props: { onOpen: (callId: string) => void }) {
+export function Calls(props: { onOpen: (callId: string, preview?: CallRecord) => void }) {
   const { calls: callLog } = useAppServices();
   const state = signal(emptySnapshot);
   const loading = signal(true);
@@ -53,7 +52,6 @@ export function Calls(props: { onOpen: (callId: string) => void }) {
   const sync = new SnapshotSync();
   let refreshing = false;
   let initialized = false;
-  const reveal = createPageReveal();
   const calls = () => state().calls;
 
   const refresh = () => {
@@ -92,7 +90,7 @@ export function Calls(props: { onOpen: (callId: string) => void }) {
         </Surface>
       </If>
       <If when={!readError()}>
-        <View class="min-h-0 flex-1 gap-4" style={reveal.style}>
+        <View class="min-h-0 flex-1 gap-4">
           <Surface class="min-h-0 flex-1 gap-2 overflow-hidden pt-4">
             <View class="flex-row items-center gap-2 px-7">
               <Text class="w-24 shrink-0 text-xs text-muted-foreground">{t("calls.columns.status")}</Text>
@@ -114,7 +112,7 @@ export function Calls(props: { onOpen: (callId: string) => void }) {
                 {(call) => (
                   <RowButton
                     accessibilityLabel={t("calls.viewNamed", { name: call().displayName })}
-                    onPress={() => props.onOpen(call().callId)}
+                    onPress={() => props.onOpen(call().callId, call())}
                   >
                     <View class="w-24 shrink-0 flex-row items-center">
                       <CallStatus status={call().status} />

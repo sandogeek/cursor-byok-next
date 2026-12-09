@@ -1,6 +1,16 @@
-import { effect, LayoutAnimation, reduceMotion, signal, Text, View } from "nsh";
+import {
+  Animated,
+  cleanup,
+  createAnimatedValue,
+  effect,
+  reduceMotion,
+  signal,
+  Text,
+  View,
+  type CompositeAnimation,
+} from "nsh";
 import { Radio, RadioGroup } from "nsh/base";
-import { colorMotion, motion } from "./motion";
+import { colorMotion, continuityEase, motion } from "./motion";
 
 interface Frame {
   x: number;
@@ -26,27 +36,135 @@ export function ChoiceGroup(props: {
 }) {
   const frames = new Map<string, Frame>();
   const indicator = signal<Frame | null>(null);
+  const tx = createAnimatedValue(0);
+  const ty = createAnimatedValue(0);
+  const scaleX = createAnimatedValue(1);
+  const scaleY = createAnimatedValue(1);
+  const opacity = createAnimatedValue(0);
+  let visible = false;
+  let activeAnim: CompositeAnimation | null = null;
+
+  const stopAnim = () => {
+    activeAnim?.stop();
+    activeAnim = null;
+  };
+
+  cleanup(stopAnim);
+
+  const snapTo = (frame: Frame, nextOpacity: number) => {
+    stopAnim();
+    tx.set(frame.x);
+    ty.set(frame.y);
+    scaleX.set(1);
+    scaleY.set(1);
+    opacity.set(nextOpacity);
+  };
+
   const syncIndicator = (animate: boolean) => {
     const next = frames.get(props.value);
-    if (!next) return;
     const prev = indicator();
-    if (
-      prev &&
+
+    if (!next) {
+      if (visible) {
+        visible = false;
+        stopAnim();
+        if (animate) {
+          activeAnim = Animated.timing(opacity, {
+            toValue: 0,
+            duration: motion.reducedFadeDuration,
+            easing: "easeOut",
+          });
+          activeAnim.start();
+        } else {
+          opacity.set(0);
+        }
+      }
+      return;
+    }
+
+    const sameFrame =
+      prev !== null &&
       prev.x === next.x &&
       prev.y === next.y &&
       prev.width === next.width &&
-      prev.height === next.height
-    ) {
+      prev.height === next.height;
+
+    if (sameFrame && visible) return;
+
+    indicator.set(next);
+
+    if (!animate || !prev || !visible) {
+      visible = true;
+      if (animate && !prev) {
+        snapTo(next, 1);
+      } else if (animate) {
+        // Re-appearing from an unselected state (e.g. custom -> preset): snap position, fade in.
+        snapTo(next, 0);
+        activeAnim = Animated.timing(opacity, {
+          toValue: 1,
+          duration: motion.reducedFadeDuration,
+          easing: "easeOut",
+        });
+        activeAnim.start();
+      } else {
+        snapTo(next, 1);
+      }
       return;
     }
-    if (animate && prev && !reduceMotion()) {
-      LayoutAnimation.configureNext({
-        duration: motion.slideDuration,
-        update: { type: "easeInEaseOut" },
+
+    if (reduceMotion()) {
+      snapTo(next, 0.55);
+      activeAnim = Animated.timing(opacity, {
+        toValue: 1,
+        duration: motion.reducedFadeDuration,
+        easing: "easeOut",
       });
+      activeAnim.start();
+      return;
     }
-    indicator.set(next);
+
+    stopAnim();
+    opacity.set(1);
+    const initialScaleX = next.width > 0 ? prev.width / next.width : 1;
+    const sameRow = Math.abs(next.y - prev.y) < 4;
+    const horizontalMove = Math.abs(next.x - prev.x) > 2;
+    const stretchX =
+      sameRow && horizontalMove
+        ? Math.min(Math.max(initialScaleX, 1) * 1.1, 1.22)
+        : Math.max(initialScaleX, 1);
+    const compressY = sameRow && horizontalMove ? 0.85 : 0.9;
+
+    activeAnim = Animated.parallel([
+      Animated.timing(tx, {
+        toValue: next.x,
+        duration: motion.capsuleDuration,
+        easing: continuityEase,
+      }),
+      Animated.timing(ty, {
+        toValue: next.y,
+        duration: motion.capsuleDuration,
+        easing: continuityEase,
+      }),
+      Animated.keyframes(scaleX, {
+        duration: motion.capsuleDuration,
+        keyframes: [
+          { offset: 0, value: initialScaleX, easing: continuityEase },
+          { offset: 0.42, value: stretchX, easing: "easeOut" },
+          { offset: 1, value: 1 },
+        ],
+      }),
+      Animated.keyframes(scaleY, {
+        duration: motion.capsuleDuration,
+        keyframes: [
+          { offset: 0, value: 1, easing: "easeOut" },
+          { offset: 0.42, value: compressY, easing: "easeInOut" },
+          { offset: 1, value: 1 },
+        ],
+      }),
+    ]);
+    activeAnim.start();
   };
+
   effect(() => {
     void props.value;
     syncIndicator(true);
@@ -61,13 +179,19 @@ export function ChoiceGroup(props: {
         <If when={indicator()}>
           {(frame) => (
             <View
-              class="absolute rounded-(--radius) border border-segment-selected-border/50 bg-segment-selected shadow-sm"
+              class="absolute left-0 top-0 rounded-(--radius) border border-segment-selected-border/50 bg-segment-selected shadow-sm"
               style={{
                 pointerEvents: "none",
-                left: frame().x,
-                top: frame().y,
                 width: frame().width,
                 height: frame().height,
+                opacity,
+                transformOrigin: "left center",
+                transform: [
+                  { translateX: tx },
+                  { translateY: ty },
+                  { scaleX },
+                  { scaleY },
+                ],
               }}
             />
           )}

@@ -15,7 +15,8 @@ import type {
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { GroupHeading } from "../ui/GroupHeading";
-import { Dialog } from "../ui/Dialog";
+import { Dialog, type DialogOrigin } from "../ui/Dialog";
+import { configureReflowLayout } from "../ui/motion";
 import { DirInput, Field, FieldInput, SearchField } from "../ui/Field";
 import { InspectorRow } from "../ui/FormRow";
 import { Icon } from "../ui/Icon";
@@ -1179,7 +1180,10 @@ export function ProviderDetail(props: {
                       size="sm"
                       label={t("providers.models.expand", { n: String(hiddenModelCount()) })}
                       testID="provider-models-expand"
-                      onPress={() => showAllModels.set(true)}
+                      onPress={() => {
+                        configureReflowLayout();
+                        showAllModels.set(true);
+                      }}
                     />
                   </View>
                 </If>
@@ -1190,7 +1194,10 @@ export function ProviderDetail(props: {
                       size="sm"
                       label={t("providers.models.collapse")}
                       testID="provider-models-collapse"
-                      onPress={() => showAllModels.set(false)}
+                      onPress={() => {
+                        configureReflowLayout();
+                        showAllModels.set(false);
+                      }}
                     />
                   </View>
                 </If>
@@ -1312,7 +1319,10 @@ export function ProviderDetail(props: {
             placeholder={t("providers.models.fetchDialog.search")}
             accessibilityLabel={t("providers.models.fetchDialog.search")}
             testID="provider-fetch-search"
-            onChange={(value) => fetchSearch.set(value)}
+            onChange={(value) => {
+              configureReflowLayout(220);
+              fetchSearch.set(value);
+            }}
           />
           <Scroll class="max-h-80 rounded-(--radius) border border-border" contentClass="py-1 pl-1 pr-3">
             <If when={filteredFetched().length === 0}>
@@ -1484,6 +1494,7 @@ export function ProviderDetail(props: {
  */
 export function ProviderDetailDialog(props: {
   open: boolean;
+  origin?: DialogOrigin | null;
   provider: () => CustomProviderView | null;
   masked: () => boolean;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
@@ -1506,6 +1517,7 @@ export function ProviderDetailDialog(props: {
   return (
     <Dialog
       open={props.open}
+      origin={props.origin}
       title={t("providers.detail.title")}
       size="sheet"
       cancelLabel={t("common.close")}

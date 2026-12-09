@@ -12,7 +12,8 @@ import { LetterMark } from "../ui/LetterMark";
 import { PageScroll } from "../ui/ScrollArea";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
-import { colorMotion, createPageReveal } from "../ui/motion";
+import { colorMotion, configureReflowLayout } from "../ui/motion";
+import type { DialogOrigin } from "../ui/Dialog";
 import {
   ProviderDetailDialog,
   protocolTitle,
@@ -34,6 +35,7 @@ function ProviderRow(props: {
   masked: () => boolean;
   busy: () => boolean;
   first: () => boolean;
+  onMeasure?: (bounds: { x: number; y: number; width: number; height: number }) => void;
   onOpen: () => void;
   onToggle: (enabled: boolean) => void;
 }) {
@@ -75,6 +77,14 @@ function ProviderRow(props: {
   return (
     <View
       class={`relative ${props.first() ? "" : "border-t border-border/55"}`}
+      onLayout={({ bounds }) => {
+        props.onMeasure?.({
+          x: bounds.origin.x,
+          y: bounds.origin.y,
+          width: bounds.size.width,
+          height: bounds.size.height,
+        });
+      }}
     >
       <BaseButton
         accessibilityLabel={p().name}
@@ -148,8 +158,28 @@ export function Providers(props: {
   const disabledExpanded = signal(true);
   const busy = signal(false);
   const actionError = signal<string | null>(null);
+  const selectedOrigin = signal<DialogOrigin | null>(null);
+  const rowFrames = new Map<string, { x: number; y: number; width: number; height: number }>();
+  let containerHeight = 640;
 
-  const reveal = createPageReveal();
+  const originForProvider = (id: string): DialogOrigin => {
+    const frame = rowFrames.get(id);
+    const dy = frame
+      ? Math.max(-220, Math.min(220, frame.y + frame.height / 2 + 110 - containerHeight / 2))
+      : -40;
+    const scaleX = frame && frame.width > 0 ? Math.max(0.76, Math.min(0.94, frame.width / 860)) : 0.86;
+    return {
+      dx: 110,
+      dy,
+      scaleX,
+      scaleY: 0.36,
+    };
+  };
+
+  const openProvider = (id: string) => {
+    selectedOrigin.set(originForProvider(id));
+    props.onSelectId(id);
+  };
 
   let lastTick = props.refreshTick?.() ?? 0;
   effect(() => {
@@ -224,7 +254,9 @@ export function Providers(props: {
     busy.set(true);
     actionError.set(null);
     try {
-      applySnapshot(await catalog.setProviderEnabled(providerId, enabled));
+      const next = await catalog.setProviderEnabled(providerId, enabled);
+      configureReflowLayout();
+      applySnapshot(next);
     } catch (cause) {
       actionError.set(errorText(cause));
     } finally {
@@ -233,7 +265,12 @@ export function Providers(props: {
   };
 
   return (
-    <View class="min-h-0 flex-1">
+    <View
+      class="min-h-0 flex-1"
+      onLayout={({ bounds }) => {
+        if (bounds.size.height > 0) containerHeight = bounds.size.height;
+      }}
+    >
       <PageScroll contentClass="grow gap-4 px-5">
         <TakeoverBanner />
 
@@ -271,7 +308,6 @@ export function Providers(props: {
           <If when={current().providers.length === 0 && (!state.loading() || hasLoaded())}>
             <View
               class="min-h-64 flex-1 items-center justify-center gap-3 rounded-(--radius-lg) border border-dashed border-border p-8"
-              style={reveal.style}
             >
               <Text role="header" class="text-base font-semibold text-foreground">
                 {t("providers.empty.title")}
@@ -290,7 +326,7 @@ export function Providers(props: {
           </If>
 
           <If when={current().providers.length > 0}>
-            <View class="gap-4" style={reveal.style}>
+            <View class="gap-4">
               <View class="flex-row items-center justify-between gap-3">
                 <View class="min-w-0 flex-1 max-w-xs">
                   <SearchField
@@ -298,7 +334,10 @@ export function Providers(props: {
                     placeholder={t("providers.search.placeholder")}
                     accessibilityLabel={t("providers.search.placeholder")}
                     testID="providers-search"
-                    onChange={(value) => search.set(value)}
+                    onChange={(value) => {
+                      configureReflowLayout(220);
+                      search.set(value);
+                    }}
                   />
                 </View>
                 <Button
@@ -336,7 +375,8 @@ export function Providers(props: {
                         masked={() => masked()}
                         busy={() => busy()}
                         first={() => activeProviders()[0]?.id === p().id}
-                        onOpen={() => props.onSelectId(p().id)}
+                        onMeasure={(bounds) => rowFrames.set(p().id, bounds)}
+                        onOpen={() => openProvider(p().id)}
                         onToggle={(enabled) => void toggleProvider(p().id, enabled)}
                       />
                     )}
@@ -357,7 +397,8 @@ export function Providers(props: {
                             masked={() => masked()}
                             busy={() => busy()}
                             first={() => disabledProviders()[0]?.id === p().id}
-                            onOpen={() => props.onSelectId(p().id)}
+                            onMeasure={(bounds) => rowFrames.set(p().id, bounds)}
+                            onOpen={() => openProvider(p().id)}
                             onToggle={(enabled) => void toggleProvider(p().id, enabled)}
                           />
                         )}
@@ -395,9 +436,13 @@ export function Providers(props: {
 
       <ProviderDetailDialog
         open={props.selectedId() !== null}
+        origin={selectedOrigin()}
         provider={() => selectedProvider()}
         masked={() => masked()}
-        onSnapshot={applySnapshot}
+        onSnapshot={(next) => {
+          configureReflowLayout();
+          applySnapshot(next);
+        }}
         onClose={() => props.onSelectId(null)}
       />
 
@@ -407,9 +452,10 @@ export function Providers(props: {
         onBusy={(next) => busy.set(next)}
         onCancel={() => props.onAddOpenChange(false)}
         onCreated={(created) => {
+          configureReflowLayout();
           applySnapshot(created.snapshot);
           props.onAddOpenChange(false);
-          props.onSelectId(created.providerId);
+          openProvider(created.providerId);
           busy.set(false);
         }}
       />

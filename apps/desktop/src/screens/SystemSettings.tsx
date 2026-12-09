@@ -1,4 +1,4 @@
-import { appInfo, openUrl, resource, signal, Text, View } from "nsh";
+import { appInfo, createMotion, openUrl, resource, signal, Text, View } from "nsh";
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
@@ -19,7 +19,7 @@ import { SettingGroup, SettingRow } from "../ui/SettingRow";
 import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { Tabs } from "../ui/Tabs";
-import { createPageReveal } from "../ui/motion";
+import { playDirectionalReveal } from "../ui/motion";
 import { chooseLocale, languageItems, localePreference } from "./Language";
 import {
   autoUpdateCheck,
@@ -78,6 +78,7 @@ const initialModels: ModelsState = {
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
 type SettingsCategory = "all" | "general" | "models" | "tools" | "network" | "about";
+const CATEGORY_ORDER: readonly SettingsCategory[] = ["all", "general", "models", "tools", "network", "about"];
 
 const FLASH_MODEL_PATTERN = /(?:^|[^a-z0-9])flash(?:[^a-z0-9]|$)/i;
 
@@ -142,7 +143,19 @@ export function SystemSettings() {
   const capture = captureControls(takeover);
   const captureEnabled = signal(capture?.captureEnabled() ?? false);
   const category = signal<SettingsCategory>("all");
-  const reveal = createPageReveal();
+  const categoryMotion = createMotion();
+  const selectCategory = (next: SettingsCategory) => {
+    const prev = category();
+    if (next === prev) return;
+    category.set(next);
+    const direction = CATEGORY_ORDER.indexOf(next) > CATEGORY_ORDER.indexOf(prev) ? 1 : -1;
+    playDirectionalReveal(categoryMotion, {
+      axis: "x",
+      direction,
+      distance: 16,
+      duration: 240,
+    });
+  };
 
   currentWindow().on("focusChange", ({ focused }) => {
     if (focused && !isDev()) autostart.refetch();
@@ -465,13 +478,13 @@ export function SystemSettings() {
             label={t("settings.categories.label")}
             value={category()}
             items={categoryItems()}
-            onChange={(value) => category.set(value as SettingsCategory)}
+            onChange={(value) => selectCategory(value as SettingsCategory)}
           />
         </View>
       </View>
 
       <PageScroll contentClass="px-5" bottomClass="pb-8">
-        <View class="w-full max-w-[820px] gap-6 pt-4" style={reveal.style}>
+        <View class="w-full max-w-[820px] gap-6 pt-4" style={categoryMotion.style}>
           <If when={showCategory("general")}>
             <SettingGroup label={t("settings.interface.title")} icon="settings">
               <SettingRow title={t("settings.appearance.title")} description={t("settings.appearance.description")}>

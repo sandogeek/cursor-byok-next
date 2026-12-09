@@ -3,7 +3,7 @@ import { Button as BaseButton, Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { HarnessState } from "cursor-byok-next/native";
 import { Button, IconButton } from "../ui/Button";
-import { Dialog } from "../ui/Dialog";
+import { Dialog, type DialogOrigin } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
 import { colorMotion } from "../ui/motion";
 import { copyText } from "../ui/Record";
@@ -359,6 +359,13 @@ export function TakeoverBanner() {
   );
 }
 
+const TAKEOVER_DOCK_ORIGIN: DialogOrigin = {
+  dx: -320,
+  dy: 220,
+  scaleX: 0.52,
+  scaleY: 0.24,
+};
+
 export function TakeoverDialog(props: { onOpenSettings: () => void }) {
   const c = useAppServices().takeoverController;
   const openSettings = () => {
@@ -370,6 +377,7 @@ export function TakeoverDialog(props: { onOpenSettings: () => void }) {
     <>
       <Dialog
         open={c.dialog() === "detail"}
+        origin={TAKEOVER_DOCK_ORIGIN}
         size="lg"
         title={t("takeover.dialog.detail.title")}
         cancelLabel={t("common.close")}

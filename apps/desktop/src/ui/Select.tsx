@@ -1,7 +1,7 @@
 import { Text, View, createMotion, effect, reduceMotion, signal } from "nsh";
 import { Select, type SelectEntry, type SelectItem } from "nsh/base";
 import { Icon } from "./Icon";
-import { colorMotion, motion, popupEndingClass, popupMotion, popupStartingClass } from "./motion";
+import { colorMotion, motion, playPopupItemStagger, popupEndingClass, popupMotion, popupStartingClass } from "./motion";
 import { hostOverlayBindings } from "./overlay";
 
 /**
@@ -27,6 +27,7 @@ export function SelectField(props: {
   const title = () => props.items.find((item) => item.value === props.value)?.title ?? props.value;
   const overlay = hostOverlayBindings();
   const open = signal(false);
+  const openTick = signal(0);
   const marquee = createMotion();
   let viewportWidth = 0;
   let runWidth = 0;
@@ -73,16 +74,23 @@ export function SelectField(props: {
     syncMarquee();
   });
 
-  const renderItem = (entry: SelectEntry) => (
-    <View class="min-w-0 flex-row items-center gap-2">
-      <View class="w-3.5 shrink-0 items-center justify-center opacity-0 transition-opacity duration-120 ease-out motion-reduce:transition-none group-selected:opacity-100">
-        <Icon name="check" size="xs" tone="primary" />
+  const renderItem = (entry: SelectEntry) => {
+    const index = props.items.findIndex((item) => item.value === entry.value);
+    const reveal = createMotion();
+    if (openTick() > 0 && index >= 0 && index < 8) {
+      playPopupItemStagger(reveal, index);
+    }
+    return (
+      <View class="min-w-0 flex-row items-center gap-2" style={reveal.style}>
+        <View class="w-3.5 shrink-0 items-center justify-center opacity-0 transition-opacity duration-120 ease-out motion-reduce:transition-none group-selected:opacity-100">
+          <Icon name="check" size="xs" tone="primary" />
+        </View>
+        <Text class="min-w-0 flex-1 truncate text-xs text-popover-foreground group-selected:font-medium group-selected:text-primary">
+          {entry.title}
+        </Text>
       </View>
-      <Text class="min-w-0 flex-1 truncate text-xs text-popover-foreground group-selected:font-medium group-selected:text-primary">
-        {entry.title}
-      </Text>
-    </View>
-  );
+    );
+  };
 
   return (
     <View class="min-w-0 w-full gap-1.5">
@@ -99,7 +107,10 @@ export function SelectField(props: {
         cover={false}
         offset={4}
         margin={8}
-        onOpenChange={({ open: next }) => open.set(next)}
+        onOpenChange={({ open: next }) => {
+          open.set(next);
+          if (next) openTick.update((n) => n + 1);
+        }}
         onOpen={overlay.onOpen}
         onClose={overlay.onClose}
         onChange={({ value }) => props.onChange(value ?? "")}
@@ -140,7 +151,7 @@ export function SelectField(props: {
             </View>
           </View>
         }
-        popupClass={`rounded-(--radius-lg) border border-border bg-popover p-1 shadow-lg ${popupMotion}`}
+        popupClass={`origin-top-left rounded-(--radius-lg) border border-border bg-popover p-1 shadow-lg ${popupMotion}`}
         popupStartingClass={popupStartingClass}
         popupEndingClass={popupEndingClass}
         backdropClass="bg-black/40"

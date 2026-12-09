@@ -20,7 +20,7 @@ import { LetterMark } from "../ui/LetterMark";
 import { ContextMenu, Menu, MenuItem, MenuSeparator } from "../ui/Menu";
 import { copyText } from "../ui/Record";
 import { SectionReveal, StatusBadge } from "../ui/Surface";
-import { controlMotion } from "../ui/motion";
+import { configureReflowLayout, controlMotion } from "../ui/motion";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { protocolOptions, protocolTitle } from "./ProviderDetail";
 import { groupModels, modelLabel, prefixOf } from "./providerModelGroups";
@@ -903,7 +903,10 @@ export function ProviderAddDialog(props: {
                         placeholder={t("providers.models.fetchDialog.search")}
                         accessibilityLabel={t("providers.models.fetchDialog.search")}
                         testID="provider-add-fetch-search"
-                        onChange={(value) => fetchSearch.set(value)}
+                        onChange={(value) => {
+                          configureReflowLayout(220);
+                          fetchSearch.set(value);
+                        }}
                       />
                     </If>
                     <If when={groupedFetched().length === 0}>

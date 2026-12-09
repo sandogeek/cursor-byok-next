@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { createMotion, effect, signal, Text, View } from "nsh";
 import { Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
@@ -17,9 +17,9 @@ import { Field, SecretInput } from "../ui/Field";
 import { RadioCard, RadioCardGroup } from "../ui/RadioCard";
 import { SelectField } from "../ui/Select";
 import { SettingGroup, SettingRow } from "../ui/SettingRow";
-import { SectionReveal } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { Tabs } from "../ui/Tabs";
+import { playDirectionalReveal } from "../ui/motion";
 
 export interface WebToolsPreferences {
   snapshot(): Promise<WebToolsState>;
@@ -398,6 +398,19 @@ export function WebToolsSettings(props: {
     });
   };
 
+  const tabMotion = createMotion();
+  const selectTab = (next: "search" | "fetch") => {
+    const prev = activeTab();
+    if (next === prev) return;
+    activeTab.set(next);
+    playDirectionalReveal(tabMotion, {
+      axis: "x",
+      direction: next === "fetch" ? 1 : -1,
+      distance: 16,
+      duration: 220,
+    });
+  };
+
   return (
     <>
       <SettingGroup label={t("settings.webTools.title")} icon="search">
@@ -465,7 +478,7 @@ export function WebToolsSettings(props: {
               { value: "search", title: t("settings.webTools.tabs.search"), testID: "web-tools-tab-search" },
               { value: "fetch", title: t("settings.webTools.tabs.fetch"), testID: "web-tools-tab-fetch" },
             ]}
-            onChange={(value) => activeTab.set(value as "search" | "fetch")}
+            onChange={(value) => selectTab(value as "search" | "fetch")}
           />
         )}
         cancelLabel={t("common.cancel")}
@@ -476,8 +489,9 @@ export function WebToolsSettings(props: {
         onCancel={() => dialogOpen.set(false)}
         onConfirm={saveDialog}
       >
-        <If when={activeTab() === "search"}>
-          <SectionReveal class="gap-2.5">
+        <View style={tabMotion.style}>
+          <If when={activeTab() === "search"}>
+            <View class="gap-2.5">
             <Each of={searchDrafts()} key={(item) => item.kind}>
               {(item) => {
                 const meta = () => searchProviderMeta(item().kind);
@@ -492,7 +506,20 @@ export function WebToolsSettings(props: {
                   }
                   return t("settings.webTools.search.apiKeyPlaceholder");
                 };
-                return (
+                const tabMotion = createMotion();
+  const selectTab = (next: "search" | "fetch") => {
+    const prev = activeTab();
+    if (next === prev) return;
+    activeTab.set(next);
+    playDirectionalReveal(tabMotion, {
+      axis: "x",
+      direction: next === "fetch" ? 1 : -1,
+      distance: 16,
+      duration: 220,
+    });
+  };
+
+  return (
                   <View class="rounded-(--radius-lg) border border-border bg-card px-3.5 py-3">
                     <Collapsible
                       open={hasDetails()}
@@ -662,11 +689,11 @@ export function WebToolsSettings(props: {
                 </View>
               </SettingRow>
             </View>
-          </SectionReveal>
-        </If>
+            </View>
+          </If>
 
-        <If when={activeTab() === "fetch"}>
-          <SectionReveal>
+          <If when={activeTab() === "fetch"}>
+            <View>
             <RadioCardGroup label={t("settings.webTools.fetch.providerLabel")}>
             <RadioCard
               title={fetchProviderName("builtin")}
@@ -808,9 +835,10 @@ export function WebToolsSettings(props: {
                 </View>
               )}
             />
-          </RadioCardGroup>
-          </SectionReveal>
-        </If>
+            </RadioCardGroup>
+            </View>
+          </If>
+        </View>
       </Dialog>
     </>
   );
