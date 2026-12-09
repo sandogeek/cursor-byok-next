@@ -8,6 +8,7 @@ import type {
 import { Button } from "../ui/Button";
 import { SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
+import { LetterMark } from "../ui/LetterMark";
 import { PageScroll } from "../ui/ScrollArea";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
@@ -73,34 +74,45 @@ function ProviderRow(props: {
 
   return (
     <View
-      class={`flex-row items-center gap-3 px-4 py-3 ${
-        props.first() ? "" : "border-t border-border/60"
+      class={`group flex-row items-center gap-4 px-4 py-3 ${colorMotion} hover:bg-muted/35 ${
+        props.first() ? "" : "border-t border-border/55"
       }`}
     >
       <BaseButton
         accessibilityLabel={p().name}
         testID={`provider-row-${p().id}`}
         onPress={props.onOpen}
-        class={`-mx-2 min-w-0 flex-1 flex-row items-center justify-between gap-3 rounded-(--radius) px-2 py-0.5 text-left ${colorMotion} hover:bg-muted/50 active:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring`}
+        class="min-w-0 flex-1 flex-row items-center justify-between gap-4 rounded-(--radius) bg-transparent text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <View class="min-w-0 flex-1 gap-0.5">
-          <View class="flex-row items-center gap-2">
-            <Text class="truncate text-sm font-semibold text-foreground">{p().name}</Text>
-            <If when={isLocalMagpie()}>
-              <StatusBadge label={t("providers.localMagpie.badge")} />
-            </If>
-            <If when={!p().enabled}>
-              <StatusBadge label={t("providers.status.disabled")} />
-            </If>
+        <View class="min-w-0 flex-1 flex-row items-center gap-3">
+          <View class={p().enabled ? "shrink-0" : "shrink-0 opacity-55"}>
+            <LetterMark name={p().name} size={32} />
           </View>
-          <Text class="truncate text-xs text-muted-foreground">{subtitle()}</Text>
+          <View class="min-w-0 flex-1 gap-1">
+            <View class="flex-row items-center gap-2">
+              <Text
+                class={`truncate text-sm font-semibold ${
+                  p().enabled ? "text-foreground" : "text-foreground/80"
+                }`}
+              >
+                {p().name}
+              </Text>
+              <If when={isLocalMagpie()}>
+                <StatusBadge label={t("providers.localMagpie.badge")} />
+              </If>
+              <If when={!p().enabled}>
+                <StatusBadge label={t("providers.status.disabled")} />
+              </If>
+            </View>
+            <Text class="truncate text-xs text-muted-foreground">{subtitle()}</Text>
+          </View>
         </View>
         <View class="shrink-0 flex-row items-center gap-1.5">
           <View class={`size-2 rounded-full ${dotClass()}`} />
           <Text class="font-mono text-xs text-muted-foreground">{keySummary()}</Text>
         </View>
       </BaseButton>
-      <View class="shrink-0 flex-row items-center gap-2">
+      <View class="shrink-0 flex-row items-center gap-2.5">
         <Switch
           checked={p().enabled}
           label={t("providers.toggle", { name: p().name })}
@@ -222,7 +234,7 @@ export function Providers(props: {
 
   return (
     <View class="min-h-0 flex-1">
-        <PageScroll contentClass="grow gap-4">
+        <PageScroll contentClass="grow gap-4 px-5">
           <TakeoverBanner />
 
           <If when={state.loading() && !hasLoaded()}>
@@ -360,7 +372,7 @@ export function Providers(props: {
                     })}
                     testID="providers-disabled-toggle"
                     onPress={() => disabledExpanded.update((value) => !value)}
-                    class={`flex-row items-center gap-1.5 self-start rounded-(--radius) px-1 py-1 text-muted-foreground ${colorMotion} hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring`}
+                    class={`flex-row items-center gap-1.5 self-start rounded-(--radius) bg-transparent px-1.5 py-1 text-muted-foreground ${colorMotion} hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring`}
                   >
                     <Text class="text-xs font-medium text-muted-foreground">
                       {t("providers.section.disabled", {

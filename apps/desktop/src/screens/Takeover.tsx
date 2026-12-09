@@ -240,7 +240,7 @@ export function TakeoverDock() {
           testID="takeover-dock-button"
           accessibilityLabel={t("takeover.dock.open", { status: c.statusLabel() })}
           onPress={c.openDetail}
-          class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 ${colorMotion} hover:bg-sidebar-accent/60 active:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring`}
+          class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) bg-transparent px-2 py-1.5 ${colorMotion} hover:bg-sidebar-accent/60 active:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring`}
         >
           <View class="h-5 w-5 shrink-0 items-center justify-center">
             <Icon name="cursor" tone="sidebar" />
@@ -319,11 +319,18 @@ export function TakeoverBanner() {
       reveal
       content={
         <View
-          class={`flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius-lg) border px-4 py-3 ${isWarning() ? "border-warning/30 bg-warning/10" : "border-border bg-muted"}`}
+          class={`flex-row flex-wrap items-center justify-between gap-4 rounded-(--radius-lg) border bg-card px-4 py-3.5 ${isWarning() ? "border-warning/35" : "border-border/80"}`}
         >
-          <View class="min-w-0 flex-1 gap-0.5">
-            <Text role="header" class="text-sm font-semibold text-foreground">{heading()}</Text>
-            <Text class="text-xs text-muted-foreground">{body()}</Text>
+          <View class="min-w-0 flex-1 flex-row items-center gap-3">
+            <View
+              class={`size-8 shrink-0 items-center justify-center rounded-(--radius) ${isWarning() ? "bg-warning/15" : "bg-muted/80"}`}
+            >
+              <Icon name="cursor" size="sm" tone={isWarning() ? "warning" : "muted"} />
+            </View>
+            <View class="min-w-0 flex-1 gap-1">
+              <Text role="header" class="text-sm font-semibold text-foreground">{heading()}</Text>
+              <Text class="text-xs leading-relaxed text-muted-foreground">{body()}</Text>
+            </View>
           </View>
           <View class="shrink-0 flex-row items-center gap-2">
             <If when={Boolean(c.statusError())}>

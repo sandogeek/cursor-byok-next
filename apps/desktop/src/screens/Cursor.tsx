@@ -178,8 +178,10 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         {/* The system title bar is hidden: macOS's traffic lights float over the
             sidebar's top left, so the strip keeps their height free and drags
             the window as the bar it replaced did. Windows' and GTK's window
-            buttons are on the right instead, where the header reserves them. */}
-        <If when={platform.os === "macos"}>
+            buttons sit at the top right instead, so both panes reserve that
+            strip across the top for dragging and keep the page header cleanly
+            below the native caption controls. */}
+        <If when={platform.os === "macos" || titleBar().right > 0}>
           <View class="shrink-0" style={{ height: titleBar().height }} desktop={{ windowDrag: true }} />
         </If>
         <Scroll class="min-h-0 flex-1" contentClass="py-1.5 pl-1.5 pr-3">
@@ -235,21 +237,30 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       </Surface>
 
       <View class="min-w-0 flex-1 pt-[env(safe-area-inset-top)]">
-        <View class="min-h-16 flex-row items-center justify-between gap-4 pb-3 pl-5" style={{ paddingRight: 16 + titleBar().right }} desktop={{ windowDrag: true }}>
-          <Text role="header" class="text-2xl font-semibold text-foreground">{title()}</Text>
+        <If when={titleBar().right > 0}>
+          <View class="shrink-0" style={{ height: titleBar().height }} desktop={{ windowDrag: true }} />
+        </If>
+        <View
+          class={`flex-row items-center justify-between gap-4 px-5 pb-3 ${titleBar().right > 0 ? "min-h-11 pt-1" : "min-h-14 pt-3.5"}`}
+          desktop={{ windowDrag: titleBar().right === 0 }}
+        >
+          <Text role="header" class="text-xl font-semibold text-foreground">{title()}</Text>
           <If when={page() === "providers" && selectedProviderId() === null}>
-            <View class="flex-row items-center gap-2">
+            <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
               <Button
+                size="sm"
                 accessibilityLabel={t("providers.add.open")}
                 testID="providers-add-open"
                 onPress={() => addProviderOpen.set(true)}
               >
-                <Icon name="plus" size="sm" tone="card" />
-                <Text class="text-sm text-card-foreground">{t("providers.add.open")}</Text>
+                <Icon name="plus" size="sm" tone="foreground" />
+                <Text class="text-xs font-medium text-foreground">{t("providers.add.open")}</Text>
               </Button>
               <IconButton
                 label={t("common.refresh")}
                 icon="refresh"
+                size="md"
+                variant="outline"
                 onPress={() => providersRefresh.update((n) => n + 1)}
               />
             </View>

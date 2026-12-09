@@ -213,7 +213,7 @@ export function SearchField(props: {
   onChange: (value: string) => void;
 }) {
   return (
-    <View class={`min-h-8 flex-row items-center gap-2 rounded-(--radius) border border-input bg-card px-2.5 ${colorMotion}`}>
+    <View class={`min-h-8 flex-row items-center gap-2 rounded-(--radius) border border-border/80 bg-card/80 px-2.5 ${colorMotion} hover:border-muted-foreground/45 focus-within:border-ring focus-within:bg-card`}>
       <Icon name="search" size="sm" tone="muted" />
       <Input
         value={props.value}
@@ -223,7 +223,7 @@ export function SearchField(props: {
         autoCapitalize="none"
         accessibilityLabel={props.accessibilityLabel}
         onChange={({ value }) => props.onChange(value)}
-        class="min-w-0 flex-1 bg-transparent text-sm text-foreground focus-visible:ring-0"
+        class="min-w-0 flex-1 bg-transparent text-xs text-foreground focus-visible:ring-0"
       />
     </View>
   );

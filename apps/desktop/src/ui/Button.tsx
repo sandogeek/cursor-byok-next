@@ -27,9 +27,9 @@ export function Button(props: ButtonProps) {
       tooltip={props.tooltip}
       testID={props.testID}
       onPress={props.onPress}
-      class={`min-h-8 min-w-0 shrink flex-row items-center justify-center gap-2 rounded-(--radius) px-3 text-sm ${controlMotion} active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100 ${variant() === "primary" ? "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-active" : variant() === "ghost" ? "bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground active:bg-accent" : "border border-input bg-secondary/45 text-foreground hover:bg-secondary/80 active:bg-secondary"}`}
+      class={`min-h-8 min-w-0 shrink flex-row items-center justify-center rounded-(--radius) text-sm ${props.size === "sm" ? "gap-1.5 px-3" : "gap-2 px-3.5"} ${controlMotion} active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45 disabled:active:scale-100 ${variant() === "primary" ? "bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-active" : variant() === "ghost" ? "bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground active:bg-accent" : "border border-border/90 bg-card text-foreground hover:bg-muted/80 active:bg-accent"}`}
     >
-      {props.children ?? <Text class={`min-w-0 truncate ${props.size === "sm" ? "text-xs" : "text-sm"}`}>{props.loading ? t("common.loading") : props.label}</Text>}
+      {props.children ?? <Text class={`min-w-0 truncate font-medium ${props.size === "sm" ? "text-xs" : "text-sm"}`}>{props.loading ? t("common.loading") : props.label}</Text>}
     </BaseButton>
   );
 }
@@ -49,9 +49,9 @@ export function IconButton(props: {
   const sizeClass = () => (props.size === "md" ? "size-8" : "size-6");
   const variantClass = () =>
     (props.variant ?? "ghost") === "outline"
-      ? "border border-border bg-card hover:bg-muted active:bg-secondary"
-      : "hover:bg-muted active:bg-accent";
-  const glyphSize = () => (props.size === "md" ? "lg" : "sm");
+      ? "border border-border/90 bg-card hover:bg-muted/80 active:bg-accent"
+      : "bg-transparent hover:bg-muted active:bg-accent";
+  const glyphSize = () => (props.size === "md" ? "md" : "sm");
   return (
     <BaseButton
       accessibilityLabel={props.label}

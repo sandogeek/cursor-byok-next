@@ -5,7 +5,7 @@ import { colorMotion, createSectionReveal } from "./motion";
 
 export function Surface(props: { children?: JSX.Element; class?: string; variant?: "card" | "sidebar" }) {
   return (
-    <View class={`${props.variant === "sidebar" ? "border-r border-sidebar-border bg-sidebar" : "rounded-(--radius-lg) border border-border bg-card"} ${props.class ?? ""}`}>
+    <View class={`${props.variant === "sidebar" ? "border-r border-sidebar-border bg-sidebar" : "rounded-(--radius-lg) border border-border/80 bg-card"} ${props.class ?? ""}`}>
       {props.children}
     </View>
   );
@@ -13,8 +13,8 @@ export function Surface(props: { children?: JSX.Element; class?: string; variant
 
 export function StatusBadge(props: { label: string; tone?: "neutral" | "success" | "warning" }) {
   return (
-    <View class={`w-fit shrink-0 flex-row items-center justify-center rounded-full border px-2 py-0.5 ${colorMotion} ${props.tone === "success" ? "border-success/30 bg-success/10" : props.tone === "warning" ? "border-warning/30 bg-warning/10" : "border-border bg-muted"}`}>
-      <Text class={`whitespace-nowrap text-xs ${colorMotion} ${props.tone === "success" ? "text-success" : props.tone === "warning" ? "text-warning" : "text-muted-foreground"}`}>{props.label}</Text>
+    <View class={`w-fit shrink-0 flex-row items-center justify-center rounded-full border px-2 py-0.5 ${colorMotion} ${props.tone === "success" ? "border-success/30 bg-success/10" : props.tone === "warning" ? "border-warning/30 bg-warning/10" : "border-border/70 bg-muted/60"}`}>
+      <Text class={`whitespace-nowrap text-xs font-medium ${colorMotion} ${props.tone === "success" ? "text-success" : props.tone === "warning" ? "text-warning" : "text-muted-foreground"}`}>{props.label}</Text>
     </View>
   );
 }
