@@ -261,7 +261,7 @@ trackNumberOfToolCalls → {numberOfToolCalls, numberOfFailedToolCalls, numberOf
 | 15 `accepts_tool_call_events` | `invoke_model.tool_call_batches` / `finish_run.tool_call_batches` | 工具执行批次，见下一节 |
 | 7 `accepts_client_heartbeat` | `client_heartbeat` | 保活与时序 |
 
-**local loop 取舍**：不开是安全的最小实现——客户端只少发若干帧并记一条 warn，模型输出与调用结果不变；唯一可观察的副作用是 `caller_records_classifier_call` 保持 false，分类器调用由服务端自己记（本仓库不接管 `ClassifyAgentAutoReview`，这条 RPC 仍打上游，因此该默认反而是自洽的）。要开的话，服务端只需能收下任意数量的 `agent_event` 帧：`BidiAppend` 已在白名单、local loop 已解析并忽略该分支，不需要新增处理逻辑。
+**local loop 取舍**：本仓库已对齐设为 `true`（`run_ready_defaults`），消除客户端每轮的 `RunInference server does not accept agent events` 警告。`BidiAppend` 已在白名单、local loop 已解析并忽略 `AgentEvent` 分支，不需要额外处理逻辑。
 
 #### `RunInferenceRunReady.accepts_tool_call_events`（field 15）
 

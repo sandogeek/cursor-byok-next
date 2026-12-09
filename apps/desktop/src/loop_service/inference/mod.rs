@@ -1012,6 +1012,7 @@ impl RunSetup<'_> {
             self_summary_include_transcript: true,
             routed_model_display_name,
             accepts_client_heartbeat: true,
+            accepts_agent_events: true,
             accepts_aborted_finish: true,
             accepts_subagent_model_resolution: true,
             ..pb::RunInferenceRunReady::default()

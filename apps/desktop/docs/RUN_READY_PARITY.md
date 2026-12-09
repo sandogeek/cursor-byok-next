@@ -201,7 +201,7 @@ upstream true/true。客户端只把它当埋点上报入口（`121.js` `clientF
 
 ### B2 `accepts_agent_events` (8)
 
-upstream true。本地不开时客户端只多记一条 warn 并丢弃全部 `agent_event`，模型输出不变；唯一副作用是 `caller_records_classifier_call` 保持 false，与本仓库不接管 `ClassifyAgentAutoReview` 自洽。可开以消 warn，无功能收益（详见 `docs/protocol/aiserver-v1.md`「field 8」）。
+upstream true；本仓库已对齐为 `true`（`run_ready_defaults`）。本仓库已本地接管 `ClassifyAgentAutoReview`，`BidiAppend` 也已解析并忽略 `agent_event` 帧；开启后可消除客户端每轮的 `RunInference server does not accept agent events` 警告（详见 `docs/protocol/aiserver-v1.md`「field 8」）。
 
 ## C. 不对齐（upstream 有值）
 

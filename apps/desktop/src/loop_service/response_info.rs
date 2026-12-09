@@ -66,6 +66,16 @@ pub(crate) struct ResponseEncoder {
     reasoning: Vec<pb::InferenceReasoningPart>,
     thinking: ThinkingState,
     pending_tools: BTreeMap<usize, PendingToolCall>,
+    /// The tool call currently streaming on the wire. Cursor's `daemon.cjs`
+    /// keeps a single active `currentStream` and closes it (recording its
+    /// `toolCallId` in `handledToolCalls`) as soon as a different `tool_call_id`
+    /// arrives; buffering concurrent tool calls until the active one ends keeps
+    /// every call's start/delta/end contiguous and avoids
+    /// `nal.tool_call.duplicate_inbound_id` warnings.
+    active_tool: Option<usize>,
+    /// Completed tool calls that ended while another tool call was still active
+    /// on the wire, waiting to be emitted once the active call finishes.
+    queued_completed_tools: Vec<pb::InferenceToolCallStreamPart>,
     tool_slots: Vec<(usize, Option<pb::InferenceToolCall>)>,
     part_order: Vec<i32>,
     replay_state: Option<ProviderReplayState>,
@@ -84,6 +94,8 @@ impl ResponseEncoder {
             reasoning: Vec::new(),
             thinking: ThinkingState::Idle,
             pending_tools: BTreeMap::new(),
+            active_tool: None,
+            queued_completed_tools: Vec::new(),
             tool_slots: Vec::new(),
             part_order: Vec::new(),
             replay_state: None,
@@ -139,7 +151,7 @@ impl ResponseEncoder {
             ModelEvent::Done(_) => {
                 self.flush_open_text();
                 self.close_thinking();
-                self.flush_pending_tools();
+                self.flush_pending_tools_to_wire(send);
                 self.finished = true;
             }
             ModelEvent::Citation { .. } => {}
@@ -369,7 +381,20 @@ impl ResponseEncoder {
                 name,
             } => {
                 if let Some(previous) = self.pending_tools.remove(index) {
+                    let end_part = tool_call_end(
+                        *index,
+                        previous.call_id.clone(),
+                        previous.name.clone(),
+                        previous.arguments.clone(),
+                    );
                     self.complete_tool_slot(previous);
+                    if self.active_tool == Some(*index) {
+                        send(stream_response(Response::ToolCallPart(end_part)));
+                        self.active_tool = None;
+                        self.drain_buffered_tools(send);
+                    } else {
+                        self.queued_completed_tools.push(end_part);
+                    }
                 }
                 let slot = self.reserve_tool_slot(*index);
                 self.pending_tools.insert(
@@ -381,32 +406,44 @@ impl ResponseEncoder {
                         arguments: String::new(),
                     },
                 );
-                send(stream_response(Response::ToolCallPart(tool_call_start(
-                    *index,
-                    call_id.clone(),
-                    name.clone(),
-                ))));
+                if self.active_tool.is_none() {
+                    self.active_tool = Some(*index);
+                    send(stream_response(Response::ToolCallPart(tool_call_start(
+                        *index,
+                        call_id.clone(),
+                        name.clone(),
+                    ))));
+                }
             }
             ModelEvent::ToolCallArgumentsDelta { index, delta } => {
                 let Some(pending) = self.pending_tools.get_mut(index) else {
                     return;
                 };
                 pending.arguments.push_str(delta);
-                send(stream_response(Response::ToolCallPart(
-                    tool_call_arguments(*index, pending.call_id.clone(), delta.clone()),
-                )));
+                if self.active_tool == Some(*index) {
+                    send(stream_response(Response::ToolCallPart(
+                        tool_call_arguments(*index, pending.call_id.clone(), delta.clone()),
+                    )));
+                }
             }
             ModelEvent::ToolCallEnd { index } => {
                 let Some(pending) = self.pending_tools.remove(index) else {
                     return;
                 };
-                send(stream_response(Response::ToolCallPart(tool_call_end(
+                let end_part = tool_call_end(
                     *index,
                     pending.call_id.clone(),
                     pending.name.clone(),
                     pending.arguments.clone(),
-                ))));
+                );
                 self.complete_tool_slot(pending);
+                if self.active_tool == Some(*index) {
+                    send(stream_response(Response::ToolCallPart(end_part)));
+                    self.active_tool = None;
+                    self.drain_buffered_tools(send);
+                } else {
+                    self.queued_completed_tools.push(end_part);
+                }
             }
             _ => unreachable!("push_tool_call only receives tool-call events"),
         }
@@ -529,7 +566,76 @@ impl ResponseEncoder {
             Some(tool_call(pending.call_id, pending.name, &pending.arguments));
     }
 
+    fn drain_buffered_tools(&mut self, send: &mut impl FnMut(pb::InferenceStreamResponse)) {
+        use pb::inference_stream_response::Response;
+
+        for part in self.queued_completed_tools.drain(..) {
+            send(stream_response(Response::ToolCallPart(part)));
+        }
+        if self.active_tool.is_some() {
+            return;
+        }
+        let Some((&next_index, pending)) = self
+            .pending_tools
+            .iter()
+            .min_by_key(|(_, pending)| pending.slot)
+        else {
+            return;
+        };
+        self.active_tool = Some(next_index);
+        send(stream_response(Response::ToolCallPart(tool_call_start(
+            next_index,
+            pending.call_id.clone(),
+            pending.name.clone(),
+        ))));
+        if !pending.arguments.is_empty() {
+            send(stream_response(Response::ToolCallPart(
+                tool_call_arguments(
+                    next_index,
+                    pending.call_id.clone(),
+                    pending.arguments.clone(),
+                ),
+            )));
+        }
+    }
+
+    fn flush_pending_tools_to_wire(&mut self, send: &mut impl FnMut(pb::InferenceStreamResponse)) {
+        use pb::inference_stream_response::Response;
+
+        if let Some(active_index) = self.active_tool.take()
+            && let Some(pending) = self.pending_tools.remove(&active_index)
+        {
+            let end_part = tool_call_end(
+                active_index,
+                pending.call_id.clone(),
+                pending.name.clone(),
+                pending.arguments.clone(),
+            );
+            self.complete_tool_slot(pending);
+            send(stream_response(Response::ToolCallPart(end_part)));
+        }
+        for part in self.queued_completed_tools.drain(..) {
+            send(stream_response(Response::ToolCallPart(part)));
+        }
+        let mut remaining: Vec<(usize, PendingToolCall)> = std::mem::take(&mut self.pending_tools)
+            .into_iter()
+            .collect();
+        remaining.sort_by_key(|(_, pending)| pending.slot);
+        for (index, pending) in remaining {
+            let end_part = tool_call_end(
+                index,
+                pending.call_id.clone(),
+                pending.name.clone(),
+                pending.arguments.clone(),
+            );
+            self.complete_tool_slot(pending);
+            send(stream_response(Response::ToolCallPart(end_part)));
+        }
+    }
+
     fn flush_pending_tools(&mut self) {
+        self.active_tool = None;
+        self.queued_completed_tools.clear();
         for (_, pending) in std::mem::take(&mut self.pending_tools) {
             self.complete_tool_slot(pending);
         }

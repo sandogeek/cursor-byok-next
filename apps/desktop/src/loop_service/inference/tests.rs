@@ -829,6 +829,7 @@ async fn idle_run_emits_server_heartbeats_without_polluting_replay_history() {
         panic!("expected RunReady first");
     };
     assert!(ready.accepts_client_heartbeat);
+    assert!(ready.accepts_agent_events);
 
     tokio::time::sleep(SERVER_HEARTBEAT_INTERVAL).await;
     let second = receiver.recv().await.unwrap();
@@ -1801,4 +1802,159 @@ fn prompt_model_metadata_advertises_smart_mode_classifier_only_when_active() {
     assert_eq!(enabled.smart_mode_classifier_mode, Some(true));
     assert_eq!(enabled.smart_mode_classifier_shadow_mode, Some(false));
     assert_eq!(enabled.smart_mode_classifier_invoked_files, Some(true));
+}
+
+#[test]
+fn parallel_tool_calls_serialize_non_overlapping_wire_frames() {
+    use pb::inference_stream_response::Response;
+
+    let mut encoder = ResponseEncoder::new("deepseek".into(), "msg-parallel".into());
+    let mut parts = Vec::new();
+    let mut send = |frame: pb::InferenceStreamResponse| {
+        if let Some(Response::ToolCallPart(part)) = frame.response {
+            parts.push((
+                part.tool_call_id,
+                part.tool_name,
+                part.args,
+                part.is_complete,
+            ));
+        }
+    };
+
+    // OpenAI Chat streams tool 0, then tool 1, then ends both at `finish()`.
+    for event in [
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call_0".into(),
+            name: "Shell".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"cmd\":\"ls\"}".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 1,
+            call_id: "call_1".into(),
+            name: "Shell".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 1,
+            delta: "{\"cmd\":\"pwd\"}".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::ToolCallEnd { index: 1 },
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+
+    assert_eq!(
+        parts,
+        vec![
+            ("call_0".into(), "Shell".into(), String::new(), false),
+            (
+                "call_0".into(),
+                String::new(),
+                "{\"cmd\":\"ls\"}".into(),
+                false
+            ),
+            (
+                "call_0".into(),
+                "Shell".into(),
+                "{\"cmd\":\"ls\"}".into(),
+                true
+            ),
+            ("call_1".into(), "Shell".into(), String::new(), false),
+            (
+                "call_1".into(),
+                String::new(),
+                "{\"cmd\":\"pwd\"}".into(),
+                false
+            ),
+            (
+                "call_1".into(),
+                "Shell".into(),
+                "{\"cmd\":\"pwd\"}".into(),
+                true
+            ),
+        ]
+    );
+    let info = encoder.finish().expect("turn produces response_info");
+    assert_eq!(info.messages[0].tool_calls.len(), 2);
+    assert_eq!(info.messages[0].tool_calls[0].tool_call_id, "call_0");
+    assert_eq!(info.messages[0].tool_calls[1].tool_call_id, "call_1");
+}
+
+#[test]
+fn interleaved_parallel_tool_calls_keep_deltas_contiguous_on_wire() {
+    use pb::inference_stream_response::Response;
+
+    let mut encoder = ResponseEncoder::new("deepseek".into(), "msg-interleaved".into());
+    let mut parts = Vec::new();
+    let mut send = |frame: pb::InferenceStreamResponse| {
+        if let Some(Response::ToolCallPart(part)) = frame.response {
+            parts.push((
+                part.tool_call_id,
+                part.tool_name,
+                part.args,
+                part.is_complete,
+            ));
+        }
+    };
+
+    // Tool 1 starts and ends before tool 0 finishes receiving its second delta.
+    for event in [
+        ModelEvent::ToolCallStart {
+            index: 0,
+            call_id: "call_0".into(),
+            name: "Shell".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "{\"cmd\":".into(),
+        },
+        ModelEvent::ToolCallStart {
+            index: 1,
+            call_id: "call_1".into(),
+            name: "Read".into(),
+        },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 1,
+            delta: "{\"path\":\"a\"}".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 1 },
+        ModelEvent::ToolCallArgumentsDelta {
+            index: 0,
+            delta: "\"ls\"}".into(),
+        },
+        ModelEvent::ToolCallEnd { index: 0 },
+        ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+    ] {
+        encoder.push(&event, None, &mut send);
+    }
+
+    assert_eq!(
+        parts,
+        vec![
+            ("call_0".into(), "Shell".into(), String::new(), false),
+            ("call_0".into(), String::new(), "{\"cmd\":".into(), false),
+            ("call_0".into(), String::new(), "\"ls\"}".into(), false),
+            (
+                "call_0".into(),
+                "Shell".into(),
+                "{\"cmd\":\"ls\"}".into(),
+                true
+            ),
+            (
+                "call_1".into(),
+                "Read".into(),
+                "{\"path\":\"a\"}".into(),
+                true
+            ),
+        ]
+    );
+    let info = encoder.finish().expect("turn produces response_info");
+    assert_eq!(info.messages[0].tool_calls.len(), 2);
+    assert_eq!(info.messages[0].tool_calls[0].tool_call_id, "call_0");
+    assert_eq!(info.messages[0].tool_calls[1].tool_call_id, "call_1");
 }
