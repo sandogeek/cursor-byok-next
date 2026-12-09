@@ -6,6 +6,7 @@ import { createPageReveal } from "../ui/motion";
 import { CallStatus, RowButton } from "../ui/Record";
 import { Surface } from "../ui/Surface";
 import { SnapshotSync } from "./callSync";
+import { useAppServices } from "./services";
 export interface CallLog {
   snapshot(): Promise<CallsSnapshot>;
   overview(
@@ -43,7 +44,8 @@ function formatCount(value: number | undefined) {
   return value == null ? t("calls.none") : String(value);
 }
 
-export function Calls(props: { log: CallLog; onOpen: (callId: string) => void }) {
+export function Calls(props: { onOpen: (callId: string) => void }) {
+  const { calls: callLog } = useAppServices();
   const state = signal(emptySnapshot);
   const loading = signal(true);
   const readError = signal("");
@@ -60,7 +62,7 @@ export function Calls(props: { log: CallLog; onOpen: (callId: string) => void })
     refreshing = true;
     loading.set(!initialized);
     readError.set("");
-    void props.log.snapshot().then((snapshot) => {
+    void callLog.snapshot().then((snapshot) => {
       if (active && sync.isLatest(ownRevision)) state.set(snapshot);
     }).catch((cause: unknown) => {
       if (active && sync.isLatest(ownRevision)) readError.set(errorText(cause));

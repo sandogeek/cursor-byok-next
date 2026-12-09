@@ -18,13 +18,16 @@ export interface UpdateState {
   status: UpdateStatus;
   /** The offered version; `null` when the app is current or cannot tell. */
   update: AppUpdate | null;
+  error: string;
+  /** Whether a failure happened during update check or download/install. */
+  failedPhase?: "check" | "install";
+}
+
+export interface UpdateProgressState {
   /** Bytes received of the archive, for the progress line. */
   received: number;
   /** The archive's size, when the manifest says it. */
   total: number | null;
-  error: string;
-  /** Whether a failure happened during update check or download/install. */
-  failedPhase?: "check" | "install";
 }
 
 export interface UpdateCheckOptions {
@@ -50,19 +53,28 @@ export interface UpdateSchedulerOptions {
 /** Check every 6 hours, driven by a 30-minute heartbeat so sleep doesn't skew it. */
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const UPDATE_HEARTBEAT_MS = 30 * 60 * 1000;
+/** Coalesce chunk progress notifications to ~10 Hz to avoid saturating UI layout/repaint. */
+export const UPDATE_PROGRESS_THROTTLE_MS = 100;
 
 const STORAGE_PREFIX = "cursor-byok-next:updates";
 
 const initial: UpdateState = {
   status: "idle",
   update: null,
-  received: 0,
-  total: null,
   error: "",
 };
 
-/** The one update state the app shows. */
+const initialProgress: UpdateProgressState = {
+  received: 0,
+  total: null,
+};
+
+/** The one update lifecycle state the app shows. */
 export const updateState = signal<UpdateState>(initial);
+
+/** Live byte progress for an active download, kept separate from `updateState`
+ *  so chunk ticks do not invalidate dialog, tray, or background screen bindings. */
+export const updateProgress = signal<UpdateProgressState>(initialProgress);
 
 /** Whether the changelog dialog is showing for the offered release. */
 export const updateDialogOpen = signal(false);
@@ -371,6 +383,10 @@ export interface UpdateInstallOptions {
   download?: typeof downloadUpdate;
   /** Restarter override for deterministic tests. */
   restart?: typeof installAndRestart;
+  /** Clock override for deterministic throttling tests. */
+  now?: () => number;
+  /** Minimum interval between progress signal updates in milliseconds. */
+  throttleMs?: number;
 }
 
 /** Downloads the offered release and restarts into it. The process is replaced on success. */
@@ -380,26 +396,75 @@ export async function installUpdate(options?: UpdateInstallOptions) {
   if (updateState().status === "downloading") return;
   const download = options?.download ?? downloadUpdate;
   const restart = options?.restart ?? installAndRestart;
+  const now = options?.now ?? Date.now;
+  const throttleMs = options?.throttleMs ?? UPDATE_PROGRESS_THROTTLE_MS;
+
+  updateProgress.set(initialProgress);
   updateState.set({
     ...updateState(),
     status: "downloading",
-    received: 0,
-    total: null,
     error: "",
     failedPhase: undefined,
   });
+
+  let lastEmitAt: number | null = null;
+  let pending: UpdateProgressState | null = null;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearPendingTimer = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  };
+
+  const emitProgress = (next: UpdateProgressState) => {
+    pending = null;
+    clearPendingTimer();
+    lastEmitAt = now();
+    updateProgress.set(next);
+  };
+
+  const handleProgress = ({ received, total }: { received: number; total?: number | null }) => {
+    const next: UpdateProgressState = { received, total: total ?? null };
+    const current = updateProgress();
+    const totalResolved = current.total === null && next.total !== null;
+    const completed = next.total !== null && next.total > 0 && next.received >= next.total;
+    const elapsed = lastEmitAt === null ? throttleMs : now() - lastEmitAt;
+
+    if (throttleMs <= 0 || lastEmitAt === null || totalResolved || completed || elapsed >= throttleMs) {
+      emitProgress(next);
+      return;
+    }
+
+    pending = next;
+    if (flushTimer === null) {
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        if (pending) {
+          emitProgress(pending);
+        }
+      }, Math.max(0, throttleMs - elapsed));
+    }
+  };
+
   try {
-    await download(({ received, total }) => {
-      updateState.set({ ...updateState(), received, total: total ?? null });
+    await download(handleProgress);
+    clearPendingTimer();
+    const finalProgress = pending ?? updateProgress();
+    pending = null;
+    updateProgress.set({
+      received: finalProgress.total ?? finalProgress.received,
+      total: finalProgress.total,
     });
-    const current = updateState();
     updateState.set({
-      ...current,
+      ...updateState(),
       status: "ready",
-      received: current.total ?? current.received,
     });
     await restart();
   } catch (cause) {
+    clearPendingTimer();
+    pending = null;
     updateState.set({
       ...updateState(),
       status: "failed",
@@ -448,6 +513,7 @@ export function resetUpdatesForTest() {
   stopUpdateScheduler();
   inFlight = null;
   updateState.set(initial);
+  updateProgress.set(initialProgress);
   updateDialogOpen.set(false);
   autoUpdateCheck.set(true);
   acknowledgedVersion.set(null);

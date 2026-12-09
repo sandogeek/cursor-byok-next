@@ -1,4 +1,4 @@
-import { cleanup, createMotion, effect, reduceMotion, Scroll, Text, View, type JSX } from "nsh";
+import { cleanup, computed, createMotion, effect, reduceMotion, Scroll, Text, View, type JSX } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog as BaseDialog } from "nsh/base";
 import { Button } from "./Button";
@@ -35,15 +35,16 @@ export function Dialog(props: {
   onCancel: () => void;
   onConfirm?: () => void;
 }) {
+  const isOpen = computed(() => Boolean(props.open));
   effect(() => {
-    if (!props.open) return;
+    if (!isOpen()) return;
     const end = beginHostOverlay();
     cleanup(end);
   });
   const enter = createMotion();
   let wasOpen = false;
   effect(() => {
-    const open = props.open;
+    const open = isOpen();
     if (open && !wasOpen) {
       if (!reduceMotion()) {
         void enter.play({
@@ -95,7 +96,7 @@ export function Dialog(props: {
   // set those flags false so the attempt can ask before discarding.
   return (
     <BaseDialog
-      open={props.open}
+      open={isOpen()}
       role="alertdialog"
       animation="fade"
       accessibilityLabel={props.title}

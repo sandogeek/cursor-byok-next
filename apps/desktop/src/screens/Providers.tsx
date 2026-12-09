@@ -18,7 +18,8 @@ import {
   type CustomProvidersCatalog,
 } from "./ProviderDetail";
 import { ProviderAddDialog } from "./ProviderAddDialog";
-import { TakeoverBanner, type TakeoverController } from "./Takeover";
+import { useAppServices } from "./services";
+import { TakeoverBanner } from "./Takeover";
 
 export type { CustomProvidersCatalog };
 
@@ -114,19 +115,17 @@ function ProviderRow(props: {
 }
 
 export function Providers(props: {
-  catalog: CustomProvidersCatalog;
-  pickDirectory: () => Promise<string | null>;
-  takeover: TakeoverController;
   selectedId: () => string | null;
   onSelectId: (id: string | null) => void;
   addOpen: () => boolean;
   onAddOpenChange: (open: boolean) => void;
   refreshTick?: () => number;
 }) {
+  const { providers: catalog } = useAppServices();
   const cached = signal<ProvidersSnapshot>(emptySnapshot);
   const hasLoaded = signal(false);
   const state = resource(async () => {
-    const snap = await props.catalog.snapshot();
+    const snap = await catalog.snapshot();
     cached.set(snap);
     hasLoaded.set(true);
     return snap;
@@ -146,7 +145,7 @@ export function Providers(props: {
     if (tick !== lastTick) {
       lastTick = tick;
       if (localMagpieEnabled()) {
-        void props.catalog
+        void catalog
           .syncLocalMagpie()
           .then((next) => applySnapshot(next))
           .catch(() => state.refetch());
@@ -173,7 +172,7 @@ export function Providers(props: {
 
   const pollTimer = setInterval(() => {
     if (localMagpieEnabled() && !busy()) {
-      void props.catalog
+      void catalog
         .snapshot()
         .then((next) => applySnapshot(next))
         .catch(() => {});
@@ -213,7 +212,7 @@ export function Providers(props: {
     busy.set(true);
     actionError.set(null);
     try {
-      applySnapshot(await props.catalog.setProviderEnabled(providerId, enabled));
+      applySnapshot(await catalog.setProviderEnabled(providerId, enabled));
     } catch (cause) {
       actionError.set(errorText(cause));
     } finally {
@@ -224,7 +223,7 @@ export function Providers(props: {
   return (
     <View class="min-h-0 flex-1">
         <PageScroll contentClass="grow gap-4">
-          <TakeoverBanner controller={props.takeover} />
+          <TakeoverBanner />
 
           <If when={state.loading() && !hasLoaded()}>
             <Surface class="items-center justify-center p-8">
@@ -386,9 +385,7 @@ export function Providers(props: {
         <ProviderDetailDialog
           open={props.selectedId() !== null}
           provider={() => selectedProvider()}
-          catalog={props.catalog}
           masked={() => masked()}
-          pickDirectory={props.pickDirectory}
           onSnapshot={applySnapshot}
           onClose={() => props.onSelectId(null)}
         />
@@ -396,7 +393,6 @@ export function Providers(props: {
         <ProviderAddDialog
           open={props.addOpen()}
           busy={() => busy()}
-          catalog={props.catalog}
           onBusy={(next) => busy.set(next)}
           onCancel={() => props.onAddOpenChange(false)}
           onCreated={(created) => {

@@ -1,4 +1,4 @@
-import { locale, openUrl, Text, View } from "nsh";
+import { computed, locale, openUrl, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Dialog } from "../ui/Dialog";
 import { Markdown } from "../ui/Markdown";
@@ -11,19 +11,21 @@ import {
   installUpdate,
   installedVersion,
   updateDialogOpen,
+  updateProgress,
   updateState,
 } from "./updates";
 
 /** Button label for the primary install action, reflecting live download progress. */
 export function updateInstallLabel(): string {
-  const state = updateState();
-  if (state.status === "downloading") {
-    const percent = downloadPercent(state.received, state.total);
+  const status = updateState().status;
+  if (status === "downloading") {
+    const progress = updateProgress();
+    const percent = downloadPercent(progress.received, progress.total);
     return percent === null
       ? t("settings.updates.downloadingShort")
       : t("settings.updates.downloadingPercent", { percent: String(percent) });
   }
-  if (state.status === "ready") {
+  if (status === "ready") {
     return t("settings.updates.restarting");
   }
   return t("settings.updates.install");
@@ -37,25 +39,31 @@ export function UpdateStatusBanner(props: {
   progressTestID?: string;
   bordered?: boolean;
 }) {
-  const state = () => updateState();
-  const status = () => state().status;
-  const percent = () => downloadPercent(state().received, state().total);
-  const preparing = () => state().received <= 0 && percent() === null;
-  const detail = () => {
-    const cur = state();
+  const status = computed(() => updateState().status);
+  const percent = computed(() => {
+    const progress = updateProgress();
+    return downloadPercent(progress.received, progress.total);
+  });
+  const indeterminate = computed(() => percent() === null);
+  const preparing = computed(() => updateProgress().received <= 0 && indeterminate());
+  const detail = computed(() => {
+    const progress = updateProgress();
     const pct = percent();
-    if (pct !== null && cur.total != null) {
-      return `${formatBytes(cur.received)} / ${formatBytes(cur.total)} · ${pct}%`;
+    if (pct !== null && progress.total != null) {
+      return `${formatBytes(progress.received)} / ${formatBytes(progress.total)} · ${pct}%`;
     }
-    if (cur.received > 0) {
-      return formatBytes(cur.received);
+    if (progress.received > 0) {
+      return formatBytes(progress.received);
     }
     return "";
-  };
-  const failedMessage = () =>
-    state().failedPhase === "install"
-      ? t("settings.updates.installFailed", { message: state().error })
-      : t("settings.updates.failed", { message: state().error });
+  });
+  const hasDetail = computed(() => detail() !== "");
+  const failedMessage = computed(() => {
+    const state = updateState();
+    return state.failedPhase === "install"
+      ? t("settings.updates.installFailed", { message: state.error })
+      : t("settings.updates.failed", { message: state.error });
+  });
 
   return (
     <View class={props.bordered ? "gap-2 border-t border-border/55 pt-3" : "gap-2 pt-1"}>
@@ -67,13 +75,13 @@ export function UpdateStatusBanner(props: {
                 ? t("settings.updates.preparing")
                 : t("settings.updates.downloadingTitle")}
             </Text>
-            <If when={detail() !== ""}>
+            <If when={hasDetail()}>
               <Text class="text-xs tabular-nums text-muted-foreground">{detail()}</Text>
             </If>
           </View>
           <Progress
             testID={props.progressTestID}
-            indeterminate={percent() === null}
+            indeterminate={indeterminate()}
             value={percent() ?? 0}
             accessibilityLabel={t("settings.updates.downloadingTitle")}
           />
@@ -108,18 +116,31 @@ export function UpdateStatusBanner(props: {
  * and status are pinned above the footer so long release notes never hide them.
  */
 export function UpdateDialog() {
-  const update = () => updateState().update;
-  const status = () => updateState().status;
-  const busy = () => status() === "checking" || status() === "downloading";
-  const canInstall = () => Boolean(update()?.canInstall);
-  const open = () => updateDialogOpen() && update() !== null;
-  const current = () => installedVersion();
-  const notes = () => formatReleaseNotes(update()?.notes ?? "", locale());
-  const showBanner = () =>
+  const update = computed(() => updateState().update);
+  const status = computed(() => updateState().status);
+  const busy = computed(() => status() === "checking" || status() === "downloading");
+  const canInstall = computed(() => Boolean(update()?.canInstall));
+  const open = computed(() => updateDialogOpen() && update() !== null);
+  const current = computed(() => installedVersion());
+  const notes = computed(() => formatReleaseNotes(update()?.notes ?? "", locale()));
+  const showBanner = computed(() =>
     status() === "downloading" ||
     status() === "ready" ||
     status() === "failed" ||
-    (update() !== null && !canInstall());
+    (update() !== null && !canInstall()),
+  );
+  const renderFooterBanner = () => (
+    <View class="gap-2">
+      <If when={status() === "downloading" || status() === "ready" || status() === "failed"}>
+        <UpdateStatusBanner progressTestID="update-dialog-progress" bordered />
+      </If>
+      <If when={update() !== null && !canInstall()}>
+        <Text class="border-t border-border/55 pt-2.5 text-xs text-muted-foreground">
+          {t("settings.updates.unavailable")}
+        </Text>
+      </If>
+    </View>
+  );
 
   const confirm = () => {
     const next = update();
@@ -148,22 +169,7 @@ export function UpdateDialog() {
       confirmDisabled={canInstall() && (busy() || status() === "ready")}
       onCancel={closeUpdateDialog}
       onConfirm={confirm}
-      footerBanner={
-        showBanner()
-          ? () => (
-            <View class="gap-2">
-              <If when={status() === "downloading" || status() === "ready" || status() === "failed"}>
-                <UpdateStatusBanner progressTestID="update-dialog-progress" bordered />
-              </If>
-              <If when={update() !== null && !canInstall()}>
-                <Text class="border-t border-border/55 pt-2.5 text-xs text-muted-foreground">
-                  {t("settings.updates.unavailable")}
-                </Text>
-              </If>
-            </View>
-          )
-          : undefined
-      }
+      footerBanner={showBanner() ? renderFooterBanner : undefined}
     >
       <View class="gap-3">
         <If when={update()?.shell}>

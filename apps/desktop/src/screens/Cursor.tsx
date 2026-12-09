@@ -1,14 +1,12 @@
-import { cleanup, effect, platform, Scroll, signal, Text, token, View } from "nsh";
+import { cleanup, computed, effect, platform, Scroll, signal, Text, token, View } from "nsh";
 import { Tabs as BaseTabs } from "nsh/base";
 import { Application, Tray, currentWindow, titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import type { AskQuestionSettings as AskQuestionConfig, DesktopState, ContextPreset, ModelsState } from "cursor-byok-next/native";
 import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import { Button, IconButton } from "../ui/Button";
 import { Icon } from "../ui/Icon";
 import { NavigationGroup, NavigationItem, NotificationDot, Surface } from "../ui/Surface";
-import type { Appearance } from "../ui/appearance";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
 import { Overview } from "./Overview";
@@ -17,8 +15,12 @@ import { SystemSettings } from "./SystemSettings";
 import type { ImageGenPreferences } from "./ImageGenSettings";
 import type { WebToolsPreferences } from "./WebToolsSettings";
 import {
+  AppServicesContext,
+  type DesktopPreferences,
+  type ModelPreferences,
+} from "./services";
+import {
   createTakeoverController,
-  TakeoverBanner,
   TakeoverDialog,
   TakeoverDock,
   type CursorTakeover,
@@ -28,35 +30,13 @@ import {
   acknowledgeCurrentUpdate,
   checkDueUpdates,
   currentUpdateVersion,
-  hasAvailableUpdate,
   hasUnreadUpdate,
   openUpdateDialog,
-  updateState,
 } from "./updates";
 
-export type { CursorTakeover };
+export type { CursorTakeover, DesktopPreferences, ImageGenPreferences, ModelPreferences, WebToolsPreferences };
 
 type Page = "overview" | "providers" | "calls" | "settings";
-
-export interface DesktopPreferences {
-  snapshot(): Promise<DesktopState>;
-  restore(): Promise<void>;
-  setDockIconVisible(visible: boolean): Promise<DesktopState>;
-  setSilentStart(enabled: boolean): Promise<DesktopState>;
-  setWindowPresence(presence: "open" | "closed"): Promise<void>;
-  setAppearance(appearance: Appearance): Promise<void>;
-  pickDirectory(): Promise<string | null>;
-}
-
-export interface ModelPreferences {
-  snapshot(): Promise<ModelsState>;
-  setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
-  setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
-  setCommitMessageModel(modelId: string | null): Promise<ModelsState>;
-  setAskQuestion(config: AskQuestionConfig): Promise<ModelsState>;
-}
-
-export type { ImageGenPreferences, WebToolsPreferences };
 
 export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; imageGen?: ImageGenPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
@@ -87,18 +67,19 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       cleanup(Application.on("reopen", () => window.focus()));
     }
   } else {
+    const trayVersion = computed(() => currentUpdateVersion());
+    const trayUnread = computed(() => hasUnreadUpdate());
     effect(() => {
-      const update = hasAvailableUpdate() ? updateState().update : null;
-      const unread = hasUnreadUpdate();
-      const version = update?.version ?? "";
+      const version = trayVersion();
+      const unread = trayUnread();
       Tray.set({
         icon: props.trayIcon,
-        tooltip: update ? t("tray.tooltipUpdate", { version }) : "Cursor-BYOK-Next",
+        tooltip: version ? t("tray.tooltipUpdate", { version }) : "Cursor-BYOK-Next",
         title: unread ? [{ text: "•", color: token("badge-dot") }] : undefined,
         onClick: reopen,
         menu: [
           { label: t("tray.open"), onSelect: reopen },
-          ...(update
+          ...(version
             ? [{
                 label: t("tray.updateAvailable", { version }),
                 onSelect: () => {
@@ -149,6 +130,16 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   const addProviderOpen = signal(false);
   const providersRefresh = signal(0);
   const takeoverController = createTakeoverController(props.takeover);
+  const services = {
+    takeover: props.takeover,
+    takeoverController,
+    calls: props.calls,
+    desktop: props.desktop,
+    models: props.models,
+    providers: props.providers,
+    webTools: props.webTools,
+    imageGen: props.imageGen,
+  };
   const title = () =>
     page() === "overview" ? t("nav.overview")
       : page() === "calls" ? t("nav.calls")
@@ -181,7 +172,8 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   };
 
   return (
-    <View class="flex-1 flex-row bg-background">
+    <AppServicesContext.Provider value={services}>
+      <View class="flex-1 flex-row bg-background">
       <Surface variant="sidebar" class="w-60 shrink-0 flex-col self-stretch pt-[env(safe-area-inset-top)]">
         {/* The system title bar is hidden: macOS's traffic lights float over the
             sidebar's top left, so the strip keeps their height free and drags
@@ -239,7 +231,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             />
           </BaseTabs>
         </Scroll>
-        <TakeoverDock controller={takeoverController} />
+        <TakeoverDock />
       </Surface>
 
       <View class="min-w-0 flex-1 pt-[env(safe-area-inset-top)]">
@@ -265,36 +257,22 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         </View>
 
         <If when={page() === "overview"}>
-          <Overview log={props.calls} providers={props.providers} />
+          <Overview />
         </If>
         <If when={page() === "settings"}>
-          <SystemSettings
-            takeover={props.takeover}
-            takeoverState={takeoverController.current}
-            onTakeoverState={takeoverController.mutate}
-            calls={props.calls}
-            desktop={props.desktop}
-            models={props.models}
-            providers={props.providers}
-            webTools={props.webTools}
-            imageGen={props.imageGen}
-          />
+          <SystemSettings />
         </If>
         <If when={page() === "calls" && selectedCall() === null}>
-          <Calls log={props.calls} onOpen={(callId) => selectedCall.set(callId)} />
+          <Calls onOpen={(callId) => selectedCall.set(callId)} />
         </If>
         <If when={page() === "calls" && selectedCall() !== null}>
           <CallDetails
             callId={selectedCall() ?? ""}
-            inspector={props.calls}
             onBack={() => selectedCall.set(null)}
           />
         </If>
         <If when={page() === "providers"}>
           <Providers
-            catalog={props.providers}
-            pickDirectory={() => props.desktop.pickDirectory()}
-            takeover={takeoverController}
             selectedId={selectedProviderId}
             onSelectId={(id) => selectedProviderId.set(id)}
             addOpen={addProviderOpen}
@@ -304,8 +282,9 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         </If>
       </View>
 
-      <TakeoverDialog controller={takeoverController} onOpenSettings={() => go("settings")} />
+      <TakeoverDialog onOpenSettings={() => go("settings")} />
       <UpdateDialog />
     </View>
+    </AppServicesContext.Provider>
   );
 }

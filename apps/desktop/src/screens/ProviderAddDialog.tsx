@@ -22,9 +22,10 @@ import { copyText } from "../ui/Record";
 import { SectionReveal, StatusBadge } from "../ui/Surface";
 import { controlMotion } from "../ui/motion";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
-import { protocolOptions, protocolTitle, type CustomProvidersCatalog } from "./ProviderDetail";
+import { protocolOptions, protocolTitle } from "./ProviderDetail";
 import { groupModels, modelLabel, prefixOf } from "./providerModelGroups";
 import { respellUrl, typedIds, urlHint } from "./providerForm";
+import { useAppServices } from "./services";
 
 const errorText = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
@@ -92,11 +93,11 @@ function DetectionLine(props: { item: () => DetectionView }) {
 export function ProviderAddDialog(props: {
   open: boolean;
   busy: () => boolean;
-  catalog: CustomProvidersCatalog;
   onBusy: (busy: boolean) => void;
   onCancel: () => void;
   onCreated: (created: ProviderCreateResult) => void;
 }) {
+  const { providers: catalog } = useAppServices();
   const name = signal("");
   const baseUrl = signal("");
   const protocol = signal<ProtocolKind>("openai-chat");
@@ -216,7 +217,7 @@ export function ProviderAddDialog(props: {
     modelGrid.set([]);
     try {
       if (each) {
-        const reply = await props.catalog.detectModels(
+        const reply = await catalog.detectModels(
           url,
           keySecret().trim(),
           JSON.stringify(ids),
@@ -224,7 +225,7 @@ export function ProviderAddDialog(props: {
         detectResults.set(reply.results);
         modelGrid.set(reply.models);
       } else {
-        const results = await props.catalog.detectProtocols(
+        const results = await catalog.detectProtocols(
           url,
           keySecret().trim(),
           detectModel().trim(),
@@ -261,7 +262,7 @@ export function ProviderAddDialog(props: {
     fetchNote.set(null);
     fetchSearch.set("");
     try {
-      const list = await props.catalog.previewModels(url, protocol(), keySecret().trim());
+      const list = await catalog.previewModels(url, protocol(), keySecret().trim());
       fetchedModels.set(list);
       fetchNote.set(list.length === 0 ? t("providers.add.fetchEmpty") : null);
     } catch (cause) {
@@ -355,7 +356,7 @@ export function ProviderAddDialog(props: {
     if (!url || props.busy() || candidateTests()[id]?.status === "testing") return;
     candidateTests.update((prev) => ({ ...prev, [id]: { status: "testing" } }));
     try {
-      const result = await props.catalog.testPreviewModel(
+      const result = await catalog.testPreviewModel(
         url,
         keySecret().trim(),
         candidateModel(id).protocol ?? protocol(),
@@ -481,7 +482,7 @@ export function ProviderAddDialog(props: {
     props.onBusy(true);
     formError.set(null);
     try {
-      const created = await props.catalog.createProvider(
+      const created = await catalog.createProvider(
         nextName,
         nextUrl,
         protocol(),
@@ -490,7 +491,7 @@ export function ProviderAddDialog(props: {
       );
       const ids = typedIds(modelsText());
       if (ids.length > 0) {
-        const snapshot = await props.catalog.addModels(
+        const snapshot = await catalog.addModels(
           created.providerId,
           JSON.stringify(ids.map((id) => candidateModel(id))),
         );

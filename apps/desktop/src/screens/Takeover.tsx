@@ -9,6 +9,7 @@ import { colorMotion } from "../ui/motion";
 import { copyText } from "../ui/Record";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
+import { useAppServices } from "./services";
 
 export interface CursorTakeover {
   status(): Promise<HarnessState>;
@@ -209,8 +210,8 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
   };
 }
 
-export function TakeoverDock(props: { controller: TakeoverController }) {
-  const c = props.controller;
+export function TakeoverDock() {
+  const c = useAppServices().takeoverController;
   const dotClass = () => {
     const tone = c.statusTone();
     if (tone === "success") return "bg-success";
@@ -287,8 +288,8 @@ export function TakeoverDock(props: { controller: TakeoverController }) {
   );
 }
 
-export function TakeoverBanner(props: { controller: TakeoverController }) {
-  const c = props.controller;
+export function TakeoverBanner() {
+  const c = useAppServices().takeoverController;
   const visible = () => Boolean(c.statusError()) || !c.caReady() || c.degraded() || !c.enabled();
   const isWarning = () => Boolean(c.statusError()) || !c.caReady() || c.degraded();
 
@@ -351,8 +352,8 @@ export function TakeoverBanner(props: { controller: TakeoverController }) {
   );
 }
 
-export function TakeoverDialog(props: { controller: TakeoverController; onOpenSettings: () => void }) {
-  const c = props.controller;
+export function TakeoverDialog(props: { onOpenSettings: () => void }) {
+  const c = useAppServices().takeoverController;
   const openSettings = () => {
     c.closeDialog();
     props.onOpenSettings();

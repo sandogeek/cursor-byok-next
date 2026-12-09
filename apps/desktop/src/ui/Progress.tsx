@@ -1,4 +1,4 @@
-import { createMotion, effect, reduceMotion, signal } from "nsh";
+import { computed, createMotion, effect, reduceMotion, signal } from "nsh";
 import { Progress as BaseProgress } from "nsh/base";
 
 /**
@@ -16,11 +16,11 @@ export function Progress(props: {
 }) {
   const trackWidth = signal(0);
   const slide = createMotion();
+  const indeterminate = computed(() => Boolean(props.indeterminate));
 
   effect(() => {
     const width = trackWidth();
-    const indeterminate = Boolean(props.indeterminate);
-    if (!indeterminate || width <= 0 || reduceMotion()) {
+    if (!indeterminate() || width <= 0 || reduceMotion()) {
       slide.reset();
       return;
     }
@@ -36,22 +36,23 @@ export function Progress(props: {
     });
   });
 
-  const toneClass = () => (props.tone === "success" ? "bg-success" : "bg-primary");
-  const indicatorClass = () =>
-    props.indeterminate
+  const toneClass = computed(() => (props.tone === "success" ? "bg-success" : "bg-primary"));
+  const indicatorClass = computed(() =>
+    indeterminate()
       ? `h-full w-1/3 rounded-full ${toneClass()}`
-      : `h-full rounded-full ${toneClass()} transition duration-180 ease-out motion-reduce:transition-none`;
+      : `h-full rounded-full ${toneClass()} transition duration-180 ease-out motion-reduce:transition-none`,
+  );
 
   return (
     <BaseProgress
-      value={props.indeterminate ? undefined : props.value}
-      indeterminate={props.indeterminate}
+      value={indeterminate() ? undefined : props.value}
+      indeterminate={indeterminate()}
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
       class={`w-full ${props.class ?? ""}`}
       trackClass="h-2 w-full overflow-hidden rounded-full bg-muted"
       indicatorClass={indicatorClass()}
-      indicatorStyle={props.indeterminate ? { transform: slide.transform } : undefined}
+      indicatorStyle={indeterminate() ? { transform: slide.transform } : undefined}
       onLayout={({ bounds }) => {
         if (bounds.size.width > 0 && bounds.size.width !== trackWidth()) {
           trackWidth.set(bounds.size.width);

@@ -28,6 +28,7 @@ import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { ModelSettingsDialog } from "./ModelSettingsDialog";
 import { groupModels, modelLabel } from "./providerModelGroups";
+import { useAppServices } from "./services";
 
 export interface CustomProvidersCatalog {
   snapshot(): Promise<ProvidersSnapshot>;
@@ -310,16 +311,14 @@ function ModelChip(props: {
 
 export function ProviderDetail(props: {
   provider: () => CustomProviderView;
-  catalog: CustomProvidersCatalog;
   masked: () => boolean;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
   onClose: () => void;
-  /** Opens the native folder picker; `null` when the user cancels. */
-  pickDirectory: () => Promise<string | null>;
   /** A counter the host dialog bumps when its close control is pressed. The
    * dirty check runs through the same path as closing the detail. */
   closeTick?: () => number;
 }) {
+  const { providers: catalog, desktop } = useAppServices();
   const name = signal(props.provider().name);
   const baseUrl = signal(props.provider().baseUrl);
   const protocol = signal<ProtocolKind>(props.provider().protocol);
@@ -449,7 +448,7 @@ export function ProviderDetail(props: {
     if (models.length === 0) return;
     const enable = !groupAllEnabled(models);
     await runAction(() =>
-      props.catalog.setModelsEnabled(
+      catalog.setModelsEnabled(
         props.provider().id,
         JSON.stringify(models.map((model) => model.id)),
         enable,
@@ -467,7 +466,7 @@ export function ProviderDetail(props: {
       let next: ProvidersSnapshot | null = null;
       if (basicDirty()) {
         if (isLocalMagpie()) {
-          next = await props.catalog.updateLocalMagpie(
+          next = await catalog.updateLocalMagpie(
             providerId,
             name().trim(),
             magpieConfigDir().trim() || null,
@@ -476,7 +475,7 @@ export function ProviderDetail(props: {
           magpieConfigDir.set("");
           magpieCacheDir.set("");
         } else {
-          next = await props.catalog.updateProvider(
+          next = await catalog.updateProvider(
             providerId,
             name().trim(),
             baseUrl().trim(),
@@ -488,7 +487,7 @@ export function ProviderDetail(props: {
       // nothing on disk changes.
       const updates = Object.values(draftModels());
       if (updates.length > 0) {
-        next = await props.catalog.updateModels(providerId, JSON.stringify(updates));
+        next = await catalog.updateModels(providerId, JSON.stringify(updates));
       }
       if (next) props.onSnapshot(next);
       draftModels.set({});
@@ -516,7 +515,7 @@ export function ProviderDetail(props: {
     syncingMagpie.set(true);
     actionError.set(null);
     try {
-      props.onSnapshot(await props.catalog.syncLocalMagpie());
+      props.onSnapshot(await catalog.syncLocalMagpie());
     } catch (cause) {
       actionError.set(errorText(cause));
     } finally {
@@ -525,7 +524,7 @@ export function ProviderDetail(props: {
   };
 
   const browseDir = async (which: "config" | "cache") => {
-    const dir = await props.pickDirectory();
+    const dir = await desktop.pickDirectory();
     if (!dir) return;
     if (which === "config") magpieConfigDir.set(dir);
     else magpieCacheDir.set(dir);
@@ -597,7 +596,7 @@ export function ProviderDetail(props: {
     if (modelTests()[model.id]?.status === "testing" || busy()) return;
     modelTests.update((prev) => ({ ...prev, [model.id]: { status: "testing" } }));
     try {
-      const result = await props.catalog.testModel(props.provider().id, model.id);
+      const result = await catalog.testModel(props.provider().id, model.id);
       modelTests.update((prev) => ({
         ...prev,
         [model.id]: result.ok
@@ -630,7 +629,7 @@ export function ProviderDetail(props: {
     busy.set(true);
     modalError.set(null);
     try {
-      const next = await props.catalog.deleteProvider(props.provider().id);
+      const next = await catalog.deleteProvider(props.provider().id);
       modal.set(null);
       props.onClose();
       props.onSnapshot(next);
@@ -654,7 +653,7 @@ export function ProviderDetail(props: {
     busy.set(true);
     modalError.set(null);
     try {
-      const next = await props.catalog.addKey(props.provider().id, keyLabel().trim(), secret);
+      const next = await catalog.addKey(props.provider().id, keyLabel().trim(), secret);
       props.onSnapshot(next);
       modal.set(null);
     } catch (cause) {
@@ -669,7 +668,7 @@ export function ProviderDetail(props: {
     fetchingModels.set(true);
     actionError.set(null);
     try {
-      const list = await props.catalog.fetchModels(props.provider().id);
+      const list = await catalog.fetchModels(props.provider().id);
       fetchedModels.set(list);
       fetchSearch.set("");
       pickedIds.set([]);
@@ -723,7 +722,7 @@ export function ProviderDetail(props: {
     busy.set(true);
     modalError.set(null);
     try {
-      const next = await props.catalog.addModels(
+      const next = await catalog.addModels(
         props.provider().id,
         JSON.stringify(payload),
       );
@@ -766,7 +765,7 @@ export function ProviderDetail(props: {
     busy.set(true);
     modalError.set(null);
     try {
-      const next = await props.catalog.addModels(
+      const next = await catalog.addModels(
         props.provider().id,
         JSON.stringify([
           {
@@ -906,7 +905,7 @@ export function ProviderDetail(props: {
               disabled={busy()}
               onChange={(ev) =>
                 void runAction(() =>
-                  props.catalog.setProviderEnabled(props.provider().id, ev.checked),
+                  catalog.setProviderEnabled(props.provider().id, ev.checked),
                 )
               }
             />
@@ -1054,12 +1053,12 @@ export function ProviderDetail(props: {
                       first={props.provider().keys[0]?.id === k().id}
                       onToggle={(enabled) =>
                         void runAction(() =>
-                          props.catalog.setKeyEnabled(props.provider().id, k().id, enabled),
+                          catalog.setKeyEnabled(props.provider().id, k().id, enabled),
                         )
                       }
                       onRemove={() =>
                         void runAction(() =>
-                          props.catalog.removeKey(props.provider().id, k().id),
+                          catalog.removeKey(props.provider().id, k().id),
                         )
                       }
                     />
@@ -1152,14 +1151,14 @@ export function ProviderDetail(props: {
                                 testResult={() => modelTests()[m().id] ?? null}
                                 onToggle={(enabled) =>
                                   void runAction(() =>
-                                    props.catalog.setModelEnabled(props.provider().id, m().id, enabled),
+                                    catalog.setModelEnabled(props.provider().id, m().id, enabled),
                                   )
                                 }
                                 onEdit={() => openSettings(m())}
                                 onRemove={() => {
                                   removeDraft(m().id);
                                   void runAction(() =>
-                                    props.catalog.removeModel(props.provider().id, m().id),
+                                    catalog.removeModel(props.provider().id, m().id),
                                   );
                                 }}
                                 onTest={() => void runTest(m())}
@@ -1486,9 +1485,7 @@ export function ProviderDetail(props: {
 export function ProviderDetailDialog(props: {
   open: boolean;
   provider: () => CustomProviderView | null;
-  catalog: CustomProvidersCatalog;
   masked: () => boolean;
-  pickDirectory: () => Promise<string | null>;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
   onClose: () => void;
 }) {
@@ -1520,9 +1517,7 @@ export function ProviderDetailDialog(props: {
       <If when={mounted()}>
         <ProviderDetail
           provider={() => shown()!}
-          catalog={props.catalog}
           masked={props.masked}
-          pickDirectory={props.pickDirectory}
           onSnapshot={props.onSnapshot}
           onClose={props.onClose}
           closeTick={() => closeTick()}

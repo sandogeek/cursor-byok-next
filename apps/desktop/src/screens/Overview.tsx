@@ -18,6 +18,7 @@ import { Surface } from "../ui/Surface";
 import { InfoTip } from "../ui/Tooltip";
 import { createPageReveal } from "../ui/motion";
 import { SnapshotSync } from "./callSync";
+import { useAppServices } from "./services";
 import {
   buildContributionCalendar,
   calculateRate,
@@ -497,7 +498,8 @@ function CalendarChart(props: { calendar: ContributionCalendarData; generation: 
   );
 }
 
-export function Overview(props: { log: UsageLog; providers: OverviewCatalog }) {
+export function Overview() {
+  const { calls: log, providers: providersCatalog } = useAppServices();
   const overview = signal(emptyOverview);
   const yearSeries = signal<TokenUsageBucket[]>([]);
   const yearEndMs = signal(Date.now());
@@ -518,7 +520,7 @@ export function Overview(props: { log: UsageLog; providers: OverviewCatalog }) {
   const sync = new SnapshotSync();
   const yearSync = new SnapshotSync();
   const reveal = createPageReveal();
-  void props.providers.snapshot().then((snapshot) => {
+  void providersCatalog.snapshot().then((snapshot) => {
     if (active) providers.set(snapshot);
   }).catch(() => undefined);
 
@@ -531,7 +533,7 @@ export function Overview(props: { log: UsageLog; providers: OverviewCatalog }) {
     const revision = sync.begin();
     loading.set(!initialized);
     readError.set("");
-    void props.log.overview(range.startMs, range.endMs, hashes, null).then((next) => {
+    void log.overview(range.startMs, range.endMs, hashes, null).then((next) => {
       if (active && sync.isLatest(revision)) overview.set(next);
     }).catch((cause: unknown) => {
       if (active && sync.isLatest(revision)) readError.set(errorText(cause));
@@ -546,7 +548,7 @@ export function Overview(props: { log: UsageLog; providers: OverviewCatalog }) {
   const loadYear = (hashes: string[]) => {
     const revision = yearSync.begin();
     const nowMs = Date.now();
-    void props.log.overview(null, null, hashes, null).then((next) => {
+    void log.overview(null, null, hashes, null).then((next) => {
       if (active && yearSync.isLatest(revision)) {
         yearEndMs.set(nowMs);
         yearSeries.set(next.tokenUsageSeries);

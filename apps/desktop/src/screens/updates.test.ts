@@ -2,6 +2,7 @@
 // release manifest is not reachable in a test run, so checks are driven via
 // injected fetchers and clocks.
 
+import { effect } from "nsh";
 import { beforeEach, expect, test } from "nsh/test";
 import { TextView } from "nsh/base";
 import {
@@ -24,6 +25,7 @@ import {
   startUpdateScheduler,
   UPDATE_CHECK_INTERVAL_MS,
   updateDialogOpen,
+  updateProgress,
   updateState,
   type UpdateState,
 } from "./updates";
@@ -60,8 +62,6 @@ test("an offered release opens the notes dialog", () => {
   updateState.set({
     status: "available",
     update: offered,
-    received: 0,
-    total: null,
     error: "",
   });
   openUpdateDialog();
@@ -74,8 +74,6 @@ test("dismissing the notes dialog keeps the offered release", () => {
   updateState.set({
     status: "available",
     update: offered,
-    received: 0,
-    total: null,
     error: "",
   });
   openUpdateDialog();
@@ -90,12 +88,11 @@ test("a download reports bytes against the manifest's size", () => {
   updateState.set({
     status: "downloading",
     update: { version: "1.1.0", url: "https://example.com/a.zip", canInstall: true, shell: true },
-    received: 1024,
-    total: 4096,
     error: "",
   });
-  expect(updateState().received).toBe(1024);
-  expect(updateState().total).toBe(4096);
+  updateProgress.set({ received: 1024, total: 4096 });
+  expect(updateProgress().received).toBe(1024);
+  expect(updateProgress().total).toBe(4096);
   expect(updateState().update?.shell).toBe(true);
 });
 
@@ -103,8 +100,6 @@ test("a failed check keeps the message the card shows", () => {
   updateState.set({
     status: "failed",
     update: null,
-    received: 0,
-    total: null,
     error: "manifest: signature does not match",
   });
   expect(updateState().error).toContain("signature");
@@ -308,31 +303,44 @@ test("formatBytes and downloadPercent format progress for display", () => {
   expect(downloadPercent(1500, 1000)).toBe(100);
 });
 
-test("installUpdate streams download progress, transitions to ready, and marks install failures", async () => {
+test("installUpdate streams download progress without invalidating updateState, throttles bursts, and marks install failures", async () => {
   updateState.set({
     status: "available",
     update: offered,
-    received: 0,
-    total: null,
     error: "",
   });
 
+  const statusEvents: string[] = [];
+  effect(() => {
+    statusEvents.push(updateState().status);
+  });
+  statusEvents.length = 0;
+
+  let clock = 1_000;
   const snapshots: Array<{ status: string; received: number; total: number | null }> = [];
   let restarted = false;
 
   await installUpdate({
+    now: () => clock,
+    throttleMs: 100,
     download: async (onProgress) => {
       onProgress?.({ received: 2_048, total: 8_192 });
       snapshots.push({
         status: updateState().status,
-        received: updateState().received,
-        total: updateState().total,
+        received: updateProgress().received,
+        total: updateProgress().total,
       });
+      // Burst within the throttle window is coalesced instead of writing every chunk.
+      clock += 20;
+      onProgress?.({ received: 4_096, total: 8_192 });
+      expect(updateProgress().received).toBe(2_048);
+
+      clock += 100;
       onProgress?.({ received: 6_144, total: 8_192 });
       snapshots.push({
         status: updateState().status,
-        received: updateState().received,
-        total: updateState().total,
+        received: updateProgress().received,
+        total: updateProgress().total,
       });
     },
     restart: async () => {
@@ -344,16 +352,16 @@ test("installUpdate streams download progress, transitions to ready, and marks i
     { status: "downloading", received: 2_048, total: 8_192 },
     { status: "downloading", received: 6_144, total: 8_192 },
   ]);
+  // Lifecycle state only transitions available -> downloading -> ready; progress chunks never touch it.
+  expect(statusEvents).toEqual(["downloading", "ready"]);
   expect(restarted).toBe(true);
   expect(updateState().status).toBe("ready");
-  expect(updateState().received).toBe(8_192);
+  expect(updateProgress().received).toBe(8_192);
 
   // Failure during download preserves the offered release and records failedPhase="install".
   updateState.set({
     status: "available",
     update: offered,
-    received: 0,
-    total: null,
     error: "",
   });
   await installUpdate({

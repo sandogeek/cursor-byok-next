@@ -6,6 +6,7 @@ import { createDrillReveal } from "../ui/motion";
 import { CallStatus, CodeBlock, FieldRow, modelLabel } from "../ui/Record";
 import { PageScroll } from "../ui/ScrollArea";
 import { Surface } from "../ui/Surface";
+import { useAppServices } from "./services";
 
 export interface CallInspector {
   detail(callId: string): Promise<CallDetailRecord | null>;
@@ -89,8 +90,9 @@ function CallFields(props: { call: CallRecord }) {
   );
 }
 
-export function CallDetails(props: { callId: string; inspector: CallInspector; onBack: () => void }) {
-  const state = resource(() => props.inspector.detail(props.callId));
+export function CallDetails(props: { callId: string; onBack: () => void }) {
+  const { calls } = useAppServices();
+  const state = resource(() => calls.detail(props.callId));
   const reveal = createDrillReveal();
   const detail = () => state();
   const request = () => detail()?.request;

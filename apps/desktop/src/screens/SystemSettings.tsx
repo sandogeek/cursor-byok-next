@@ -2,9 +2,8 @@ import { appInfo, openUrl, resource, signal, Text, View } from "nsh";
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, HarnessState, ImageGenPatch, ImageGenState, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
-import type { CursorTakeover, DesktopPreferences, ImageGenPreferences, ModelPreferences, WebToolsPreferences } from "./Cursor";
-import type { CustomProvidersCatalog } from "./Providers";
+import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, ImageGenPatch, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch } from "cursor-byok-next/native";
+import { useAppServices } from "./services";
 import { AskQuestionSettings, defaultAskQuestionSettings } from "./AskQuestionSettings";
 import { defaultImageGenState, ImageGenSettings } from "./ImageGenSettings";
 import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
@@ -103,26 +102,26 @@ function parsePort(text: string): number | null | undefined {
   return port <= 65_535 ? port : undefined;
 }
 
-export function SystemSettings(props: {
-  takeover: CursorTakeover;
-  takeoverState: () => HarnessState;
-  onTakeoverState: (next: HarnessState) => void;
-  calls: SettingsCallLog;
-  desktop: DesktopPreferences;
-  models: ModelPreferences;
-  providers: Pick<CustomProvidersCatalog, "snapshot">;
-  webTools?: WebToolsPreferences;
-  imageGen?: ImageGenPreferences;
-}) {
-  const calls = resource(() => props.calls.snapshot(), { initialValue: emptyCalls });
-  const models = resource(() => props.models.snapshot(), { initialValue: initialModels });
-  const providers = resource(() => props.providers.snapshot(), { initialValue: emptyProviders });
+export function SystemSettings() {
+  const {
+    takeover,
+    takeoverController,
+    calls: callsService,
+    desktop: desktopService,
+    models: modelsService,
+    providers: providersService,
+    webTools: webToolsService,
+    imageGen: imageGenService,
+  } = useAppServices();
+  const calls = resource(() => callsService.snapshot(), { initialValue: emptyCalls });
+  const models = resource(() => modelsService.snapshot(), { initialValue: initialModels });
+  const providers = resource(() => providersService.snapshot(), { initialValue: emptyProviders });
   const webTools = resource(
-    () => (props.webTools ? props.webTools.snapshot() : Promise.resolve(defaultWebToolsState)),
+    () => (webToolsService ? webToolsService.snapshot() : Promise.resolve(defaultWebToolsState)),
     { initialValue: defaultWebToolsState },
   );
   const imageGen = resource(
-    () => (props.imageGen ? props.imageGen.snapshot() : Promise.resolve(defaultImageGenState)),
+    () => (imageGenService ? imageGenService.snapshot() : Promise.resolve(defaultImageGenState)),
     { initialValue: defaultImageGenState },
   );
   const isDev = () => appInfo().development;
@@ -130,7 +129,7 @@ export function SystemSettings(props: {
     () => (isDev() ? Promise.resolve(false) : Application.launchAtLogin()),
     { initialValue: false },
   );
-  const desktop = resource(() => props.desktop.snapshot(), { initialValue: { showDockIcon: true, silentStart: false } });
+  const desktop = resource(() => desktopService.snapshot(), { initialValue: { showDockIcon: true, silentStart: false } });
   const appearance = signal<Appearance>("system");
   const busy = signal(false);
   const error = signal("");
@@ -140,7 +139,7 @@ export function SystemSettings(props: {
   const autostartApprovalPending = signal(false);
   const portDraft = signal<string | null>(null);
   const confirmClear = signal<"details" | "all" | "captures" | null>(null);
-  const capture = captureControls(props.takeover);
+  const capture = captureControls(takeover);
   const captureEnabled = signal(capture?.captureEnabled() ?? false);
   const category = signal<SettingsCategory>("all");
   const reveal = createPageReveal();
@@ -149,7 +148,7 @@ export function SystemSettings(props: {
     if (focused && !isDev()) autostart.refetch();
   });
 
-  const current = () => props.takeoverState();
+  const current = () => takeoverController.current();
   const log = () => calls() ?? emptyCalls;
   const modelSettings = () => models() ?? initialModels;
   /** The edit, or the saved port while the user has not typed. */
@@ -170,7 +169,7 @@ export function SystemSettings(props: {
   const applyAppearance = (value: Appearance) => {
     appearance.set(value);
     chooseAppearance(value);
-    props.desktop.setAppearance(value).catch((cause: unknown) => {
+    desktopService.setAppearance(value).catch((cause: unknown) => {
       console.warn("the native window appearance did not change", cause);
     });
   };
@@ -195,7 +194,7 @@ export function SystemSettings(props: {
     const port = parsePort(portText());
     if (port === undefined) return;
     void perform(async () => {
-      props.onTakeoverState(await props.takeover.setPreferredPort(port));
+      takeoverController.mutate(await takeover.setPreferredPort(port));
       portDraft.set(null);
       portNotice.set(t("settings.port.saved"));
     });
@@ -203,12 +202,12 @@ export function SystemSettings(props: {
 
   const toggleDetailed = (enabled: boolean) => {
     void perform(async () => {
-      calls.mutate(await props.calls.setDetailed(enabled));
+      calls.mutate(await callsService.setDetailed(enabled));
     });
   };
 
   const toggleCapture = (enabled: boolean) => {
-    const controls = captureControls(props.takeover);
+    const controls = captureControls(takeover);
     if (!controls) return;
     void perform(async () => {
       await controls.setCaptureEnabled(enabled);
@@ -217,7 +216,7 @@ export function SystemSettings(props: {
   };
 
   const openDebugger = async () => {
-    const controls = captureControls(props.takeover);
+    const controls = captureControls(takeover);
     const url = controls?.debuggerUrl();
     if (!url) {
       error.set(t("settings.debug.open_debugger_unavailable"));
@@ -234,7 +233,7 @@ export function SystemSettings(props: {
 
   const clearCaptures = () => {
     confirmClear.set(null);
-    const controls = captureControls(props.takeover);
+    const controls = captureControls(takeover);
     if (!controls) return;
     void perform(async () => {
       await controls.clearCaptures();
@@ -245,7 +244,7 @@ export function SystemSettings(props: {
     const next = preset as ContextPreset;
     if (!contextPresets.includes(next) || next === modelSettings().defaultContext) return;
     void perform(async () => {
-      models.mutate(await props.models.setDefaultContext(next));
+      models.mutate(await modelsService.setDefaultContext(next));
     });
   };
 
@@ -254,7 +253,7 @@ export function SystemSettings(props: {
     const saved = modelSettings().autoReviewModel ?? null;
     if (next === saved) return;
     void perform(async () => {
-      models.mutate(await props.models.setAutoReviewModel(next));
+      models.mutate(await modelsService.setAutoReviewModel(next));
     });
   };
 
@@ -263,27 +262,27 @@ export function SystemSettings(props: {
     const saved = modelSettings().commitMessageModel ?? null;
     if (next === saved) return;
     void perform(async () => {
-      models.mutate(await props.models.setCommitMessageModel(next));
+      models.mutate(await modelsService.setCommitMessageModel(next));
     });
   };
 
   const saveAskQuestion = (next: AskQuestionConfig) => {
     void perform(async () => {
-      models.mutate(await props.models.setAskQuestion(next));
+      models.mutate(await modelsService.setAskQuestion(next));
     });
   };
 
   const saveWebTools = (patch: WebToolsPatch) => {
-    if (!props.webTools) return Promise.resolve();
-    const client = props.webTools;
+    if (!webToolsService) return Promise.resolve();
+    const client = webToolsService;
     return perform(async () => {
       webTools.mutate(await client.update(patch));
     });
   };
 
   const saveImageGen = (patch: ImageGenPatch) => {
-    if (!props.imageGen) return Promise.resolve();
-    const client = props.imageGen;
+    if (!imageGenService) return Promise.resolve();
+    const client = imageGenService;
     return perform(async () => {
       imageGen.mutate(await client.update(patch));
     });
@@ -291,7 +290,7 @@ export function SystemSettings(props: {
 
   const toggleDock = (visible: boolean) => {
     void perform(async () => {
-      desktop.mutate(await props.desktop.setDockIconVisible(visible));
+      desktop.mutate(await desktopService.setDockIconVisible(visible));
     });
   };
 
@@ -310,14 +309,14 @@ export function SystemSettings(props: {
 
   const toggleSilentStart = (enabled: boolean) => {
     void perform(async () => {
-      desktop.mutate(await props.desktop.setSilentStart(enabled));
+      desktop.mutate(await desktopService.setSilentStart(enabled));
     });
   };
 
   const clear = (scope: "details" | "all") => {
     confirmClear.set(null);
     void perform(async () => {
-      calls.mutate(scope === "all" ? await props.calls.clearAll() : await props.calls.clearDetails());
+      calls.mutate(scope === "all" ? await callsService.clearAll() : await callsService.clearDetails());
       callsNotice.set(scope === "all" ? t("settings.storage.clearedAll") : t("settings.storage.clearedDetails"));
     });
   };
@@ -600,7 +599,7 @@ export function SystemSettings(props: {
           </If>
 
           <If when={showCategory("tools")}>
-            <If when={props.webTools !== undefined}>
+            <If when={webToolsService !== undefined}>
               <WebToolsSettings
                 state={() => webTools() ?? defaultWebToolsState}
                 loading={() => webTools.loading()}
@@ -610,7 +609,7 @@ export function SystemSettings(props: {
               />
             </If>
 
-            <If when={props.imageGen !== undefined}>
+            <If when={imageGenService !== undefined}>
               <ImageGenSettings
                 state={() => imageGen() ?? defaultImageGenState}
                 loading={() => imageGen.loading()}

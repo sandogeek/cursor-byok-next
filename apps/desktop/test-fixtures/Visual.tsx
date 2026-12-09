@@ -5,7 +5,7 @@ import { Cursor } from "../src/screens/Cursor";
 import { defaultAskQuestionSettings } from "../src/screens/AskQuestionSettings";
 import { defaultWebToolsState } from "../src/screens/WebToolsSettings";
 import { restoreLocale } from "../src/screens/Language";
-import { updateDialogOpen, updateState } from "../src/screens/updates";
+import { updateDialogOpen, updateProgress, updateState } from "../src/screens/updates";
 import trayIcon from "./tray.svg";
 
 if (host.params.colorScheme === "light" || host.params.colorScheme === "dark") {
@@ -42,9 +42,11 @@ if (host.params.showUpdate) {
       canInstall: true,
       shell: false,
     },
+    error: "",
+  });
+  updateProgress.set({
     received: downloading ? 18_450_000 : 0,
     total: downloading ? 42_600_000 : null,
-    error: "",
   });
   updateDialogOpen.set(true);
 }
