@@ -10,6 +10,7 @@
   "icon": "assets/icon.png",
   "singleInstance": true,
   "window": {
+    "title": "Cursor-BYOK-Next",
     "titleBar": { "style": "hidden" },
     "defaultSize": { "width": 1100, "height": 760 },
     "minSize": { "width": 960, "height": 640 }

@@ -94,7 +94,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       });
     });
     if (platform.desktop) {
-      window.set({ closeOnPress: false });
+      window.set({ title: "Cursor-BYOK-Next", closeOnPress: false });
       window.on("closePress", () => window.hide());
       cleanup(Application.on("reopen", reopen));
       cleanup(window.on("focusChange", ({ focused }) => {
