@@ -104,6 +104,7 @@ CA 私钥不出本机。API Key 只在 `providers.json`（权限 0600）；调�
 ## 文档
 
 - `docs/protocol/`：Cursor 协议字段的含义与证据
+- `docs/cursor-sandbox-mbx.md`：在 Cursor / Grok Build 沙盒中使用 `mbx` 编译缓存的配置说明
 - `apps/desktop/docs/`：每一步的移植记录（目录映射、与上游的每一处刻意差异及原因、必须保持的不变量）
 
 ## 致谢

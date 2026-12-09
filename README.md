@@ -120,6 +120,7 @@ The CA private key never leaves the machine. API keys stay in
 ## Documentation
 
 - `docs/protocol/` — what the Cursor protocol fields mean, with evidence
+- `docs/cursor-sandbox-mbx.md` — using `mbx` build cache inside Cursor / Grok Build's Agent sandbox
 - `apps/desktop/docs/` — port records for each step: directory mapping, every
   intentional difference from upstream and why, and the invariants it must keep
 
