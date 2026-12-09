@@ -9,6 +9,7 @@ mod compatibility;
 mod context;
 pub(crate) mod image_gen;
 mod knowledge;
+mod labeling;
 mod proxy;
 mod server_config;
 pub(crate) mod web_tools;
@@ -237,8 +238,9 @@ pub(crate) const MISC_PATHS: [&str; 8] = [
 /// Each path lives in the group constant next to the handler that serves it, so
 /// the route table and this list cannot drift apart.
 pub(crate) fn provided_paths() -> impl Iterator<Item = &'static str> {
-    const GROUPS: [&[&str]; 9] = [
+    const GROUPS: [&[&str]; 10] = [
         &INFERENCE_PATHS,
+        &labeling::LABELING_PATHS,
         &ACCOUNT_PATHS,
         &CATALOG_PATHS,
         &KNOWLEDGE_PATHS,
@@ -286,6 +288,7 @@ fn router(
         image_gen_settings,
     } = services;
     let router = inference_routes(Router::new())
+        .merge(labeling_routes())
         .merge(account_routes())
         .merge(catalog_routes())
         .merge(knowledge_routes())
@@ -323,6 +326,18 @@ fn inference_routes(router: Router) -> Router {
     router
         .route(INFERENCE_PATHS[0], post(run_inference_sse))
         .route(INFERENCE_PATHS[1], post(bidi_append))
+}
+
+fn labeling_routes() -> Router {
+    Router::new()
+        .route(
+            labeling::LABELING_PATHS[0],
+            post(labeling::record_followup_classification),
+        )
+        .route(
+            labeling::LABELING_PATHS[1],
+            post(labeling::record_post_turn_labeling),
+        )
 }
 
 fn account_routes() -> Router {
@@ -625,7 +640,7 @@ mod tests {
         let owned: Vec<&str> = provided_paths().collect();
         assert_eq!(
             owned.len(),
-            2 + 9 + 7 + 4 + 1 + 1 + 2 + 1 + 8,
+            2 + 2 + 9 + 7 + 4 + 1 + 1 + 2 + 1 + 8,
             "route count changed"
         );
         for (index, path) in owned.iter().enumerate() {

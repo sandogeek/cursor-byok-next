@@ -39,8 +39,8 @@ service InferenceService {
 | 方法 | 输入 | 输出 | 传输形态 | proto 行 | 接管状态 |
 | --- | --- | --- | --- | --- | --- |
 | `Stream` | `InferenceStreamRequest` | `InferenceStreamResponse` | server-stream | 58436 | 直接推理 RPC；local loop 通过适配器折成 `invoke_model`，无需另接 |
-| `RecordAgentFollowupClassification` | `AgentFollowupCategorizationRequest` | `Empty` | unary | 58437 | 埋点，不接管 |
-| `RecordAgentPostTurnLabeling` | `AgentPostTurnLabelingRequest` | `Empty` | unary | 58438 | 埋点，不接管 |
+| `RecordAgentFollowupClassification` | `AgentFollowupCategorizationRequest` | `Empty` | unary | 58437 | 本地空返回（`Empty`），避免把 `custom:` 模型名送给官方报 `ERROR_BAD_MODEL_NAME` |
+| `RecordAgentPostTurnLabeling` | `AgentPostTurnLabelingRequest` | `Empty` | unary | 58438 | 本地空返回（`Empty`），避免把 `custom:` 模型名送给官方报 `ERROR_BAD_MODEL_NAME` |
 | `RunInference` | `RunInferenceClientMessage` | `RunInferenceServerMessage` | bidi | 58439 | http2 主通道，未接管 |
 | `RunInferenceSSE` | `BidiRequestId` | `RunInferenceServerMessage` | server-stream | 58440 | 白名单已有、无 handler |
 | `RunInferencePoll` | `BidiPollRequest` | `BidiPollResponse` | poll | 58441 | 未接管 |

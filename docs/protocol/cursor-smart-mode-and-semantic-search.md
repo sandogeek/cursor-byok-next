@@ -347,7 +347,7 @@ run_ready.prompt_model_metadata.cursor_router_setting
 **保持不设，等价于客户端语义上的 `unset`。** 理由：
 
 1. 它**不影响功能**：不改 prompt、不改工具、不改工具执行。唯一消费点是两条 labeling unary。
-2. 本仓库不实现也不转发 `InferenceService/RecordAgentFollowupClassification` 与 `RecordAgentPostTurnLabeling`（协议见 `aiserver_v1.proto:58437-58438`；本地后端 path 表 `apps/desktop/src/backend/mod.rs:165-236` 没有它们），客户端发出的这两条会原样转发到官方或失败；无论填什么都不会被本仓库读到。
+2. 本仓库对 `InferenceService/RecordAgentFollowupClassification` 与 `RecordAgentPostTurnLabeling`（协议见 `aiserver_v1.proto:58437-58438`）只做本地空返回（`google.protobuf.Empty`），不解析也不转发到官方；无论填什么都不会被本仓库读到。
 3. 填 `"unset"` 的唯一理论收益是「让上游 labeling 数据正确标记」。但我们在 `run_ready` 里已经把 `routed_model_display_name` 填成插件模型名（`inference/mod.rs` `run_ready_defaults`），若同时声称 `unset` 会给出**互相矛盾**的标签（路由名存在但 router 说没路由过）。按「不主动制造矛盾标签」处理更稳。
 4. **未确认**：`"unset"` 的字面取值没有在 `daemon.cjs` / `121.js` / `workbench` / `cursor-always-local` 四处任一处找到写入点（检索 `cursorRouterSetting\s*:\s*"` 无命中），所以它很可能是服务端（api2）写入的字符串。本文不把「`unset` 是枚举值」写成事实，只说：本仓库下发任何字符串都只会进 labeling 报文。
 
