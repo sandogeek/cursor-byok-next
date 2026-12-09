@@ -296,7 +296,12 @@ fn router(
         .merge(commit_message_routes())
         .merge(web_tools_routes())
         .merge(image_gen_routes())
-        .merge(misc_routes());
+        .merge(misc_routes())
+        // A browser reaches the account endpoints with a CORS preflight first.
+        // That `OPTIONS` has no local handler; answering it locally would drop
+        // every `access-control-*` header, so Chromium would fail the whole
+        // request before Cursor ever reads a membership profile.
+        .method_not_allowed_fallback(forward_method_not_allowed);
     #[cfg(feature = "cursor-capture")]
     let router = {
         let store = exchange_store.unwrap_or_else(|| cursor_capture::ExchangeStore::memory(200));
@@ -320,6 +325,17 @@ fn router(
         .layer(Extension(web_tools_settings))
         .layer(Extension(web_tools_runtime))
         .layer(Extension(image_gen_settings))
+}
+
+/// A request whose path is local but whose method has no handler goes upstream
+/// unchanged. The one that matters is the browser's CORS preflight: answering
+/// `OPTIONS` locally without `access-control-*` headers makes Chromium fail the
+/// whole request, so Cursor never reads an account or membership response.
+async fn forward_method_not_allowed(
+    Extension(proxy): Extension<proxy::CursorProxy>,
+    request: Request<Body>,
+) -> Result<Response<Body>> {
+    proxy::forward_request(&proxy, request).await
 }
 
 fn inference_routes(router: Router) -> Router {
@@ -625,7 +641,8 @@ mod tests {
     use crate::protocol::proto::{agent::v1 as agent, aiserver::v1 as ai, inference::v1 as pb};
     use axum::{
         body::Body,
-        http::{Request, StatusCode, header},
+        http::{HeaderValue, Request, StatusCode, header},
+        response::Response,
     };
     use futures_util::StreamExt;
     use prost::Message;
@@ -655,14 +672,38 @@ mod tests {
         }
     }
 
+    /// A stand-in for Cursor's upstream host. Every forwarded request gets a
+    /// CORS reply, so tests that exercise the method fallback stay offline.
+    async fn upstream_stub() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().fallback(|| async {
+            let mut response = Response::new(Body::empty());
+            response.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                HeaderValue::from_static("vscode-file://vscode-app"),
+            );
+            response.headers_mut().insert(
+                header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+                HeaderValue::from_static("true"),
+            );
+            response
+        });
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), task)
+    }
+
     #[tokio::test]
     async fn every_provided_path_is_actually_served_locally() {
         let root = tempfile::tempdir().unwrap();
         let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
-        let router = router_for_test(knowledge, proxy::CursorProxy::default());
+        let (upstream, server) = upstream_stub().await;
+        let router = router_for_test(knowledge, proxy::CursorProxy::at(&upstream));
         for path in provided_paths() {
-            // `DELETE` matches no route, so axum answers 405 for a registered path
-            // and 404 for an unregistered one without running any handler.
+            // `DELETE` has no local handler: a registered path forwards it to the
+            // stub, an unregistered one is still a 404.
             let response = router
                 .clone()
                 .oneshot(Request::delete(path).body(Body::empty()).unwrap())
@@ -670,10 +711,53 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 response.status(),
-                StatusCode::METHOD_NOT_ALLOWED,
+                StatusCode::OK,
                 "{path} is advertised to the MITM layer but has no local route"
             );
         }
+        let response = router
+            .oneshot(
+                Request::delete("/not-a-local-path")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        server.abort();
+    }
+
+    /// Chromium sends `OPTIONS` before a `fetch` that carries `Authorization`.
+    /// A local 405 without CORS headers makes it drop the whole request; the
+    /// preflight has to reach the upstream exactly like Cursor's own traffic.
+    #[tokio::test]
+    async fn a_cors_preflight_is_forwarded_to_the_upstream() {
+        let root = tempfile::tempdir().unwrap();
+        let knowledge = KnowledgeService::with_root(root.path().join("rules")).unwrap();
+        let (upstream, server) = upstream_stub().await;
+        let router = router_for_test(knowledge, proxy::CursorProxy::at(&upstream));
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::OPTIONS)
+                    .uri("/auth/full_stripe_profile")
+                    .header(header::ORIGIN, "vscode-file://vscode-app")
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "authorization")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some("vscode-file://vscode-app")
+        );
+        server.abort();
     }
 
     async fn append(
