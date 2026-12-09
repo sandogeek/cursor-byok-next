@@ -2388,7 +2388,26 @@ test("供应商列表支持搜索、打码、折叠已关闭分区与删除确�
   await app.press("id:provider-switch-p-active");
   await app.waitUntil(() => app.texts().includes("已关闭的供应商 2"));
 
-  await app.press("id:provider-row-p-active");
+  const rowLayout = app.layout("id:provider-row-p-active");
+  const switchLayout = app.layout("id:provider-switch-p-active");
+  expect(rowLayout).not.toBeNull();
+  expect(switchLayout).not.toBeNull();
+  expect(rowLayout!.x + rowLayout!.width).toBeGreaterThan(
+    switchLayout!.x + switchLayout!.width,
+  );
+
+  // 点击横条左上角内边距区域即可打开详情，且背景列表不发生位移
+  await app.press("id:provider-row-p-active", { position: { x: 4, y: 4 } });
+  await app.waitUntil(() => app.texts().includes("删除供应商"));
+  const rowLayoutWhileOpen = app.layout("id:provider-row-p-active");
+  expect(rowLayoutWhileOpen?.y).toBe(rowLayout!.y);
+  await app.press("关闭");
+  await app.waitUntil(() => !app.texts().includes("删除供应商"));
+
+  // 点击横条最右侧箭头区域同样可打开详情
+  await app.press("id:provider-row-p-active", {
+    position: { x: rowLayout!.width - 8, y: rowLayout!.height / 2 },
+  });
   await app.waitUntil(() => app.texts().includes("删除供应商"));
   await app.press("id:provider-detail-delete");
   await app.press("确认删除");

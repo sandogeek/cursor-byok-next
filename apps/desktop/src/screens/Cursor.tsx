@@ -245,7 +245,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
           desktop={{ windowDrag: titleBar().right === 0 }}
         >
           <Text role="header" class="text-xl font-semibold text-foreground">{title()}</Text>
-          <If when={page() === "providers" && selectedProviderId() === null}>
+          <If when={page() === "providers"}>
             <View class="flex-row items-center gap-2" desktop={{ windowDrag: false }}>
               <Button
                 size="sm"

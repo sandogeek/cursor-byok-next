@@ -43,15 +43,15 @@ function ProviderRow(props: {
   const subtitle = () =>
     isLocalMagpie()
       ? [
-          p().host,
-          t("providers.row.modelCount", { count: String(p().models.length) }),
-          t("providers.localMagpie.readOnlyTag"),
-        ].join(" · ")
+        p().host,
+        t("providers.row.modelCount", { count: String(p().models.length) }),
+        t("providers.localMagpie.readOnlyTag"),
+      ].join(" · ")
       : [
-          p().host,
-          t("providers.row.modelCount", { count: String(p().models.length) }),
-          protocolTitle(p().protocol),
-        ].join(" · ");
+        p().host,
+        t("providers.row.modelCount", { count: String(p().models.length) }),
+        protocolTitle(p().protocol),
+      ].join(" · ");
   const keySummary = () => {
     if (isLocalMagpie()) {
       if (p().localMagpie?.error) return t("providers.localMagpie.errorShort");
@@ -74,16 +74,15 @@ function ProviderRow(props: {
 
   return (
     <View
-      class={`group flex-row items-center gap-4 px-4 py-3 ${colorMotion} hover:bg-muted/35 ${
-        props.first() ? "" : "border-t border-border/55"
-      }`}
+      class={`relative ${props.first() ? "" : "border-t border-border/55"}`}
     >
       <BaseButton
         accessibilityLabel={p().name}
         testID={`provider-row-${p().id}`}
         onPress={props.onOpen}
-        class="min-w-0 flex-1 flex-row items-center justify-between gap-4 rounded-(--radius) bg-transparent text-left focus-visible:ring-2 focus-visible:ring-ring"
-      >
+        class={`absolute inset-0 bg-transparent ${colorMotion} hover:bg-muted/35 active:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring`}
+      />
+      <View class="pointer-events-none flex-row items-center gap-4 px-4 py-3">
         <View class="min-w-0 flex-1 flex-row items-center gap-3">
           <View class={p().enabled ? "shrink-0" : "shrink-0 opacity-55"}>
             <LetterMark name={p().name} size={32} />
@@ -91,9 +90,8 @@ function ProviderRow(props: {
           <View class="min-w-0 flex-1 gap-1">
             <View class="flex-row items-center gap-2">
               <Text
-                class={`truncate text-sm font-semibold ${
-                  p().enabled ? "text-foreground" : "text-foreground/80"
-                }`}
+                class={`truncate text-sm font-semibold ${p().enabled ? "text-foreground" : "text-foreground/80"
+                  }`}
               >
                 {p().name}
               </Text>
@@ -111,16 +109,18 @@ function ProviderRow(props: {
           <View class={`size-2 rounded-full ${dotClass()}`} />
           <Text class="font-mono text-xs text-muted-foreground">{keySummary()}</Text>
         </View>
-      </BaseButton>
-      <View class="shrink-0 flex-row items-center gap-2.5">
-        <Switch
-          checked={p().enabled}
-          label={t("providers.toggle", { name: p().name })}
-          testID={`provider-switch-${p().id}`}
-          disabled={props.busy()}
-          onChange={(ev) => props.onToggle(ev.checked)}
-        />
-        <Icon name="chevronRight" size="sm" tone="muted" />
+        <View class="shrink-0 flex-row items-center gap-2.5">
+          <View class="pointer-events-auto">
+            <Switch
+              checked={p().enabled}
+              label={t("providers.toggle", { name: p().name })}
+              testID={`provider-switch-${p().id}`}
+              disabled={props.busy()}
+              onChange={(ev) => props.onToggle(ev.checked)}
+            />
+          </View>
+          <Icon name="chevronRight" size="sm" tone="muted" />
+        </View>
       </View>
     </View>
   );
@@ -187,7 +187,7 @@ export function Providers(props: {
       void catalog
         .snapshot()
         .then((next) => applySnapshot(next))
-        .catch(() => {});
+        .catch(() => { });
     }
   }, 2000);
   cleanup(() => clearInterval(pollTimer));
@@ -234,63 +234,63 @@ export function Providers(props: {
 
   return (
     <View class="min-h-0 flex-1">
-        <PageScroll contentClass="grow gap-4 px-5">
-          <TakeoverBanner />
+      <PageScroll contentClass="grow gap-4 px-5">
+        <TakeoverBanner />
 
-          <If when={state.loading() && !hasLoaded()}>
-            <Surface class="items-center justify-center p-8">
-              <Text class="text-sm text-muted-foreground">{t("providers.loading")}</Text>
-            </Surface>
+        <If when={state.loading() && !hasLoaded()}>
+          <Surface class="items-center justify-center p-8">
+            <Text class="text-sm text-muted-foreground">{t("providers.loading")}</Text>
+          </Surface>
+        </If>
+
+        <If when={state.error() && !hasLoaded()}>
+          <Surface class="gap-3 p-6">
+            <Text role="alert" class="text-sm text-warning">
+              {t("providers.error.status")}
+            </Text>
+            <Button
+              variant="secondary"
+              size="sm"
+              label={t("common.retry")}
+              onPress={() => state.refetch()}
+            />
+          </Surface>
+        </If>
+
+        <If when={!state.error() || hasLoaded()}>
+          <If when={state.error() && hasLoaded()}>
+            <Text role="alert" class="text-sm text-warning">
+              {t("providers.error.status")}
+            </Text>
           </If>
 
-          <If when={state.error() && !hasLoaded()}>
-            <Surface class="gap-3 p-6">
-              <Text role="alert" class="text-sm text-warning">
-                {t("providers.error.status")}
+          <If when={actionError()}>
+            <Text role="alert" class="text-sm text-warning">{actionError()}</Text>
+          </If>
+
+          <If when={current().providers.length === 0 && (!state.loading() || hasLoaded())}>
+            <View
+              class="min-h-64 flex-1 items-center justify-center gap-3 rounded-(--radius-lg) border border-dashed border-border p-8"
+              style={reveal.style}
+            >
+              <Text role="header" class="text-base font-semibold text-foreground">
+                {t("providers.empty.title")}
+              </Text>
+              <Text class="max-w-md text-center text-sm text-muted-foreground">
+                {t("providers.empty.body")}
               </Text>
               <Button
-                variant="secondary"
+                variant="primary"
                 size="sm"
-                label={t("common.retry")}
-                onPress={() => state.refetch()}
+                label={t("providers.add.open")}
+                testID="providers-empty-add"
+                onPress={() => props.onAddOpenChange(true)}
               />
-            </Surface>
+            </View>
           </If>
 
-          <If when={!state.error() || hasLoaded()}>
-            <If when={state.error() && hasLoaded()}>
-              <Text role="alert" class="text-sm text-warning">
-                {t("providers.error.status")}
-              </Text>
-            </If>
-
-            <If when={actionError()}>
-              <Text role="alert" class="text-sm text-warning">{actionError()}</Text>
-            </If>
-
-            <If when={current().providers.length === 0 && (!state.loading() || hasLoaded())}>
-              <View
-                class="min-h-64 flex-1 items-center justify-center gap-3 rounded-(--radius-lg) border border-dashed border-border p-8"
-                style={reveal.style}
-              >
-                <Text role="header" class="text-base font-semibold text-foreground">
-                  {t("providers.empty.title")}
-                </Text>
-                <Text class="max-w-md text-center text-sm text-muted-foreground">
-                  {t("providers.empty.body")}
-                </Text>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  label={t("providers.add.open")}
-                  testID="providers-empty-add"
-                  onPress={() => props.onAddOpenChange(true)}
-                />
-              </View>
-            </If>
-
-            <If when={current().providers.length > 0}>
-              <View class="gap-4" style={reveal.style}>
+          <If when={current().providers.length > 0}>
+            <View class="gap-4" style={reveal.style}>
               <View class="flex-row items-center justify-between gap-3">
                 <View class="min-w-0 flex-1 max-w-xs">
                   <SearchField
@@ -380,40 +380,39 @@ export function Providers(props: {
                       })}
                     </Text>
                     <View
-                      class={`shrink-0 transition-transform duration-180 ease-soft motion-reduce:transition-none ${
-                        disabledExpanded() ? "rotate-90" : "rotate-0"
-                      }`}
+                      class={`shrink-0 transition-transform duration-180 ease-soft motion-reduce:transition-none ${disabledExpanded() ? "rotate-90" : "rotate-0"
+                        }`}
                     >
                       <Icon name="chevronRight" size="xs" tone="muted" />
                     </View>
                   </BaseButton>
                 </Collapsible>
               </If>
-              </View>
-            </If>
+            </View>
           </If>
-        </PageScroll>
+        </If>
+      </PageScroll>
 
-        <ProviderDetailDialog
-          open={props.selectedId() !== null}
-          provider={() => selectedProvider()}
-          masked={() => masked()}
-          onSnapshot={applySnapshot}
-          onClose={() => props.onSelectId(null)}
-        />
+      <ProviderDetailDialog
+        open={props.selectedId() !== null}
+        provider={() => selectedProvider()}
+        masked={() => masked()}
+        onSnapshot={applySnapshot}
+        onClose={() => props.onSelectId(null)}
+      />
 
-        <ProviderAddDialog
-          open={props.addOpen()}
-          busy={() => busy()}
-          onBusy={(next) => busy.set(next)}
-          onCancel={() => props.onAddOpenChange(false)}
-          onCreated={(created) => {
-            applySnapshot(created.snapshot);
-            props.onAddOpenChange(false);
-            props.onSelectId(created.providerId);
-            busy.set(false);
-          }}
-        />
+      <ProviderAddDialog
+        open={props.addOpen()}
+        busy={() => busy()}
+        onBusy={(next) => busy.set(next)}
+        onCancel={() => props.onAddOpenChange(false)}
+        onCreated={(created) => {
+          applySnapshot(created.snapshot);
+          props.onAddOpenChange(false);
+          props.onSelectId(created.providerId);
+          busy.set(false);
+        }}
+      />
     </View>
   );
 }
