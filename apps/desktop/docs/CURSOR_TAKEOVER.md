@@ -9,18 +9,18 @@
 
 ```text
 cursor-byok/server/src/local_app/          apps/desktop/src/harness/
-├── mod.rs             235 行  CursorHarness  ├── mod.rs              507 行
-├── proxy.rs           223 行  代理与路由      ├── proxy.rs            405 行
-├── settings.rs        111 行  settings.json  ├── settings.rs         253 行
-├── account.rs         175 行  state.vscdb    ├── account.rs          305 行
-├── process.rs          91 行  结束 Cursor    ├── process.rs           99 行
-└── ca/
-    ├── mod.rs         239 行  CA 生成与信任   ├── ca.rs               286 行（目录收成单文件）
-    └── windows.rs      75 行  Win32 ROOT 枚举 └── windows.rs           79 行
-                                               └── state.rs            94 行（新增：意图与端口持久化）
+├── mod.rs             235 行  CursorHarness  ├── mod.rs             1214 行
+├── proxy.rs           223 行  代理与路由      ├── proxy.rs            817 行
+├── settings.rs        111 行  settings.json  ├── settings.rs         355 行
+├── account.rs         175 行  state.vscdb    ├── account.rs          303 行
+├── process.rs          91 行  结束 Cursor    ├── process.rs          265 行（macOS 还回收 grok-agents）
+└── ca/                                    ├── session_env.rs      276 行（新增：Aqua 会话代理 env）
+    ├── mod.rs         239 行  CA 生成与信任   ├── ca.rs               295 行（目录收成单文件）
+    └── windows.rs      75 行  Win32 ROOT 枚举 └── windows.rs          134 行
+                                               └── state.rs           332 行（新增：意图与端口持久化）
 ```
 
-行数为 `wc -l` 实测，两侧都含 `#[cfg(test)]`。nsh 侧新增 `state.rs`、操作串行化、后端热接线、代理生命周期与状态降级测试。
+行数为 `wc -l` 实测，两侧都含 `#[cfg(test)]`。nsh 侧新增 `state.rs`、`session_env.rs`、操作串行化、后端热接线、代理生命周期与状态降级测试。
 
 `request_uses_local_cursor_token` 现由 `backend/` 账号与兼容 stub 消费。`is_cursor_host` / `UPSTREAM_URL_HEADER` 由转发层读取：
 
@@ -73,6 +73,8 @@ pub use self::proxy::{is_cursor_host, Routing as ProxyRouting, UPSTREAM_URL_HEAD
 | 29 | 启停参数 | `SetEnabled { enabled }`（HTTP DTO） | native 边界仍是 `setEnabled(enabled: boolean)`，核心是 `set_takeover(TakeoverIntent)` | 前端开关就该是布尔，但核心状态机不该收裸 bool；`From<bool>` 是唯一的翻译点 |
 | 30 | 首选端口的表示 | 整数端口，`0` 表示让系统分配 | `PortChoice::{Unset, OsAssigned, Fixed(NonZeroU16)}` | `Fixed(0)` 与 `OsAssigned` 原本是两个可构造但不相等的状态，落到文件后读回来会变成另一个；`NonZeroU16` 让零只可能是 `OsAssigned`。边界仍是 `Option<u16>` |
 | 31 | 读不出来的意图 / 外观 | 直接回默认值 | 仍是默认值，但拒绝文件与解析失败会带路径 `warn` | 缺文件是首次运行，静默；权限、I/O、JSON 损坏是故障，静默重置会让用户无法诊断 |
+| 32 | Glass daemon 代理 | 无（上游只写 `settings.json`） | macOS 上 `launchctl setenv` `HTTPS_PROXY` / `HTTP_PROXY` / `NODE_USE_SYSTEM_CA=1`；签名规则与 `settings.json` 相同（外来 `HTTPS_PROXY` 不动；loopback 旧端口可改写） | Cursor Glass 的 `grok-agents` 不读 `settings.json` 也不读 `proxy-routes.json`，只认启动时环境变量。会话级注入是 Dock/Spotlight 启动能带到 Molten engine 的唯一非补丁路径。不设 `NODE_USE_ENV_PROXY`（daemon 自己读 `HTTPS_PROXY`）、不设 `NODE_EXTRA_CA_CERTS`（避免所有 Node GUI 信任本 CA）。Linux / Windows 第一刀不做 |
+| 33 | 结束 Cursor 的时机与范围 | 仅当 `settings.json` 尚未生效时 `pkill Cursor` | 每次 enable 在写入设置与会话 env **之后**回收：先结束 `Cursor`（带走 engine），再 `bootout` `{bundleId}.agent-host.{12hex}.*` launchd job，再 `pkill grok-agents`。disable 先回收再清设置。测试 `HarnessPaths.live_cursor_session = false`，不碰真实会话 | Glass 的 daemon 由 launchd 托管、KeepAlive 为 false，但 engine 还活着就会 kickstart 旧 env。只杀 grok-agents 不够。settings 早已生效的接管升级路径也必须回收，否则 Glass 继续直连官方 |
 
 ### 顺带修掉的上游隐患
 
@@ -84,9 +86,10 @@ pub use self::proxy::{is_cursor_host, Routing as ProxyRouting, UPSTREAM_URL_HEAD
 | 不变量 | 上游 | nsh 版 |
 |---|---|---|
 | 启用前 CA 必须 `Ready`，否则**不写任何 Cursor 文件** | `mod.rs:172-177` | `mod.rs:253-258`（有单测 `enabling_without_a_trusted_ca_fails_before_touching_cursor`） |
-| 停用顺序：先清 `settings.json`，再停代理 | `mod.rs:225-229` | `mod.rs:317-328` |
+| 停用顺序：先清 `settings.json`，再停代理 | `mod.rs:225-229` | disable：先回收 grok-agents，再清 `settings.json`，再按签名 `unsetenv`，最后停代理 |
 | 写设置前先落意图，`enable` 幂等 | `mod.rs:155-164` | `mod.rs:186-197` + `enable` 内 `running()` 早返回 |
-| 只在设置**尚未生效**时结束 Cursor，失败不阻断 | `mod.rs:190-196` | `mod.rs:266-275` |
+| 结束 Cursor 失败不阻断接管 | `mod.rs:190-196` | `recycle_cursor_processes`：launchctl / pkill 失败只 `warn`。macOS 还 bootout agent-host job 并结束 `grok-agents` |
+| 会话代理 env 只认托管签名 | — | `session_env.rs`：外来 `HTTPS_PROXY` 不覆盖；清除只动仍指向本 harness URL 的变量 |
 | 跨实例互斥：取得机器级 `takeover.lock` 租约且确认 `settings.json` 中没有另一存活托管代理后，才允许 `terminate_cursor()` 或改写 `settings.json`；并发实例的 `restore()` / `cleanup_stale_settings()` / `disable()` 绝不抢占或误清活跃代理 | — | `harness/mod.rs` + `harness/settings.rs`（`active_managed_proxy_url`） + `storage/lock.rs` |
 | 清理残留只认“完整托管签名 + loopback + 本 harness URL”，绝不删用户/企业代理 | `settings.rs:96-111` | `settings.rs` 的 `clear_proxy_settings` |
 | 已有真实登录不覆盖；只修“本来就是本地 token”的会员缓存 | `account.rs:56-65` | `account.rs:72-81` |
@@ -106,10 +109,11 @@ settings 匹配    Degraded          Enabled    ← 残留设置 / 端口不符
 | 条件 | 谁负责 | 缺了的表现 |
 |---|---|---|
 | Cursor 指向本机代理 | `settings.rs` | Cursor 直连 `api2.cursor.sh`，接管完全不可见 |
+| Glass daemon 继承代理 env | `session_env.rs`（macOS） | IDE 窗口正常，Glass 报 Unknown model ID / 直连官方 443 |
 | Cursor 信任站点证书 | `ca.rs` + `proxy.rs` | 所有 `*.cursor.sh` TLS 失败，Cursor 表现为离线 |
 | Cursor 认为已登录 | `account.rs` | 登录与额度 UI 失效，进不了 Agent 面板 |
 
-`process.rs` 只是加速器：改完设置不重启 Cursor 也会在下次启动生效。
+`process.rs` 是加速器：改完设置不重启 Cursor 也会在下次启动生效。Glass 的 `grok-agents` 例外——它不读 `settings.json`，必须随进程树一起回收才能吃到新的会话 env。
 
 ### 2026-11-23：假接管与持续重连排查
 
@@ -134,6 +138,14 @@ http.proxyKerberosServicePrincipal    = 同上
 http.proxySupport                     = "on"
 cursor.general.disableHttp2           = true
 http.experimental.systemCertificatesV2 = true
+```
+
+macOS 上另外写入 Aqua 会话（`launchctl setenv`），供 Glass 的 `grok-agents` 继承：
+
+```text
+HTTPS_PROXY          = http://127.0.0.1:<port>
+HTTP_PROXY           = 同上
+NODE_USE_SYSTEM_CA   = 1
 ```
 
 ## 对 TSX 的边界
@@ -206,6 +218,8 @@ nsh test                    # 28 passed（含 App.test.tsx）
 | `dropping_releases_the_listening_port` | 代理任务回收后端口可复绑 |
 | `recognises_a_local_token_with_changed_payload` | token 识别不依赖序列化 |
 | `a_stale_proxy_settings_file_is_degraded` / `unreadable_settings_still_return_a_degraded_status` | 状态矩阵与只读降级 |
+| `writes_the_managed_signature_when_unset` / `does_not_overwrite_a_foreign_https_proxy` / `clearing_removes_only_our_proxy_url` / `a_port_change_rewrites_the_proxy_variables` / `does_not_overwrite_a_disabled_system_ca_flag` | #32：Aqua 会话 env 托管签名 |
+| `recognises_molten_agent_host_launchd_labels` / `parses_agent_host_labels_out_of_launchctl_list` | #33：只 bootout Molten 的 `{bundle}.agent-host.{12hex}.*` job |
 
 **未做的验证**：没有在真机 Cursor 上跑通完整接管（需要 sudo 信任 CA、会结束 Cursor 进程）。这一步的验收是单测与类型检查，端到端留给接管页一起做。
 

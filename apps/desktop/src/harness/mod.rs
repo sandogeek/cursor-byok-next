@@ -9,14 +9,15 @@
 //! | Cursor trusts the certificates the proxy signs | [`CaManager`] | every `*.cursor.sh` request fails TLS |
 //! | Cursor believes it is signed in | [`AccountStore`] | sign-in and quota UI breaks |
 //!
-//! `process` only makes a fresh proxy setting apply sooner; it is optional.
-//! This module is the state machine over the three, and every entry point is
-//! safe to call twice.
+//! `process` quits Cursor and Glass's daemon so a fresh setting and session
+//! env apply on the next launch; a failed kill is optional. This module is the
+//! state machine over the three, and every entry point is safe to call twice.
 
 mod account;
 mod ca;
 mod process;
 mod proxy;
+mod session_env;
 mod settings;
 mod state;
 
@@ -158,6 +159,9 @@ pub struct HarnessPaths {
     pub data_dir: PathBuf,
     takeover_lock: PathBuf,
     allow_auto_restore: bool,
+    /// When false, enable/disable never quit Cursor or write `launchctl` env.
+    /// Tests leave this off so they cannot kill a real Cursor or the Aqua session.
+    live_cursor_session: bool,
 }
 
 impl HarnessPaths {
@@ -177,6 +181,7 @@ impl HarnessPaths {
             data_dir,
             takeover_lock: crate::storage::takeover_lock_path(),
             allow_auto_restore: !crate::storage::data_dir_contended(),
+            live_cursor_session: true,
         })
     }
 }
@@ -287,7 +292,9 @@ impl CursorHarness {
         if is_loopback_proxy_listening(&url).await {
             return Ok(false);
         }
-        self.clear_proxy_settings(&url).await
+        let cleared = self.clear_proxy_settings(&url).await?;
+        self.clear_session_proxy(&url).await;
+        Ok(cleared)
     }
 
     /// Generates the CA when missing. Blocking work: run it from a task.
@@ -565,7 +572,7 @@ impl CursorHarness {
 
     async fn enable_with_lease(&self) -> Result<()> {
         // Read the running URL and release the proxy lock before any `.await`:
-        // terminating Cursor takes a full process scan and would otherwise
+        // recycling Cursor takes a full process scan and would otherwise
         // block `status()` and `proxy_port()` behind it.
         let running_url = self.proxy.lock().await.url();
         if running_url.is_none()
@@ -573,22 +580,10 @@ impl CursorHarness {
         {
             return Err(conflict_error(None, Some(&live_url)));
         }
-        let settings_applied = match running_url.as_deref() {
-            Some(url) => self.managed_settings(Some(url)).await?.is_applied(),
-            None => false,
-        };
-        if !settings_applied {
-            // Optional: it only makes the fresh setting take effect sooner.
-            match process::terminate_cursor().await {
-                Ok(true) => tracing::info!("quit Cursor so the proxy setting applies"),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "could not quit Cursor before applying proxy settings");
-                }
-            }
-        }
         if let Some(url) = running_url {
-            return self.apply(&url).await;
+            self.apply(&url).await?;
+            self.recycle_cursor_processes().await;
+            return Ok(());
         }
         // Load the CA before taking the proxy lock: reading and parsing the key
         // pair is blocking work, and the proxy lock is held across the start.
@@ -639,20 +634,29 @@ impl CursorHarness {
                 if let Err(cleanup) = self.clear_proxy_settings(&url).await {
                     tracing::warn!(%cleanup, "could not roll back Cursor proxy settings");
                 }
+                self.clear_session_proxy(&url).await;
                 self.proxy.lock().await.stop().await;
                 return Err(error);
             }
+            self.recycle_cursor_processes().await;
             return Ok(());
         };
         // Another task started the proxy while this one waited for the lock.
         drop(proxy);
-        self.apply(&url).await
+        self.apply(&url).await?;
+        self.recycle_cursor_processes().await;
+        Ok(())
     }
 
     async fn disable(&self) -> Result<()> {
         let running_url = self.proxy.lock().await.url();
+        // Glass's daemon keeps the old HTTPS_PROXY until it is recycled, even
+        // after settings.json is cleared. Quit it before the listening port goes.
+        self.recycle_cursor_processes().await;
         if let Some(url) = running_url {
-            self.clear_settings_then_stop(Some(url)).await?;
+            self.clear_proxy_settings(&url).await?;
+            self.clear_session_proxy(&url).await;
+            self.proxy.lock().await.stop().await;
             self.release_takeover_lease().await;
             return Ok(());
         }
@@ -661,6 +665,7 @@ impl CursorHarness {
             && !is_loopback_proxy_listening(&url).await
         {
             self.clear_proxy_settings(&url).await?;
+            self.clear_session_proxy(&url).await;
         }
         self.release_takeover_lease().await;
         Ok(())
@@ -725,23 +730,67 @@ impl CursorHarness {
         }
     }
 
-    /// Clears Cursor's matching setting first: stopping the proxy while Cursor
-    /// still points at it would leave Cursor talking to a closed port.
-    async fn clear_settings_then_stop(&self, proxy_url: Option<String>) -> Result<()> {
-        if let Some(url) = proxy_url {
-            self.clear_proxy_settings(&url).await?;
-        }
-        self.proxy.lock().await.stop().await;
-        Ok(())
-    }
-
     /// Points Cursor at a running proxy: the local account when this app serves
-    /// the backend, then the proxy setting.
+    /// the backend, then the proxy setting and the Aqua session env Glass needs.
     async fn apply(&self, proxy_url: &str) -> Result<()> {
         if self.routing.has_backend() {
             self.paths.account.inject_if_missing().await?;
         }
-        self.write_proxy_settings(proxy_url).await
+        self.write_proxy_settings(proxy_url).await?;
+        self.apply_session_proxy(proxy_url).await;
+        Ok(())
+    }
+
+    /// Quits Cursor and Glass's daemon so the next launch inherits session env.
+    /// Failures are logged: this is an accelerator, never a requirement.
+    async fn recycle_cursor_processes(&self) {
+        if !self.paths.live_cursor_session {
+            return;
+        }
+        match process::terminate_cursor().await {
+            Ok(true) => tracing::info!("quit Cursor so the proxy env applies"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not quit Cursor after applying proxy settings");
+            }
+        }
+    }
+
+    async fn apply_session_proxy(&self, proxy_url: &str) {
+        if !self.paths.live_cursor_session {
+            return;
+        }
+        let url = proxy_url.to_owned();
+        match blocking("the Glass session proxy env task failed", move || {
+            session_env::apply_managed_proxy(&url)
+        })
+        .await
+        {
+            Ok(true) => tracing::info!("set the macOS session proxy env for Glass"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not set the macOS session proxy env for Glass");
+            }
+        }
+    }
+
+    async fn clear_session_proxy(&self, proxy_url: &str) {
+        if !self.paths.live_cursor_session {
+            return;
+        }
+        let url = proxy_url.to_owned();
+        match blocking(
+            "the Glass session proxy env cleanup task failed",
+            move || session_env::clear_managed_proxy(&url),
+        )
+        .await
+        {
+            Ok(true) => tracing::info!("cleared the macOS session proxy env for Glass"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not clear the macOS session proxy env for Glass");
+            }
+        }
     }
 }
 
@@ -832,6 +881,7 @@ mod tests {
             data_dir: dir.path().to_path_buf(),
             takeover_lock,
             allow_auto_restore: matches!(auto_restore, AutoRestore::Allowed),
+            live_cursor_session: false,
         })
     }
 
