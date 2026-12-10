@@ -317,6 +317,7 @@ fn router(
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(RequestDecompressionLayer::new())
         .layer(Extension(proxy))
+        .layer(Extension(account::FreeAccountCache::default()))
         .layer(Extension(knowledge))
         .layer(Extension(inference))
         .layer(Extension(providers))
@@ -591,9 +592,24 @@ pub(crate) async fn local_or_forward(
     request: Request<Body>,
     local: impl FnOnce() -> Response<Body>,
 ) -> Result<Response<Body>> {
-    if harness::request_uses_local_cursor_token(request.headers()) {
+    respond_or_forward(proxy, request, |headers| {
+        harness::request_uses_local_cursor_token(headers).then(local)
+    })
+    .await
+}
+
+/// Resolves a local-vs-forward decision using `local(headers)`. When a local
+/// response is returned, the request body is drained and any `Origin` header is
+/// mirrored for browser `fetch` callers.
+pub(crate) async fn respond_or_forward(
+    proxy: &proxy::CursorProxy,
+    request: Request<Body>,
+    local: impl FnOnce(&axum::http::HeaderMap) -> Option<Response<Body>>,
+) -> Result<Response<Body>> {
+    if let Some(response) = local(request.headers()) {
+        let origin = request.headers().get(header::ORIGIN).cloned();
         read_body(request.into_body()).await?;
-        return Ok(local());
+        return Ok(account::with_cors_headers(response, origin));
     }
     proxy::forward_request(proxy, request).await
 }
