@@ -334,6 +334,30 @@ calls:
     input: 输入
     output: 输出
     total: 合计
+  filter:
+    label: 筛选调用状态
+    all: 全部
+    running: 进行中
+    completed: 已完成
+    issue: 异常
+    search: 搜索模型、供应商或状态码
+    empty: 没有符合当前筛选条件的调用记录。
+    reset: 重置筛选
+    count: "%{shown} / %{total}"
+  summary:
+    calls: 调用次数
+    running: "%{count} 进行中"
+    successRate: "%{rate} 成功"
+    avgDuration: 平均耗时
+    avgTtft: "首字 %{value}"
+    tokens: Token 合计
+    ioTokens: "入 %{input} · 出 %{output}"
+    cacheHit: 缓存命中
+    cacheRead: "读取 %{tokens}"
+    cost: 预估费用
+  row:
+    cache: "缓存 %{rate}"
+    ttft: "首字 %{value}"
   detail:
     title: 调用详情
     missing: 找不到这条调用。

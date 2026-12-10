@@ -81,8 +81,21 @@ const CALL_STATUS_LABEL: Record<CallStatusView, TranslationKey> = {
 
 export function CallStatus(props: { status: CallStatusView }) {
   const tone = () =>
-    props.status === "completed" ? "success" : props.status === "running" ? "neutral" : "warning";
-  return <StatusBadge label={t(CALL_STATUS_LABEL[props.status])} tone={tone()} />;
+    props.status === "completed"
+      ? "success"
+      : props.status === "running"
+        ? "primary"
+        : props.status === "error"
+          ? "destructive"
+          : "warning";
+  return (
+    <StatusBadge
+      label={t(CALL_STATUS_LABEL[props.status])}
+      tone={tone()}
+      dot
+      pulse={props.status === "running"}
+    />
+  );
 }
 
 export function RowButton(props: {
@@ -98,7 +111,7 @@ export function RowButton(props: {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}
       onPress={props.onPress}
-      class={`min-h-11 w-full flex-row items-center gap-2 border-b border-border px-3 py-2 ${colorMotion} ${controlMotion} hover:bg-muted/70 active:bg-accent selected:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`}
+      class={`group min-h-14 w-full flex-row items-center gap-2.5 border-b border-border/60 px-4 py-2.5 ${colorMotion} ${controlMotion} hover:bg-muted/55 active:bg-accent/70 selected:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45`}
     >
       {props.children}
     </BaseButton>

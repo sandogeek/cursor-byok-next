@@ -334,6 +334,30 @@ calls:
     input: Input
     output: Output
     total: Total
+  filter:
+    label: Filter call status
+    all: All
+    running: Running
+    completed: Completed
+    issue: Issues
+    search: Search model, provider, or HTTP status
+    empty: No call records match the current filter.
+    reset: Reset filter
+    count: "%{shown} / %{total}"
+  summary:
+    calls: Calls
+    running: "%{count} running"
+    successRate: "%{rate} ok"
+    avgDuration: Avg duration
+    avgTtft: "TTFT %{value}"
+    tokens: Total tokens
+    ioTokens: "In %{input} · Out %{output}"
+    cacheHit: Cache hit
+    cacheRead: "Read %{tokens}"
+    cost: Est. cost
+  row:
+    cache: "Cache %{rate}"
+    ttft: "TTFT %{value}"
   detail:
     title: Call details
     missing: This call was not found.

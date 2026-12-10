@@ -880,6 +880,40 @@ test("找不到调用时显示独立空状态", async () => {
   expect(app.texts()).not.toContain("暂时无法读取调用详情");
 });
 
+test("调用详细页支持按状态筛选与关键字搜索", async () => {
+  const multiCalls: CallsSnapshot = {
+    calls: [
+      { ...sampleCall, callId: "c-run", displayName: "DeepSeek V4.1 · CodeArts", status: "running", httpStatus: null, durationMs: null, inputTokens: null, outputTokens: null, totalTokens: null },
+      { ...sampleCall, callId: "c-ok", displayName: "Claude Sonnet · Anthropic", status: "completed", durationMs: 2450, inputTokens: 12000, outputTokens: 320, totalTokens: 12320, cacheReadTokens: 8000 },
+      { ...sampleCall, callId: "c-err", displayName: "GPT-5 · OpenAI", status: "error", httpStatus: 502, errorKind: "upstream_502", durationMs: 850 },
+    ],
+    detailed: true,
+    storage: { callCount: 3, requestCount: 3, chunkCount: 3 },
+    degraded: false,
+  };
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], multiCalls));
+  await app.press("调用详细");
+  expect(app.texts()).toContain("DeepSeek V4.1");
+  expect(app.texts()).toContain("CodeArts");
+  expect(app.texts()).toContain("Claude Sonnet");
+  expect(app.texts()).toContain("GPT-5");
+
+  await app.press("id:calls-filter-issue");
+  expect(app.texts()).toContain("GPT-5");
+  expect(app.texts()).not.toContain("Claude Sonnet");
+  expect(app.texts()).toContain("1 / 3");
+
+  await app.press("id:calls-filter-all");
+  await app.type("id:calls-search", "CodeArts");
+  expect(app.texts()).toContain("DeepSeek V4.1");
+  expect(app.texts()).not.toContain("GPT-5");
+
+  await app.type("id:calls-search", "no-such-model");
+  expect(app.texts()).toContain("没有符合当前筛选条件的调用记录。");
+  await app.press("重置筛选");
+  expect(app.texts()).toContain("Claude Sonnet");
+});
+
 test("系统设置页的默认上下文档位立即保存并回读到选择器", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(ready, calls));
