@@ -72,9 +72,6 @@ providers:
   search:
     placeholder: 查找供应商
     empty: 没有匹配的供应商
-  mask:
-    label: 账号打码
-    hidden: ••••••
   section:
     disabled: "已关闭的供应商 %{count}"
   status:

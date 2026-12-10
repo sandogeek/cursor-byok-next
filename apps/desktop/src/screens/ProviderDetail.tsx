@@ -146,7 +146,6 @@ const formatContext = (tokens: number | null | undefined): string => {
 
 function KeyRow(props: {
   keyItem: () => ProviderKeyView;
-  masked: () => boolean;
   busy: () => boolean;
   first?: boolean;
   onToggle: (enabled: boolean) => void;
@@ -163,7 +162,7 @@ function KeyRow(props: {
       <View class="min-w-0 flex-1 gap-0.5">
         <Text class="truncate text-sm text-foreground">{title()}</Text>
         <Text class="truncate font-mono text-xs text-muted-foreground">
-          {props.masked() ? t("providers.mask.hidden") : key().maskedSecret}
+          {key().maskedSecret}
         </Text>
       </View>
       <View class="shrink-0 flex-row items-center gap-2">
@@ -312,7 +311,6 @@ function ModelChip(props: {
 
 export function ProviderDetail(props: {
   provider: () => CustomProviderView;
-  masked: () => boolean;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
   onClose: () => void;
   /** A counter the host dialog bumps when its close control is pressed. The
@@ -1049,7 +1047,6 @@ export function ProviderDetail(props: {
                   {(k) => (
                     <KeyRow
                       keyItem={k}
-                      masked={props.masked}
                       busy={busy}
                       first={props.provider().keys[0]?.id === k().id}
                       onToggle={(enabled) =>
@@ -1496,7 +1493,6 @@ export function ProviderDetailDialog(props: {
   open: boolean;
   origin?: DialogOrigin | null;
   provider: () => CustomProviderView | null;
-  masked: () => boolean;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
   onClose: () => void;
 }) {
@@ -1529,7 +1525,6 @@ export function ProviderDetailDialog(props: {
       <If when={mounted()}>
         <ProviderDetail
           provider={() => shown()!}
-          masked={props.masked}
           onSnapshot={props.onSnapshot}
           onClose={props.onClose}
           closeTick={() => closeTick()}

@@ -2371,10 +2371,6 @@ test("供应商列表支持搜索、打码、折叠已关闭分区与删除确�
   expect(app.texts()).toContain("已关闭的供应商 1");
   expect(app.texts()).toContain("beta-off");
 
-  await app.press("id:providers-mask-toggle");
-  expect(app.texts()).toContain("••••••");
-  expect(app.texts()).not.toContain("sk-a...1111");
-
   await app.press("id:providers-disabled-toggle");
   expect(app.texts()).not.toContain("beta-off");
   await app.press("id:providers-disabled-toggle");

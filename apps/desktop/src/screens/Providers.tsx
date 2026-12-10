@@ -5,7 +5,7 @@ import type {
   CustomProviderView,
   ProvidersSnapshot,
 } from "cursor-byok-next/native";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
 import { LetterMark } from "../ui/LetterMark";
@@ -32,7 +32,6 @@ const errorText = (cause: unknown): string =>
 
 function ProviderRow(props: {
   provider: () => CustomProviderView;
-  masked: () => boolean;
   busy: () => boolean;
   first: () => boolean;
   onMeasure?: (bounds: { x: number; y: number; width: number; height: number }) => void;
@@ -62,7 +61,6 @@ function ProviderRow(props: {
     }
     const keys = p().keys;
     if (keys.length === 0) return t("providers.row.noKey");
-    if (props.masked()) return t("providers.mask.hidden");
     if (keys.length === 1) return keys[0].maskedSecret;
     return t("providers.row.keyCount", { count: String(keys.length) });
   };
@@ -141,7 +139,6 @@ export function Providers(props: {
   onSelectId: (id: string | null) => void;
   addOpen: () => boolean;
   onAddOpenChange: (open: boolean) => void;
-  refreshTick?: () => number;
 }) {
   const { providers: catalog } = useAppServices();
   const cached = signal<ProvidersSnapshot>(emptySnapshot);
@@ -154,7 +151,6 @@ export function Providers(props: {
   }, { initialValue: emptySnapshot });
 
   const search = signal("");
-  const masked = signal(false);
   const disabledExpanded = signal(true);
   const busy = signal(false);
   const actionError = signal<string | null>(null);
@@ -181,21 +177,16 @@ export function Providers(props: {
     props.onSelectId(id);
   };
 
-  let lastTick = props.refreshTick?.() ?? 0;
-  effect(() => {
-    const tick = props.refreshTick?.() ?? 0;
-    if (tick !== lastTick) {
-      lastTick = tick;
-      if (localMagpieEnabled()) {
-        void catalog
-          .syncLocalMagpie()
-          .then((next) => applySnapshot(next))
-          .catch(() => state.refetch());
-      } else {
-        state.refetch();
-      }
+  const refresh = () => {
+    if (localMagpieEnabled()) {
+      void catalog
+        .syncLocalMagpie()
+        .then((next) => applySnapshot(next))
+        .catch(() => state.refetch());
+    } else {
+      state.refetch();
     }
-  });
+  };
 
   const applySnapshot = (next: ProvidersSnapshot) => {
     cached.set(next);
@@ -305,6 +296,41 @@ export function Providers(props: {
             <Text role="alert" class="text-sm text-warning">{actionError()}</Text>
           </If>
 
+          <View class="flex-row items-center justify-between gap-3">
+            <View class="min-w-0 flex-1 max-w-xs">
+              <If when={current().providers.length > 0}>
+                <SearchField
+                  value={search()}
+                  placeholder={t("providers.search.placeholder")}
+                  accessibilityLabel={t("providers.search.placeholder")}
+                  testID="providers-search"
+                  onChange={(value) => {
+                    configureReflowLayout(220);
+                    search.set(value);
+                  }}
+                />
+              </If>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Button
+                size="sm"
+                accessibilityLabel={t("providers.add.open")}
+                testID="providers-add-open"
+                onPress={() => props.onAddOpenChange(true)}
+              >
+                <Icon name="plus" size="sm" tone="foreground" />
+                <Text class="text-xs font-medium text-foreground">{t("providers.add.open")}</Text>
+              </Button>
+              <IconButton
+                label={t("common.refresh")}
+                icon="refresh"
+                size="md"
+                variant="outline"
+                onPress={refresh}
+              />
+            </View>
+          </View>
+
           <If when={current().providers.length === 0 && (!state.loading() || hasLoaded())}>
             <View
               class="min-h-64 flex-1 items-center justify-center gap-3 rounded-(--radius-lg) border border-dashed border-border p-8"
@@ -327,37 +353,6 @@ export function Providers(props: {
 
           <If when={current().providers.length > 0}>
             <View class="gap-4">
-              <View class="flex-row items-center justify-between gap-3">
-                <View class="min-w-0 flex-1 max-w-xs">
-                  <SearchField
-                    value={search()}
-                    placeholder={t("providers.search.placeholder")}
-                    accessibilityLabel={t("providers.search.placeholder")}
-                    testID="providers-search"
-                    onChange={(value) => {
-                      configureReflowLayout(220);
-                      search.set(value);
-                    }}
-                  />
-                </View>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  accessibilityLabel={t("providers.mask.label")}
-                  testID="providers-mask-toggle"
-                  onPress={() => masked.update((value) => !value)}
-                >
-                  <Icon
-                    name={masked() ? "eyeOff" : "eye"}
-                    size="sm"
-                    tone="muted"
-                  />
-                  <Text class="text-xs text-muted-foreground">
-                    {t("providers.mask.label")}
-                  </Text>
-                </Button>
-              </View>
-
               <If when={activeProviders().length === 0 && disabledProviders().length === 0}>
                 <Surface class="items-center justify-center p-8">
                   <Text class="text-sm text-muted-foreground">
@@ -372,7 +367,6 @@ export function Providers(props: {
                     {(p) => (
                       <ProviderRow
                         provider={p}
-                        masked={() => masked()}
                         busy={() => busy()}
                         first={() => activeProviders()[0]?.id === p().id}
                         onMeasure={(bounds) => rowFrames.set(p().id, bounds)}
@@ -394,7 +388,6 @@ export function Providers(props: {
                         {(p) => (
                           <ProviderRow
                             provider={p}
-                            masked={() => masked()}
                             busy={() => busy()}
                             first={() => disabledProviders()[0]?.id === p().id}
                             onMeasure={(bounds) => rowFrames.set(p().id, bounds)}
@@ -438,7 +431,6 @@ export function Providers(props: {
         open={props.selectedId() !== null}
         origin={selectedOrigin()}
         provider={() => selectedProvider()}
-        masked={() => masked()}
         onSnapshot={(next) => {
           configureReflowLayout();
           applySnapshot(next);

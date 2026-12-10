@@ -5,8 +5,6 @@ import { t } from "nsh/i18n";
 import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import type { CallRecord } from "cursor-byok-next/native";
-import { Button, IconButton } from "../ui/Button";
-import { Icon } from "../ui/Icon";
 import { continuityEase, motion, playDirectionalReveal } from "../ui/motion";
 import { NavigationGroup, NavigationItem, NotificationDot, Surface } from "../ui/Surface";
 import { CallDetails } from "./CallDetails";
@@ -132,9 +130,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   const selectedCallPreview = signal<CallRecord | null>(null);
   const selectedProviderId = signal<string | null>(null);
   const addProviderOpen = signal(false);
-  const providersRefresh = signal(0);
   const titleMotion = createMotion();
-  const actionsMotion = createMotion();
   const pageMotion = createMotion();
   const callsListMotion = createMotion();
 
@@ -231,13 +227,6 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         direction,
         distance: motion.pageShiftDistance,
       });
-      if (next === "providers") {
-        playDirectionalReveal(actionsMotion, {
-          axis: "y",
-          direction,
-          distance: motion.headerTitleDistance,
-        });
-      }
     }
   };
 
@@ -339,26 +328,6 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
           <View style={titleMotion.style}>
             <Text role="header" class="text-xl font-semibold text-foreground">{title()}</Text>
           </View>
-          <If when={page() === "providers"}>
-            <View class="flex-row items-center gap-2" style={actionsMotion.style} desktop={{ windowDrag: false }}>
-              <Button
-                size="sm"
-                accessibilityLabel={t("providers.add.open")}
-                testID="providers-add-open"
-                onPress={() => addProviderOpen.set(true)}
-              >
-                <Icon name="plus" size="sm" tone="foreground" />
-                <Text class="text-xs font-medium text-foreground">{t("providers.add.open")}</Text>
-              </Button>
-              <IconButton
-                label={t("common.refresh")}
-                icon="refresh"
-                size="md"
-                variant="outline"
-                onPress={() => providersRefresh.update((n) => n + 1)}
-              />
-            </View>
-          </If>
         </View>
 
         <View class="min-h-0 flex-1" style={pageMotion.style}>
@@ -397,7 +366,6 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
               onSelectId={(id) => selectedProviderId.set(id)}
               addOpen={addProviderOpen}
               onAddOpenChange={(open) => addProviderOpen.set(open)}
-              refreshTick={providersRefresh}
             />
           </If>
         </View>

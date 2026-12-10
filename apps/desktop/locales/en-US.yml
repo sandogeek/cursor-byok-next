@@ -72,9 +72,6 @@ providers:
   search:
     placeholder: Search providers
     empty: No matching providers
-  mask:
-    label: Mask keys
-    hidden: ••••••
   section:
     disabled: "Disabled providers %{count}"
   status:
