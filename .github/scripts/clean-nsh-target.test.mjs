@@ -50,6 +50,8 @@ test("prunes workspace/generated artifacts and keeps external dependency caches"
         touch(join(profile, sub, "nsh_app_cursor_byok_next.d"));
       }
       touch(join(profile, "deps", "tokio-12345.pdb"));
+      touch(join(profile, "build", "nsh_core", "aaaa1111", "out", "nsh_core.rlib"));
+      touch(join(profile, "build", "nsh_core", "aaaa1111", "out", "nsh_core.pdb"));
 
       // External dependencies (including similarly prefixed nsh-* crates) must be preserved.
       for (const sub of ["deps", "build", ".fingerprint"]) {
@@ -63,7 +65,7 @@ test("prunes workspace/generated artifacts and keeps external dependency caches"
 
     const stats = cleanNshTarget(root);
     assert.equal(stats.exists, true);
-    assert.equal(stats.kept, profiles.length * 3 * 5);
+    assert.equal(stats.kept, profiles.length * (3 * 5 + 1));
     assert.ok(stats.removed > 0);
     assert.equal(existsSync(join(root, "CACHEDIR.TAG")), true);
     assert.equal(existsSync(join(root, ".rustc_info.json")), false);
@@ -74,6 +76,8 @@ test("prunes workspace/generated artifacts and keeps external dependency caches"
       assert.equal(existsSync(join(profile, ".cargo-lock")), false);
       assert.equal(existsSync(join(profile, "nsh-app-nsh-app-cursor-byok-next-macos-app")), false);
       assert.equal(existsSync(join(profile, "deps", "tokio-12345.pdb")), false);
+      assert.equal(existsSync(join(profile, "build", "nsh_core", "aaaa1111", "out", "nsh_core.pdb")), false);
+      assert.equal(existsSync(join(profile, "build", "nsh_core", "aaaa1111", "out", "nsh_core.rlib")), true);
 
       for (const sub of ["deps", "build", ".fingerprint"]) {
         assert.equal(existsSync(join(profile, sub, "nsh_app_cursor_byok_next-abc123.rlib")), false);

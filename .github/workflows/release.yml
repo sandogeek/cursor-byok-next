@@ -183,7 +183,7 @@ jobs:
     needs: prepare
     permissions:
       contents: read
-    timeout-minutes: 45
+    timeout-minutes: 60
     if: needs.prepare.outputs.should_publish == 'true' && needs.prepare.outputs.reuse_run_id == ''
     strategy:
       fail-fast: false

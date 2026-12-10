@@ -25,10 +25,6 @@ inputs:
   out-dir:
     description: Output directory for packaged artifacts
     required: true
-  fast-build:
-    description: Disable runner LTO and use parallel codegen for faster non-release CI smoke packaging
-    required: false
-    default: "false"
 
 runs:
   using: composite
@@ -53,28 +49,21 @@ runs:
         toolchain: ${{ inputs.rust-toolchain }}
         targets: ${{ inputs.rust-target }}
 
-    - name: Prepare cache inputs
+    - name: Compute nsh dependency hash
       id: cache-inputs
       shell: bash
-      run: |
-        cargo_home=$(node -e 'const os = require("node:os"), path = require("node:path"); process.stdout.write(process.env.CARGO_HOME || path.join(os.homedir(), ".cargo"));')
-        deps_hash=$(node .github/scripts/nsh-deps-hash.mjs)
-        echo "cargo_home=${cargo_home}" >> "$GITHUB_OUTPUT"
-        echo "deps_hash=${deps_hash}" >> "$GITHUB_OUTPUT"
+      run: echo "deps_hash=$(node .github/scripts/nsh-deps-hash.mjs)" >> "$GITHUB_OUTPUT"
 
     - name: Restore nsh build cache
       id: nsh-cache
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
-          ${{ steps.cache-inputs.outputs.cargo_home }}/registry/index
-          ${{ steps.cache-inputs.outputs.cargo_home }}/registry/cache
-          ${{ steps.cache-inputs.outputs.cargo_home }}/git/db
           apps/desktop/.nsh/rust
           apps/desktop/target
-        key: nsh-pkg-v2-${{ inputs.fast-build == 'true' && 'fast' || 'release' }}-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ steps.cache-inputs.outputs.deps_hash }}
+        key: nsh-pkg-v3-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ steps.cache-inputs.outputs.deps_hash }}
         restore-keys: |
-          nsh-pkg-v2-${{ inputs.fast-build == 'true' && 'fast' || 'release' }}-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-
+          nsh-pkg-v3-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-
 
     - uses: ./.github/actions/install-nsh
       with:
@@ -88,13 +77,8 @@ runs:
         TARGET_ARCH: ${{ inputs.arch }}
         PLATFORM: ${{ inputs.platform }}
         OUT_DIR: ${{ inputs.out-dir }}
-        FAST_BUILD: ${{ inputs.fast-build }}
       run: |
         set -euo pipefail
-        if [[ "${FAST_BUILD}" == "true" ]]; then
-          export CARGO_PROFILE_RUNNER_LTO=false
-          export CARGO_PROFILE_RUNNER_CODEGEN_UNITS=16
-        fi
         args=(package --target "${TARGET}")
         if [[ -n "${TARGET_ARCH}" ]]; then
           args+=(--arch "${TARGET_ARCH}")
@@ -131,9 +115,6 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
-          ${{ steps.cache-inputs.outputs.cargo_home }}/registry/index
-          ${{ steps.cache-inputs.outputs.cargo_home }}/registry/cache
-          ${{ steps.cache-inputs.outputs.cargo_home }}/git/db
           apps/desktop/.nsh/rust
           apps/desktop/target
-        key: nsh-pkg-v2-${{ inputs.fast-build == 'true' && 'fast' || 'release' }}-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ steps.cache-inputs.outputs.deps_hash }}
+        key: nsh-pkg-v3-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ steps.cache-inputs.outputs.deps_hash }}

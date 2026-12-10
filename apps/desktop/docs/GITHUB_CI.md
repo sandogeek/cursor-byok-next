@@ -66,17 +66,17 @@ push / PR
     ├── rust（ubuntu-24.04 / macos-15 / windows-latest，45 min）
     │   ├── Rust 1.100.0 + rustfmt（三个 job 同一版本）
     │   ├── Linux 装 cmake + mold（RUSTFLAGS=-C link-arg=-fuse-ld=mold）；Windows 关闭 Defender 实时监控
-    │   ├── Swatinem/rust-cache（cache-all-crates: true，覆盖根工作区）+ actions/cache（nsh-check-v1-*，缓存 apps/desktop/.nsh/rust 与 apps/desktop/target）
+    │   ├── Swatinem/rust-cache（cache-all-crates: true，覆盖根工作区）+ actions/cache（nsh-check-v2-*，按 nsh-deps-hash.mjs 归一化依赖哈希缓存 apps/desktop/.nsh/rust 与 apps/desktop/target）
     │   ├── install-nsh（固定版本 0.8.1）
     │   ├── cargo fmt --all -- --check
     │   ├── cargo clippy --locked --workspace --all-targets --all-features -- -D warnings（已覆盖 cursor-capture feature）
     │   ├── cargo test --locked --workspace --all-targets --exclude nsh-app-cursor-byok-next（仅 Linux；桌面 crate 交给 nsh test）
     │   ├── cd apps/desktop && nsh check / nsh build / nsh test  （test 仅 Linux）
-    │   └── 未精确命中时执行 clean-nsh-target.mjs 裁剪 apps/desktop/target 并回写 nsh-check-v1-*
-    └── package（5 个目标平台并行，45 min，workflow_call 可通过 run_package=false 跳过）
+    │   └── 未精确命中时执行 clean-nsh-target.mjs 裁剪 apps/desktop/target 并回写 nsh-check-v2-*
+    └── package（PR 仅跑 linux-x86_64；push 到 main 跑 5 个目标平台并行，60 min，workflow_call 可通过 run_package=false 跳过）
         ├── macos-aarch64（macos-15, --arch arm64）/ macos-x86_64（macos-15, --arch x86_64 + rust target x86_64-apple-darwin）
         ├── linux-x86_64（ubuntu-24.04）/ linux-aarch64（ubuntu-24.04-arm）/ windows-x86_64（windows-latest）
-        ├── 调用 ./.github/actions/package-desktop（共享 nsh-pkg-v1-* 缓存 + clean-nsh-target.mjs 裁剪）
+        ├── 调用 ./.github/actions/package-desktop（共享 main 作用域的 nsh-pkg-v3-* 缓存，不缓存 cargo_home + clean-nsh-target.mjs 裁剪）
         └── 仅上传单个 updater 归档 package-<platform>（retention-days: 7）
 ```
 
@@ -91,8 +91,8 @@ tag v<version> / workflow_dispatch(tag, force_rebuild)
     │   ├── 该 tag 尚未 published（draft 允许复用）
     │   └── 查询同 commit 在 main 上已成功的 CI run（ci_passed）及未过期的 5 份 package-* artifact（reuse_run_id；force_rebuild=true 时强制跳过）
     ├── checks → ci.yml（workflow_call，ref = tag 的 commit，run_package = false；若 ci_passed=true 则跳过）
-    ├── publish（与 checks 并行，5 平台矩阵，45 min；若 reuse_run_id 非空则跳过）
-    │   ├── 调用 ./.github/actions/package-desktop（与 CI 共用 nsh-pkg-v1-* 缓存）
+    ├── publish（与 checks 并行，5 平台矩阵，60 min；若 reuse_run_id 非空则跳过）
+    │   ├── 调用 ./.github/actions/package-desktop（直接复用 main CI 写入的 nsh-pkg-v3-* 缓存）
     │   └── 仅上传单个 updater 归档 release-<platform>
     └── finalize（ubuntu，15 min，always() 且要求 prepare 成功、checks/publish 均成功或 skipped）
         ├── 若 reuse_run_id 非空则跨 run 下载 package-*，否则下载本 run 的 release-* → dist/
@@ -120,7 +120,7 @@ tag v<version> / workflow_dispatch(tag, force_rebuild)
 | `normalize-tauri-update.mjs` | 把 Tauri 写的 API asset URL 改写成公开下载 URL | 删除 | nsh 写清单时直接使用归档文件名（相对 `latest.json`），不存在需要改写的 API URL。 |
 | 新增 `check-updater-manifest.mjs` | 由 Tauri 保证清单与产物一致 | 逐平台比对 url / size / sha256，且拒绝多出来的平台 | `nsh update-manifest` 只读它拿到的文件；workflow 若漏上传或多上传，必须在发布前失败，而不是让客户端下载到错误产物。 |
 | `release.yml` 的平台矩阵 | 4 项（linux-x86_64 / windows-x86_64 / macos-aarch64 / macos-x86_64）× 各自 runner | 5 项并行（`macos-aarch64` / `macos-x86_64` / `linux-x86_64` / `linux-aarch64` / `windows-x86_64`） | `nsh 0.7.2` 的 `nsh package --target macos` 默认只打宿主机架构（需 `--arch x86_64` 才打 Intel），`--target linux` 也只打宿主机架构（`linux-aarch64` 需 `ubuntu-24.04-arm`）。拆成 5 个并行 job 既补齐五平台归档，也避免单台 `macos-15` 串行编两份架构。 |
-| `package-desktop` + `clean-nsh-target.mjs` | 无 | 新增 composite action + 缓存裁剪脚本（含单测） | `nsh` 在独立生成的 `apps/desktop/.nsh/rust` 工作区构建，产物落在 `apps/desktop/target` 而非根 `./target`。`Swatinem/rust-cache` 只认根工作区依赖图，无法直接清理 `apps/desktop/target`；改用 `actions/cache/restore` + `save` 显式缓存 `apps/desktop/.nsh/rust` 与 `apps/desktop/target`（`nsh-pkg-v1-<platform>-...` / `nsh-check-v1-...`），保存前用 `clean-nsh-target.mjs` 删掉自研 crate、二进制、PDB 与 `incremental/`，只保留外部依赖。 |
+| `package-desktop` + `clean-nsh-target.mjs` | 无 | 新增 composite action + 缓存裁剪脚本（含单测） | `nsh` 在独立生成的 `apps/desktop/.nsh/rust` 工作区构建，产物落在 `apps/desktop/target` 而非根 `./target`。`Swatinem/rust-cache` 只认根工作区依赖图，无法直接清理 `apps/desktop/target`；改用 `actions/cache/restore` + `save` 显式缓存 `apps/desktop/.nsh/rust` 与 `apps/desktop/target`（`nsh-pkg-v3-<platform>-...` / `nsh-check-v2-...`，按 `nsh-deps-hash.mjs` 忽略工作区版本号变化），保存前用 `clean-nsh-target.mjs` 删掉自研 crate、二进制、PDB（含 Cargo 新版 `build/<crate>/<hash>/out/*.pdb`）与 `incremental/`，只保留外部依赖。`package-desktop` 不再重复缓存 `cargo_home`（避免 5 平台重复占用 ~2 GiB 触发 GitHub 10 GiB 仓库缓存淘汰），且 `ci.yml` 在 `push` 到 `main` 时打包全部 5 平台，确保 `nsh-pkg-v3-*` 缓存在 `refs/heads/main` 作用域落盘供后续 tag / `force_rebuild` 与产物复用共享。 |
 | `release.yml` 拓扑与复用 | 串行调用，不复用 CI 产物 | `checks` 与 `publish` 并行；同 commit 在 `main` 已通过 CI 时直接复用 5 份 `package-*` artifact（`force_rebuild` 可强制重编） | 原先 `release.yml` 调 `ci.yml` 时又跑了 3 份打包并丢弃，且 `publish` 还要等 `checks` 结束再重编一次。现在 `checks` 使用 `run_package: false` 且与 `publish` 并行；若 `main` CI 已产出完整且未过期的 5 平台归档，发布直接复用并在 `finalize` 校验后签名发布，仍保留 8 条发布不变量。 |
 | `ci.yml` / `package-desktop` 平台加速 | Linux 用默认 `ld` 并安装未使用的 WebKitGTK/GStreamer；Windows 默认开启 Defender | Linux 仅装 `libgtk-4-dev` + `mold`；Windows 尝试关闭 Defender 实时扫描；仅上传单平台版本归档 | 本应用未使用 `WebView` 或 `Sound`，省去约 45 秒 `apt` 安装且用 `mold` 提速链接；`package`/`publish` 只上传 `Cursor-BYOK-Next-*-<platform>.*`，避免多架构在 `merge-multiple` 时互相覆盖通用名包与目录。 |
 | `RELEASE_PLATFORMS` | 分散在矩阵 `platform` 字段 | 一处 env | 归档、清单校验、下载表共用一份列表，避免三处漂移。 |

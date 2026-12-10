@@ -40,6 +40,8 @@ jobs:
     name: Repository checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      package_matrix: ${{ steps.matrix.outputs.value }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,6 +59,25 @@ jobs:
         run: npm run icons:test
       - name: Test release scripts
         run: node --test .github/scripts/*.test.mjs
+      - name: Select package matrix
+        id: matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          node -e '
+            const all = [
+              { platform: "macos-aarch64", target: "macos", arch: "arm64", os: "macos-15", rust_target: "" },
+              { platform: "macos-x86_64", target: "macos", arch: "x86_64", os: "macos-15", rust_target: "x86_64-apple-darwin" },
+              { platform: "linux-x86_64", target: "linux", arch: "", os: "ubuntu-24.04", rust_target: "" },
+              { platform: "linux-aarch64", target: "linux", arch: "", os: "ubuntu-24.04-arm", rust_target: "" },
+              { platform: "windows-x86_64", target: "windows", arch: "", os: "windows-latest", rust_target: "" },
+            ];
+            const matrix = process.env.EVENT_NAME === "pull_request"
+              ? all.filter((entry) => entry.platform === "linux-x86_64")
+              : all;
+            const fs = require("node:fs");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `value=${JSON.stringify(matrix)}\n`);
+          '
 
   rust:
     name: Rust (${{ matrix.os }})
@@ -182,15 +203,19 @@ jobs:
             apps/desktop/target
           key: nsh-check-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ env.NSH_VERSION }}-${{ steps.nsh-deps.outputs.hash }}
 
-  # Verify end-to-end `nsh package` on the fastest target (Linux x86_64 with
-  # mold and LTO disabled) on PRs and main; all five release architectures are
-  # packaged with full `profile.runner` optimization in `release.yml`.
+  # Verify end-to-end `nsh package` on PRs (Linux x86_64 smoke build) and build
+  # all five release platforms on `main` pushes so `main` warms `nsh-pkg-v3-*`
+  # caches and produces reusable `package-*` artifacts for tag releases.
   package:
-    name: Package (linux-x86_64)
+    name: Package (${{ matrix.platform }})
     if: github.event_name != 'workflow_call' || inputs.run_package
     needs: repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.repository.outputs.package_matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -198,17 +223,18 @@ jobs:
 
       - uses: ./.github/actions/package-desktop
         with:
-          platform: linux-x86_64
-          target: linux
+          platform: ${{ matrix.platform }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          rust-target: ${{ matrix.rust_target }}
           rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
           nsh-version: ${{ env.NSH_VERSION }}
           out-dir: ${{ runner.temp }}/out
-          fast-build: "true"
 
       - name: Keep the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: package-linux-x86_64
-          path: ${{ runner.temp }}/out/Cursor-BYOK-Next-*-linux-x86_64.*
+          name: package-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/Cursor-BYOK-Next-*-${{ matrix.platform }}.*
           retention-days: 7
           if-no-files-found: error

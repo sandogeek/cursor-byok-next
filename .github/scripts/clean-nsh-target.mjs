@@ -34,12 +34,26 @@ function removeEntry(fullPath, stats) {
   stats.removed += 1;
 }
 
-function cleanArtifactSubdir(dirPath, isDeps, stats) {
+function pruneNestedPdbs(dirPath, stats) {
   for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
     const fullPath = join(dirPath, entry.name);
-    if ((isDeps && entry.name.toLowerCase().endsWith(".pdb")) || isOwnCrateArtifact(entry.name)) {
+    if (entry.isDirectory()) {
+      pruneNestedPdbs(fullPath, stats);
+    } else if (entry.name.toLowerCase().endsWith(".pdb")) {
+      removeEntry(fullPath, stats);
+    }
+  }
+}
+
+function cleanArtifactSubdir(dirPath, subdirName, stats) {
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const fullPath = join(dirPath, entry.name);
+    if ((subdirName === "deps" && entry.name.toLowerCase().endsWith(".pdb")) || isOwnCrateArtifact(entry.name)) {
       removeEntry(fullPath, stats);
     } else {
+      if (subdirName === "build" && entry.isDirectory()) {
+        pruneNestedPdbs(fullPath, stats);
+      }
       stats.kept += 1;
     }
   }
@@ -52,7 +66,7 @@ function cleanProfileDir(profileDir, stats) {
       removeEntry(fullPath, stats);
       continue;
     }
-    cleanArtifactSubdir(fullPath, entry.name === "deps", stats);
+    cleanArtifactSubdir(fullPath, entry.name, stats);
   }
 }
 
