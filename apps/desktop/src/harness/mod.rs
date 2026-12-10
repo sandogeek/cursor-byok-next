@@ -159,8 +159,8 @@ pub struct HarnessPaths {
     pub data_dir: PathBuf,
     takeover_lock: PathBuf,
     allow_auto_restore: bool,
-    /// When false, enable/disable never quit Cursor or write `launchctl` env.
-    /// Tests leave this off so they cannot kill a real Cursor or the Aqua session.
+    /// When false, enable/disable never quit Cursor or write session proxy env.
+    /// Tests leave this off so they cannot kill a real Cursor or the user session.
     live_cursor_session: bool,
 }
 
@@ -731,7 +731,7 @@ impl CursorHarness {
     }
 
     /// Points Cursor at a running proxy: the local account when this app serves
-    /// the backend, then the proxy setting and the Aqua session env Glass needs.
+    /// the backend, then the proxy setting and the session env Glass needs.
     async fn apply(&self, proxy_url: &str) -> Result<()> {
         if self.routing.has_backend() {
             self.paths.account.inject_if_missing().await?;
@@ -766,10 +766,10 @@ impl CursorHarness {
         })
         .await
         {
-            Ok(true) => tracing::info!("set the macOS session proxy env for Glass"),
+            Ok(true) => tracing::info!("set the session proxy env for Glass"),
             Ok(false) => {}
             Err(error) => {
-                tracing::warn!(%error, "could not set the macOS session proxy env for Glass");
+                tracing::warn!(%error, "could not set the session proxy env for Glass");
             }
         }
     }
@@ -785,10 +785,10 @@ impl CursorHarness {
         )
         .await
         {
-            Ok(true) => tracing::info!("cleared the macOS session proxy env for Glass"),
+            Ok(true) => tracing::info!("cleared the session proxy env for Glass"),
             Ok(false) => {}
             Err(error) => {
-                tracing::warn!(%error, "could not clear the macOS session proxy env for Glass");
+                tracing::warn!(%error, "could not clear the session proxy env for Glass");
             }
         }
     }

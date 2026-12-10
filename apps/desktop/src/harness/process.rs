@@ -5,6 +5,8 @@
 //! setting again the next time it starts. On macOS, Molten's `grok-agents`
 //! daemon is launchd-managed and must be booted out after Cursor (and its
 //! engine) are gone, or the engine would kickstart it with the old environment.
+//! On Windows, Molten's relay launches a detached `helpers\node.exe` daemon
+//! with `--process-title grok-agents` that outlives `taskkill /T /IM Cursor.exe`.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Output;
@@ -175,6 +177,26 @@ fn agent_host_labels(list_stdout: &str) -> Vec<String> {
 
 #[cfg(windows)]
 async fn terminate_platform_cursor() -> Result<bool> {
+    // Cursor's engine utilityProcess must die before the detached Glass daemon,
+    // or engine.cjs can respawn it with the environment it already holds.
+    let cursor = terminate_windows_cursor_exe().await;
+    match tokio::task::spawn_blocking(terminate_windows_glass_daemons).await {
+        Ok(Ok(0)) => {}
+        Ok(Ok(count)) => {
+            tracing::info!(count, "quit Cursor Glass daemon so the proxy env applies");
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "could not quit Cursor Glass daemon");
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Cursor Glass daemon cleanup task failed");
+        }
+    }
+    cursor
+}
+
+#[cfg(windows)]
+async fn terminate_windows_cursor_exe() -> Result<bool> {
     let mut list = Command::new("tasklist");
     hide_console(&mut list);
     let processes = list
@@ -205,6 +227,246 @@ async fn terminate_platform_cursor() -> Result<bool> {
             "could not terminate the Cursor.exe process".into(),
         ))
     }
+}
+
+#[cfg(windows)]
+fn terminate_windows_glass_daemons() -> Result<usize> {
+    use std::{mem::size_of, ptr};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    // SAFETY: `TH32CS_SNAPPROCESS` with PID 0 takes a read-only process snapshot.
+    let snapshot_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot_raw == INVALID_HANDLE_VALUE {
+        return Err(super::Error::Process(format!(
+            "could not snapshot Windows processes: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let snapshot = WinHandle(snapshot_raw);
+
+    // SAFETY: `PROCESSENTRY32W` is a plain Win32 C struct initialized with `dwSize` below.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>())
+        .map_err(|_| super::Error::Process("PROCESSENTRY32W size overflow".into()))?;
+
+    // SAFETY: `snapshot.0` is a valid snapshot handle and `entry.dwSize` is initialized.
+    let mut has_next = unsafe { Process32FirstW(snapshot.0, &raw mut entry) } != 0;
+    let self_pid = std::process::id();
+    let mut pids = Vec::new();
+    while has_next {
+        let pid = entry.th32ProcessID;
+        if pid != 0 && pid != self_pid {
+            let exe_name = decode_wide_z(&entry.szExeFile);
+            if should_terminate_windows_pid(pid, &exe_name) {
+                pids.push(pid);
+            }
+        }
+        // SAFETY: `snapshot.0` and `entry` remain valid for the snapshot iteration.
+        has_next = unsafe { Process32NextW(snapshot.0, &raw mut entry) } != 0;
+    }
+
+    let mut terminated = 0;
+    for pid in pids {
+        if terminate_windows_pid(pid) {
+            terminated += 1;
+        }
+    }
+    let _ = ptr::null::<u8>();
+    Ok(terminated)
+}
+
+#[cfg(windows)]
+fn should_terminate_windows_pid(pid: u32, exe_name: &str) -> bool {
+    if exe_name.eq_ignore_ascii_case("grok-agents.exe") {
+        return true;
+    }
+    if !exe_name.eq_ignore_ascii_case("node.exe") && !exe_name.eq_ignore_ascii_case("cursor.exe") {
+        return false;
+    }
+    let Some(handle) = WinHandle::open_query(pid) else {
+        return false;
+    };
+    let image_path = query_process_image_path(&handle);
+    let cmdline = query_process_cmdline(&handle);
+    should_terminate_windows_candidate(exe_name, image_path.as_deref(), cmdline.as_deref())
+}
+
+#[cfg(windows)]
+fn terminate_windows_pid(pid: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+    // SAFETY: requesting `PROCESS_TERMINATE` on a matched Glass daemon PID.
+    let raw = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if raw.is_null() {
+        return false;
+    }
+    let handle = WinHandle(raw);
+    // SAFETY: `handle.0` was opened with `PROCESS_TERMINATE`.
+    unsafe { TerminateProcess(handle.0, 1) != 0 }
+}
+
+#[cfg(windows)]
+fn query_process_image_path(handle: &WinHandle) -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+
+    let mut capacity = 1024usize;
+    for _ in 0..4 {
+        let mut buf = vec![0u16; capacity];
+        let mut len = u32::try_from(buf.len()).ok()?;
+        // SAFETY: `handle.0` has `PROCESS_QUERY_LIMITED_INFORMATION` and `buf` holds `len` u16s.
+        let ok = unsafe { QueryFullProcessImageNameW(handle.0, 0, buf.as_mut_ptr(), &raw mut len) };
+        if ok != 0 {
+            let written = usize::try_from(len).ok()?.min(buf.len());
+            return Some(String::from_utf16_lossy(&buf[..written]));
+        }
+        if std::io::Error::last_os_error().raw_os_error()
+            != i32::try_from(ERROR_INSUFFICIENT_BUFFER).ok()
+        {
+            return None;
+        }
+        capacity = capacity.saturating_mul(2).min(32_768);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn query_process_cmdline(handle: &WinHandle) -> Option<String> {
+    use std::{mem::size_of, ptr, slice};
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessCommandLineInformation,
+    };
+    use windows_sys::Win32::Foundation::{
+        STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH, UNICODE_STRING,
+    };
+
+    let mut words = vec![0usize; 512];
+    for _ in 0..4 {
+        let byte_cap = u32::try_from(std::mem::size_of_val(words.as_slice())).ok()?;
+        let mut needed: u32 = 0;
+        // SAFETY: `handle.0` is open for limited query and `words` is a writable
+        // pointer-aligned buffer of `byte_cap` bytes.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                handle.0,
+                ProcessCommandLineInformation,
+                words.as_mut_ptr().cast(),
+                byte_cap,
+                &raw mut needed,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH || status == STATUS_BUFFER_TOO_SMALL {
+            let needed_words = usize::try_from(needed).ok()?.div_ceil(size_of::<usize>());
+            words.resize(needed_words.max(words.len()), 0);
+            continue;
+        }
+        if status < 0 {
+            return None;
+        }
+        if usize::try_from(needed).ok()? < size_of::<UNICODE_STRING>() {
+            return None;
+        }
+        // SAFETY: `words` is pointer-aligned and holds at least one initialized `UNICODE_STRING`.
+        let unicode = unsafe { ptr::read(words.as_ptr().cast::<UNICODE_STRING>()) };
+        let byte_len = usize::from(unicode.Length);
+        if byte_len == 0 || unicode.Buffer.is_null() || !unicode.Buffer.is_aligned() {
+            return None;
+        }
+        let buf_start = words.as_ptr().addr();
+        let buf_end = buf_start.checked_add(std::mem::size_of_val(words.as_slice()))?;
+        let str_start = unicode.Buffer.addr();
+        let str_end = str_start.checked_add(byte_len)?;
+        if str_start < buf_start || str_end > buf_end {
+            return None;
+        }
+        // SAFETY: `unicode.Buffer` is aligned, non-null, and validated to lie within `words`.
+        let units = unsafe { slice::from_raw_parts(unicode.Buffer, byte_len / 2) };
+        return Some(String::from_utf16_lossy(units));
+    }
+    None
+}
+
+#[cfg(windows)]
+fn decode_wide_z(units: &[u16]) -> String {
+    let end = units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
+#[cfg(windows)]
+struct WinHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl WinHandle {
+    fn open_query(pid: u32) -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        // SAFETY: opening an existing PID with `PROCESS_QUERY_LIMITED_INFORMATION`.
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        (!raw.is_null()).then_some(Self(raw))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an owned Win32 handle closed once on drop.
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        }
+    }
+}
+
+#[cfg(any(test, windows))]
+fn should_terminate_windows_candidate(
+    exe_name: &str,
+    image_path: Option<&str>,
+    cmdline: Option<&str>,
+) -> bool {
+    if exe_name.eq_ignore_ascii_case("grok-agents.exe") {
+        return true;
+    }
+    if let Some(cmdline) = cmdline {
+        return is_windows_glass_daemon_cmdline(cmdline);
+    }
+    exe_name.eq_ignore_ascii_case("node.exe") && image_path.is_some_and(is_cursor_helper_node_path)
+}
+
+#[cfg(any(test, windows))]
+fn is_cursor_helper_node_path(path: &str) -> bool {
+    path.to_ascii_lowercase()
+        .replace('/', "\\")
+        .ends_with("\\resources\\app\\resources\\helpers\\node.exe")
+}
+
+#[cfg(any(test, windows))]
+fn is_windows_glass_daemon_cmdline(cmdline: &str) -> bool {
+    let normalized = cmdline.to_ascii_lowercase().replace('\\', "/");
+    let has_daemon_flags = normalized.contains("--listen")
+        && normalized.contains("--blobs-dir")
+        && normalized.contains("--agents-dir");
+    let has_grok_title = [
+        "--process-title grok-agents",
+        "--process-title \"grok-agents\"",
+        "--process-title=grok-agents",
+        "--process-title=\"grok-agents\"",
+    ]
+    .iter()
+    .any(|flag| normalized.contains(flag));
+    if has_grok_title && (has_daemon_flags || normalized.contains("daemon.cjs")) {
+        return true;
+    }
+    has_daemon_flags
+        && (normalized.contains("agent-host-daemon/dist/bin/daemon.cjs")
+            || normalized.contains("daemon-watchdog.cjs"))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -250,5 +512,64 @@ PID	Status	Label
             agent_host_labels(listed),
             ["com.todesktop.230313mzl4w4u92.agent-host.a1b2c3d4e5f6.deadbeef"]
         );
+    }
+
+    #[test]
+    fn recognises_windows_glass_daemon_processes() {
+        let helper_node = r"C:\Users\Administrator\AppData\Local\Programs\cursor\resources\app\resources\helpers\node.exe";
+        let detached_relay = concat!(
+            r#""C:\Users\Administrator\AppData\Local\Programs\cursor\resources\app\resources\helpers\node.exe" "#,
+            r#"--disable-sigusr1 "#,
+            r#""C:\Users\Administrator\AppData\Local\Programs\cursor\resources\app\node_modules\@anysphere\agent-host-daemon\dist\bin\daemon.cjs" "#,
+            r#"--listen unix://\\.\pipe\cursor-agent-host --blobs-dir C:\blobs --agents-dir C:\agents "#,
+            r#"--no-client-exit-after-ms 60000 --unattended-limit-ms 0 --process-title grok-agents"#
+        );
+        assert!(should_terminate_windows_candidate(
+            "node.exe",
+            Some(helper_node),
+            Some(detached_relay),
+        ));
+
+        let transient_relay = concat!(
+            r#""C:\Program Files\cursor\resources\app\resources\helpers\node.exe" -e "require(...)" -- "#,
+            r#"--disable-sigusr1 C:\custom\daemon.cjs --listen unix://\\.\pipe\x --blobs-dir C:\b --agents-dir C:\a --process-title grok-agents"#
+        );
+        assert!(should_terminate_windows_candidate(
+            "node.exe",
+            Some(r"C:\Program Files\cursor\resources\app\resources\helpers\node.exe"),
+            Some(transient_relay),
+        ));
+
+        let child_watchdog = concat!(
+            r#""C:\Program Files\cursor\Cursor.exe" "#,
+            r#""C:\Program Files\cursor\resources\app\daemon-watchdog.cjs" "#,
+            r#""C:\custom\daemon.cjs" --listen unix://\\.\pipe\x --blobs-dir C:\b --agents-dir C:\a"#
+        );
+        assert!(should_terminate_windows_candidate(
+            "Cursor.exe",
+            Some(r"C:\Program Files\cursor\Cursor.exe"),
+            Some(child_watchdog),
+        ));
+
+        assert!(!should_terminate_windows_candidate(
+            "node.exe",
+            Some(r"C:\Program Files\nodejs\node.exe"),
+            Some(r#""C:\Program Files\nodejs\node.exe" server.js --listen 3000"#),
+        ));
+        assert!(!should_terminate_windows_candidate(
+            "node.exe",
+            Some(r"C:\Program Files\nodejs\node.exe"),
+            None,
+        ));
+        assert!(should_terminate_windows_candidate(
+            "node.exe",
+            Some(helper_node),
+            None,
+        ));
+        assert!(should_terminate_windows_candidate(
+            "grok-agents.exe",
+            None,
+            None,
+        ));
     }
 }
