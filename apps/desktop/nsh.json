@@ -1,8 +1,8 @@
 {
   "name": "Cursor-BYOK-Next",
   "id": "dev.cursorbyoknext.app",
-  "version": "0.1.2",
-  "build": 4,
+  "version": "0.1.3",
+  "build": 5,
   "updater": {
     "github": "sandogeek/cursor-byok-next",
     "publicKey": "QIQBChER4HbtiTvXMN2HyEqTWaT3iUIj7McZ1Dg4WGQ="
