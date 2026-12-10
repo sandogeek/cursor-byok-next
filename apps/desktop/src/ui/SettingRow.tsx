@@ -79,7 +79,7 @@ export function SettingRow(props: {
         : "bg-muted-foreground/35";
   return (
     <View
-      class={`min-h-14 flex-row items-center justify-between gap-6 py-3.5 ${
+      class={`min-h-12 flex-row items-center justify-between gap-6 py-2.5 ${
         props.divided ? "border-t border-border/55" : ""
       }`}
     >
