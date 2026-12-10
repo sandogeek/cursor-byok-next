@@ -35,6 +35,7 @@ export interface ModelPreferences {
   setCommitMessageModel(modelId: string | null): Promise<ModelsState>;
   setAskQuestion(config: AskQuestionConfig): Promise<ModelsState>;
   setSubagentMode(mode: SubagentMode): Promise<ModelsState>;
+  setHideOfficialModels(hide: boolean): Promise<ModelsState>;
 }
 
 export interface AppServices {

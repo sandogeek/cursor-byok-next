@@ -1,6 +1,6 @@
 import { host, mount, setColorScheme } from "nsh";
 import type { WindowRef } from "nsh/desktop";
-import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, Overview, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
+import type { CallDetail, CallRecord, CallsSnapshot, HarnessState, ModelsState, Overview, ProvidersSnapshot, WebToolsPatch, WebToolsState } from "cursor-byok-next/native";
 import { Cursor } from "../src/screens/Cursor";
 import { defaultAskQuestionSettings } from "../src/screens/AskQuestionSettings";
 import { defaultWebToolsState } from "../src/screens/WebToolsSettings";
@@ -241,49 +241,24 @@ const desktop = {
   pickDirectory: async () => null,
 };
 
+const modelsState = (overrides: Partial<ModelsState> = {}): ModelsState => ({
+  defaultContext: "200k",
+  autoReviewModel: null,
+  commitMessageModel: null,
+  askQuestion: defaultAskQuestionSettings,
+  subagentMode: "sync",
+  hideOfficialModels: false,
+  ...overrides,
+});
+
 const models = {
-  snapshot: async () => ({
-    defaultContext: "200k" as const,
-    autoReviewModel: null,
-    commitMessageModel: null,
-    askQuestion: defaultAskQuestionSettings,
-    subagentMode: "sync" as const,
-  }),
-  setDefaultContext: async () => ({
-    defaultContext: "200k" as const,
-    autoReviewModel: null,
-    commitMessageModel: null,
-    askQuestion: defaultAskQuestionSettings,
-    subagentMode: "sync" as const,
-  }),
-  setAutoReviewModel: async (modelId: string | null) => ({
-    defaultContext: "200k" as const,
-    autoReviewModel: modelId,
-    commitMessageModel: null,
-    askQuestion: defaultAskQuestionSettings,
-    subagentMode: "sync" as const,
-  }),
-  setCommitMessageModel: async (modelId: string | null) => ({
-    defaultContext: "200k" as const,
-    autoReviewModel: null,
-    commitMessageModel: modelId,
-    askQuestion: defaultAskQuestionSettings,
-    subagentMode: "sync" as const,
-  }),
-  setAskQuestion: async (askQuestion = defaultAskQuestionSettings) => ({
-    defaultContext: "200k" as const,
-    autoReviewModel: null,
-    commitMessageModel: null,
-    askQuestion,
-    subagentMode: "sync" as const,
-  }),
-  setSubagentMode: async (subagentMode: "sync" | "async" = "sync") => ({
-    defaultContext: "200k" as const,
-    autoReviewModel: null,
-    commitMessageModel: null,
-    askQuestion: defaultAskQuestionSettings,
-    subagentMode,
-  }),
+  snapshot: async () => modelsState(),
+  setDefaultContext: async () => modelsState(),
+  setAutoReviewModel: async (modelId: string | null) => modelsState({ autoReviewModel: modelId }),
+  setCommitMessageModel: async (modelId: string | null) => modelsState({ commitMessageModel: modelId }),
+  setAskQuestion: async (askQuestion = defaultAskQuestionSettings) => modelsState({ askQuestion }),
+  setSubagentMode: async (subagentMode: "sync" | "async" = "sync") => modelsState({ subagentMode }),
+  setHideOfficialModels: async (hideOfficialModels = false) => modelsState({ hideOfficialModels }),
 };
 
 const sampleProviders: ProvidersSnapshot = {

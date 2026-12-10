@@ -44,6 +44,25 @@ struct AvailableModelsAddition {
     model_names: Vec<String>,
     #[prost(message, repeated, tag = "2")]
     models: Vec<AvailableModel>,
+    /// Cursor keeps Auto (the routed-model view) unless this is true. Only set
+    /// when the picker is local-only; merging it into an official reply would
+    /// hide Auto even while official models are still listed.
+    #[prost(bool, tag = "11")]
+    use_model_parameters: bool,
+    #[prost(message, optional, tag = "15")]
+    display_configuration: Option<ModelPickerDisplayConfiguration>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct ModelPickerDisplayConfiguration {
+    #[prost(message, optional, tag = "1")]
+    routed_model_view_config: Option<RoutedModelViewConfig>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct RoutedModelViewConfig {
+    #[prost(bool, optional, tag = "5")]
+    hide_routed_model_view: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -256,6 +275,10 @@ struct CatalogState {
     ask_question: AskQuestionSettings,
     #[serde(default)]
     subagent_mode: SubagentMode,
+    /// When true, Cursor's picker lists only this app's models (no official
+    /// subscription models, and Auto is hidden).
+    #[serde(default)]
+    hide_official_models: bool,
 }
 
 /// The app's model picker settings, persisted next to the takeover state.
@@ -369,6 +392,19 @@ impl CatalogSettings {
         self.subagent_mode_tx.subscribe()
     }
 
+    /// Whether Cursor's picker should omit official subscription models.
+    pub fn hide_official_models(&self) -> bool {
+        self.official_models() == OfficialModels::Hidden
+    }
+
+    fn official_models(&self) -> OfficialModels {
+        if self.state.read().hide_official_models {
+            OfficialModels::Hidden
+        } else {
+            OfficialModels::Shown
+        }
+    }
+
     /// Remembers the preset, atomically, keeping it only once the write landed.
     ///
     /// # Errors
@@ -430,6 +466,18 @@ impl CatalogSettings {
         Ok(())
     }
 
+    /// Saves whether Cursor's picker omits official subscription models.
+    /// Catalog handlers read the same instance on the next RPC; Cursor has to
+    /// refresh the picker to see the change.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub(crate) fn set_official_models(&self, models: OfficialModels) -> Result<()> {
+        self.update_state(|state| state.hide_official_models = models.hidden())
+    }
+
     fn update_state(&self, mutate: impl FnOnce(&mut CatalogState)) -> Result<()> {
         let mut state = self.state.read().clone();
         mutate(&mut state);
@@ -486,14 +534,14 @@ pub async fn available_models(
     } else {
         SmartModeClassifier::Off
     };
-    let local = AvailableModelsAddition {
-        model_names: local_models.iter().map(|model| model.id.clone()).collect(),
-        models: local_models
-            .iter()
-            .map(|model| available_plugin_model(model, default_context, smart_mode))
-            .collect(),
+    let official_models = settings.official_models();
+    let local =
+        available_models_addition(&local_models, default_context, smart_mode, official_models)
+            .encode_to_vec();
+    if official_models == OfficialModels::Hidden {
+        tracing::info!("hiding Cursor official models; publishing local catalog only");
+        return Ok(super::proto_bytes_response(local));
     }
-    .encode_to_vec();
     match proxy::forward_buffered(&proxy, request).await {
         Ok(upstream) => merge_response(upstream, local),
         Err(error) => {
@@ -507,6 +555,7 @@ pub async fn available_models(
 pub async fn usable_models(
     Extension(providers): Extension<ProviderStore>,
     Extension(proxy): Extension<CursorProxy>,
+    Extension(settings): Extension<Arc<CatalogSettings>>,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
     let local_models = providers.configured_models();
@@ -514,10 +563,11 @@ pub async fn usable_models(
         local_model_count = local_models.len(),
         "appending local models to Cursor GetUsableModels"
     );
-    let local = UsableModelsAddition {
-        models: local_models.iter().map(usable_plugin_model).collect(),
+    let local = usable_models_addition(&local_models).encode_to_vec();
+    if settings.official_models() == OfficialModels::Hidden {
+        tracing::info!("hiding Cursor official models; publishing local GetUsableModels only");
+        return Ok(super::proto_bytes_response(local));
     }
-    .encode_to_vec();
     match proxy::forward_buffered(&proxy, request).await {
         Ok(upstream) => merge_response(upstream, local),
         Err(error) => {
@@ -620,6 +670,47 @@ impl SmartModeClassifier {
             Self::Off => None,
             Self::Supported => Some(true),
         }
+    }
+}
+
+/// Whether Cursor's picker includes the official subscription catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OfficialModels {
+    Shown,
+    Hidden,
+}
+
+impl OfficialModels {
+    const fn hidden(self) -> bool {
+        matches!(self, Self::Hidden)
+    }
+}
+
+fn available_models_addition(
+    local_models: &[CatalogModel],
+    default_context: ContextPreset,
+    smart_mode: SmartModeClassifier,
+    official_models: OfficialModels,
+) -> AvailableModelsAddition {
+    let local_only = official_models.hidden();
+    AvailableModelsAddition {
+        model_names: local_models.iter().map(|model| model.id.clone()).collect(),
+        models: local_models
+            .iter()
+            .map(|model| available_plugin_model(model, default_context, smart_mode))
+            .collect(),
+        use_model_parameters: local_only,
+        display_configuration: local_only.then_some(ModelPickerDisplayConfiguration {
+            routed_model_view_config: Some(RoutedModelViewConfig {
+                hide_routed_model_view: Some(true),
+            }),
+        }),
+    }
+}
+
+fn usable_models_addition(local_models: &[CatalogModel]) -> UsableModelsAddition {
+    UsableModelsAddition {
+        models: local_models.iter().map(usable_plugin_model).collect(),
     }
 }
 
@@ -1314,6 +1405,26 @@ mod tests {
     }
 
     #[test]
+    fn hide_official_models_defaults_off_and_persists() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        let settings = CatalogSettings::at(path.clone());
+        assert!(!settings.hide_official_models());
+
+        settings
+            .set_official_models(OfficialModels::Hidden)
+            .unwrap();
+        assert!(settings.hide_official_models());
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"hideOfficialModels\": true"), "{raw}");
+        assert!(CatalogSettings::at(path.clone()).hide_official_models());
+
+        settings.set_official_models(OfficialModels::Shown).unwrap();
+        assert!(!settings.hide_official_models());
+        assert!(!CatalogSettings::at(path).hide_official_models());
+    }
+
+    #[test]
     fn available_model_advertises_smart_mode_classifier_only_when_supported() {
         let off =
             available_plugin_model(&descriptor(), ContextPreset::K200, SmartModeClassifier::Off);
@@ -1388,6 +1499,219 @@ mod tests {
         assert_eq!(decoded.models.len(), 1);
         assert_eq!(decoded.models[0].name, chat_id);
         assert_eq!(decoded.models[0].supports_smart_mode_classifier, Some(true));
+        assert!(!decoded.use_model_parameters);
+        assert!(decoded.display_configuration.is_none());
+    }
+
+    fn store_with_custom_chat_model() -> (tempfile::TempDir, ProviderStore, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let (pid, _) = providers
+            .create_provider(
+                "acme",
+                "https://acme.test/v1",
+                crate::providers::ProtocolKind::OpenAiChat,
+                Some("main"),
+                Some("sk-custom-12345678"),
+            )
+            .unwrap();
+        providers
+            .add_models(
+                &pid,
+                vec![crate::providers::AddModelInput {
+                    id: "gpt-5".into(),
+                    display_name: "GPT-5".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        (dir, providers, format!("custom:{pid}/gpt-5"))
+    }
+
+    struct OfficialUpstream {
+        url: String,
+        hits: Arc<std::sync::atomic::AtomicUsize>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for OfficialUpstream {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn official_upstream(body: Vec<u8>) -> OfficialUpstream {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::Router;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&hits);
+        let payload = Arc::new(body);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let app = Router::new().fallback(move || {
+                let counted = Arc::clone(&counted);
+                let payload = Arc::clone(&payload);
+                async move {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    crate::backend::proto_bytes_response((*payload).clone())
+                }
+            });
+            let _ = axum::serve(listener, app).await;
+        });
+        OfficialUpstream {
+            url: format!("http://{addr}"),
+            hits,
+            task,
+        }
+    }
+
+    fn official_available_body() -> Vec<u8> {
+        AvailableModelsAddition {
+            model_names: vec!["claude-4.5-opus".into()],
+            models: vec![AvailableModel {
+                name: "claude-4.5-opus".into(),
+                default_on: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }
+
+    fn official_usable_body() -> Vec<u8> {
+        UsableModelsAddition {
+            models: vec![agent::ModelDetails {
+                model_id: "claude-4.5-opus".into(),
+                display_name: "Claude 4.5 Opus".into(),
+                ..Default::default()
+            }],
+        }
+        .encode_to_vec()
+    }
+
+    #[derive(Clone, Copy)]
+    enum CatalogRpc {
+        Available,
+        Usable,
+    }
+
+    async fn post_catalog_rpc(
+        providers: ProviderStore,
+        settings: Arc<CatalogSettings>,
+        proxy: CursorProxy,
+        path: &str,
+        rpc: CatalogRpc,
+    ) -> Vec<u8> {
+        use axum::{Router, body::to_bytes, routing::post};
+        use tower::ServiceExt;
+
+        let app = match rpc {
+            CatalogRpc::Available => Router::new().route(path, post(available_models)),
+            CatalogRpc::Usable => Router::new().route(path, post(usable_models)),
+        }
+        .layer(Extension(providers))
+        .layer(Extension(proxy))
+        .layer(Extension(settings));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
+    }
+
+    #[tokio::test]
+    async fn available_models_merges_official_models_by_default() {
+        use std::sync::atomic::Ordering;
+
+        let (dir, providers, local_id) = store_with_custom_chat_model();
+        let settings = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
+        let upstream = official_upstream(official_available_body()).await;
+        let bytes = post_catalog_rpc(
+            providers,
+            settings,
+            CursorProxy::at(&upstream.url),
+            "/catalog",
+            CatalogRpc::Available,
+        )
+        .await;
+        let decoded = AvailableModelsAddition::decode(bytes.as_slice()).unwrap();
+        assert!(
+            decoded.model_names.contains(&"claude-4.5-opus".into()),
+            "{decoded:?}"
+        );
+        assert!(decoded.model_names.contains(&local_id), "{decoded:?}");
+        assert!(!decoded.use_model_parameters);
+        assert!(decoded.display_configuration.is_none());
+        assert!(upstream.hits.load(Ordering::SeqCst) >= 1);
+    }
+
+    #[tokio::test]
+    async fn available_models_omits_official_models_when_hidden() {
+        use std::sync::atomic::Ordering;
+
+        let (dir, providers, local_id) = store_with_custom_chat_model();
+        let settings = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
+        settings
+            .set_official_models(OfficialModels::Hidden)
+            .unwrap();
+        let upstream = official_upstream(official_available_body()).await;
+        let bytes = post_catalog_rpc(
+            providers,
+            settings,
+            CursorProxy::at(&upstream.url),
+            "/catalog",
+            CatalogRpc::Available,
+        )
+        .await;
+        let decoded = AvailableModelsAddition::decode(bytes.as_slice()).unwrap();
+        assert_eq!(decoded.model_names, vec![local_id.clone()]);
+        assert_eq!(decoded.models.len(), 1);
+        assert_eq!(decoded.models[0].name, local_id);
+        assert!(decoded.use_model_parameters);
+        assert_eq!(
+            decoded
+                .display_configuration
+                .and_then(|config| config.routed_model_view_config)
+                .and_then(|config| config.hide_routed_model_view),
+            Some(true)
+        );
+        assert_eq!(upstream.hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn usable_models_omits_official_models_when_hidden() {
+        use std::sync::atomic::Ordering;
+
+        let (dir, providers, local_id) = store_with_custom_chat_model();
+        let settings = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
+        settings
+            .set_official_models(OfficialModels::Hidden)
+            .unwrap();
+        let upstream = official_upstream(official_usable_body()).await;
+        let bytes = post_catalog_rpc(
+            providers,
+            settings,
+            CursorProxy::at(&upstream.url),
+            "/usable",
+            CatalogRpc::Usable,
+        )
+        .await;
+        let decoded = UsableModelsAddition::decode(bytes.as_slice()).unwrap();
+        assert_eq!(decoded.models.len(), 1);
+        assert_eq!(decoded.models[0].model_id, local_id);
+        assert_eq!(upstream.hits.load(Ordering::SeqCst), 0);
     }
 
     #[test]

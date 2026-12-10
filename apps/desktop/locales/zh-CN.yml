@@ -547,6 +547,8 @@ settings:
     title: 模型选择器
     defaultContext: 默认上下文大小
     defaultContextHint: Cursor 的模型选择器为本地模型预选的上下文档位；新会话从这一档开始，仍可在选择器里临时更改。
+    hideOfficial: 不显示官方模型
+    hideOfficialHint: 开启后 Cursor 的模型选择器只列出本应用配置的自定义模型，并隐藏 Auto。下次打开选择器时生效；未配置自定义模型时选择器会是空的。
   autoReview:
     title: Auto-Review
     model: 分类器模型

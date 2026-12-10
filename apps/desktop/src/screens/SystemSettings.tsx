@@ -93,6 +93,7 @@ const initialModels: ModelsState = {
   commitMessageModel: null,
   askQuestion: defaultAskQuestionSettings,
   subagentMode: "sync",
+  hideOfficialModels: false,
 };
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
@@ -284,6 +285,13 @@ export function SystemSettings() {
     if (!contextPresets.includes(next) || next === modelSettings().defaultContext) return;
     void perform(async () => {
       models.mutate(await modelsService.setDefaultContext(next));
+    });
+  };
+
+  const toggleHideOfficialModels = (hide: boolean) => {
+    if (hide === modelSettings().hideOfficialModels) return;
+    void perform(async () => {
+      models.mutate(await modelsService.setHideOfficialModels(hide));
     });
   };
 
@@ -666,6 +674,19 @@ export function SystemSettings() {
                     onChange={chooseDefaultContext}
                   />
                 </View>
+              </SettingRow>
+              <SettingRow
+                title={t("settings.models.hideOfficial")}
+                description={t("settings.models.hideOfficialHint")}
+                divided
+              >
+                <Switch
+                  checked={modelSettings().hideOfficialModels}
+                  testID="settings-hide-official-models"
+                  label={t("settings.models.hideOfficial")}
+                  disabled={busy() || models.loading()}
+                  onChange={({ checked }) => toggleHideOfficialModels(checked)}
+                />
               </SettingRow>
             </SettingGroup>
 

@@ -122,6 +122,8 @@ const models = {
     host.call<ModelsState>("models.setAskQuestion", { config }),
   setSubagentMode: (mode: SubagentMode) =>
     host.call<ModelsState>("models.setSubagentMode", { mode }),
+  setHideOfficialModels: (hide: boolean) =>
+    host.call<ModelsState>("models.setHideOfficialModels", { hide }),
 };
 const providers = {
   snapshot: () => host.call<ProvidersSnapshot>("providers.snapshot"),

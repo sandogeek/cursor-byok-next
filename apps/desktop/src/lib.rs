@@ -86,6 +86,8 @@ pub struct ModelsState {
     pub ask_question: AskQuestionSettings,
     /// Execution mode for `Task` subagents (`sync` or `async`).
     pub subagent_mode: SubagentMode,
+    /// When true, Cursor's picker lists only this app's models.
+    pub hide_official_models: bool,
 }
 
 /// Model picker settings shared with the local loop.
@@ -105,6 +107,7 @@ impl Models {
             commit_message_model: settings.commit_message_model(),
             ask_question: settings.ask_question(),
             subagent_mode: settings.subagent_mode(),
+            hide_official_models: settings.hide_official_models(),
         }
     }
 }
@@ -120,6 +123,10 @@ impl std::fmt::Debug for Models {
             )
             .field("ask_question", &self.settings.ask_question())
             .field("subagent_mode", &self.settings.subagent_mode())
+            .field(
+                "hide_official_models",
+                &self.settings.hide_official_models(),
+            )
             .finish()
     }
 }
@@ -206,6 +213,28 @@ impl Models {
         let settings = this.with(|models| Arc::clone(&models.settings));
         let worker = Arc::clone(&settings);
         blocking(move || worker.set_subagent_mode(mode))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
+    }
+
+    /// Saves whether Cursor's picker omits official subscription models.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the native boundary takes the switch's boolean directly"
+    )]
+    pub async fn set_hide_official_models(
+        this: Instance<Self>,
+        hide: bool,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        let official = if hide {
+            backend::catalog::OfficialModels::Hidden
+        } else {
+            backend::catalog::OfficialModels::Shown
+        };
+        blocking(move || worker.set_official_models(official))
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
         Ok(Self::state_from(&settings))

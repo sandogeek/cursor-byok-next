@@ -39,7 +39,7 @@ apps/desktop/src/
 
 同时已接入以下宿主模块：
 
-- `src/backend/{mod.rs,catalog.rs}`：合并已启用自定义供应商（且至少有一个已启用密钥与已启用模型）到 `available_models()`。
+- `src/backend/{mod.rs,catalog.rs}`：合并已启用自定义供应商（且至少有一个已启用密钥与已启用模型）到 `available_models()`；`catalog.json` 的 `hideOfficialModels` 为真时改为只下发本地目录。
 - `src/loop_service/inference/mod.rs`：根据 `custom:` 前缀把本地循环推理分发到 `providers::stream_model`。
 - `src/calls/mod.rs`：按 `custom://<provider>` 记录自定义供应商调用，保持 `CallRecorder` 与凭据脱敏链路一致。
 

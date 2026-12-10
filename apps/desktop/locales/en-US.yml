@@ -547,6 +547,8 @@ settings:
     title: Model picker
     defaultContext: Default context size
     defaultContextHint: The context size Cursor preselects for local models; a new chat starts at this preset and can still change it in the picker.
+    hideOfficial: Hide official models
+    hideOfficialHint: When on, Cursor's model picker lists only this app's configured models and hides Auto. Takes effect the next time the picker opens. The picker is empty if no custom models are configured.
   autoReview:
     title: Auto-Review
     model: Classifier model

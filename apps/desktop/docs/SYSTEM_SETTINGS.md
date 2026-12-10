@@ -46,9 +46,10 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   └── 保存 → Harness.setPreferredPort(number | null) → HarnessStatus → signal 镜像
 │                 └── harness.json preferredPort（下次 enable 时优先尝试）
 ├── 模型选择器 / Auto-Review / Commit Message / AskQuestion / 子代理（Task）
-│   ├── resource(() => models.snapshot())         读 defaultContext / autoReviewModel / commitMessageModel / askQuestion / subagentMode（来自 catalog.json）
+│   ├── resource(() => models.snapshot())         读 defaultContext / hideOfficialModels / autoReviewModel / commitMessageModel / askQuestion / subagentMode（来自 catalog.json）
 │   ├── resource(() => providers.snapshot())      筛选已启用且具备可用密钥或 Local Magpie 的模型供 Auto-Review（含 `system-one` 决策模型）与 Commit Message（仅对话模型）下拉选择
 │   ├── Models.setDefaultContext                  持久化默认上下文档位
+│   ├── Models.setHideOfficialModels              持久化 hideOfficialModels；开启后 AvailableModels / GetUsableModels 不再合并官方列表，并下发 hide_routed_model_view 隐藏 Auto；下次打开 Cursor 选择器生效
 │   ├── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
 │   ├── Models.setCommitMessageModel(id | null)   持久化 commitMessageModel；设为关闭时清空为 null（转发官方）；已保存模型不可用时行内显示 warning 提示
 │   ├── Models.setAskQuestion(config)             持久化 askQuestion（默认开启 Plan + Agent、决策引导、严格工具描述）并经 watch 广播给 RunReady；5 个提示词与防滥用选项默认折叠在「高级选项」内（摘要实时展示引导强度与约束计数），点击后展开；修改会改变提示词前缀的项（启用模式、提示词引导、严格工具描述、用户规则）前弹出二次确认，系统提醒与首轮自动拒绝直接生效；全关闭时摘要显示「已关闭」并禁用提示词与强约束开关（`AskQuestionSettings.tsx`）
@@ -101,6 +102,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 ├── ~/.cursor-byok-next/（开发态默认 ~/.cursor-byok-next-dev/，可用 CURSOR_BYOK_NEXT_DATA_DIR 覆盖）
 │   ├── instance.lock                  进程级文件排他锁（记录 PID / dataDir）
 │   ├── harness.json                   enabled / proxyPort / preferredPort（可选 feature `cursor-capture` 时还有 captureEnabled）
+│   ├── catalog.json                   defaultContext / hideOfficialModels / autoReviewModel / commitMessageModel / askQuestion / subagentMode
 │   ├── desktop.json                   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）+ interfaceFont（system / enhanced，默认 system）
 │   ├── fonts/NotoSansSC[wght].ttf     Windows 可选增强界面字体缓存（按需下载）
 │   └── calls.db                       service_settings.llm_detailed_logging + 调用表
@@ -120,7 +122,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 |---|---|---|
 | 1 | 界面（外观 / 语言） | 立即生效、不依赖后端，任何时候都会改 |
 | 2 | 启动与窗口（开机自启 / 静默启动 / Dock） | 装好后第一轮就调，之后偶尔回来 |
-| 3 | 模型（默认上下文） | 加供应商、换模型时最常动 |
+| 3 | 模型（默认上下文 / 不显示官方模型） | 加供应商、换模型时最常动 |
 | 4 | 自动审查模型 | 同上，随模型一起换 |
 | 5 | 提交信息模型 | 同上，随模型一起换 |
 | 6 | 代理端口 | 只在端口冲突或想固定端口时用；改的是意图，下次开启接管才生效 |
@@ -168,6 +170,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 | 23 | 开关配色 | `color-mix(foreground 22%)` 轨道 + `button-foreground` 滑块，随主题自动浮出 | `ui/Switch` 用三个主题 token：`switch-track` / `switch-track-hover` / `switch-thumb`，开启态用 `primary` / `primary-hover`；尺寸 36×20、滑块 16，悬停由 `group-hover:` 驱动 | 原先轨道用 `muted`：暗色下 `muted #343439` 与卡片 `#27272c` 对比度只有 1.2，关闭的开关几乎不可见（用户反馈）。单独建 token 才能给两种外观各调一档亮度（暗色 3.95、亮色 1.79 对卡片），并且不让 `muted` 语义被一个控件劫持。尺寸先按 44×24 做，用户反馈偏大后收到 36×20（滑块 16） |
 | 24 | 分段选择配色 | 轨道 `muted` + 选中项 `card` + `shadow-sm` | `ui/ChoiceGroup` 改用五个专用 token：`segment-track` / `segment-hover` / `segment-selected` / `segment-selected-border` / `segment-selected-foreground`，选中项用 `rounded-sm` + 等宽 `border` 保持同心圆角且不抖动 | 原先轨道 `muted`（`#343439`）在暗色下比卡片/浮层 `card`（`#27272c`）更亮，选中项反而陷回底层、对比度仅 1.20 且 `shadow-sm` 不可见（用户反馈）。单独建 token 让暗色轨道下沉（`#1b1b1f`）而选中项抬起并带高亮描边与纯白文字，同时保持亮色模式下的白底悬浮感 |
 | 25 | 下拉触发器长标题 | `text-overflow: ellipsis` 截断 | 触发器 `overflow-hidden` 裁切；标题宽于视口时 `createMotion` 按 `motion.marqueeSpeed` / `marqueeHold` 两端停留后来回平移 | Auto-Review 模型名（`Nemotron 3.5 Lightning (free) · OpenRouter`）在 `w-56` 触发器里会画出圆角；来回滚动能读完全名，减少动态效果时停在开头，完整值仍在 `accessibilityLabel` |
+| 26 | 官方模型是否出现在 Cursor 选择器 | 上游合并官方 + BYOK；CCursor 在 BYOK ON 时整表替换为本地 | 默认仍合并官方列表；`catalog.json` `hideOfficialModels` 开启后 `AvailableModels` / `GetUsableModels` 跳过上游，只下发本地模型并写 `hide_routed_model_view` 隐藏 Auto | 本仓库接管不切断官方订阅，默认保留官方模型；开关让只想用 BYOK 的用户把选择器收成自定义列表，而不把 BYOK 做成唯一模式 |
 
 ## 必须保持的不变量
 
@@ -195,6 +198,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 16. **Dock 隐藏不销毁或隐藏当前窗口**，也不阻止接管后台运行。关闭最后一个窗口后自动切为 `Accessory` 隐藏 Dock 图标但不改写 `desktop.json`；最小化到 Dock 仍视为窗口开启，不隐藏 Dock 图标。托盘点击或「打开」必须按偏好恢复并聚焦同一主窗口；退出走系统 `quit`，不能仅隐藏窗口。
 17. **读取与恢复分开**：设置页 `snapshot()` 只读，启动 `restore()` 才应用保存的策略；失败记录日志而不阻断界面。
 18. **macOS 关闭按钮只隐藏窗口**，不能销毁引擎、接管代理或调用存储；其他平台保留默认关闭行为。托盘点击、菜单「打开」与 `Application.on("reopen")`（macOS Dock / Finder reopen 与 Windows / Linux 二次启动）共用同一 `currentWindow()` 引用的 `focus()`；不经 `Window.get("main")`（该 API 不返回本应用主窗口）。
+19. **隐藏官方模型只改 picker 广告，不改推理路由。** 开关写入 `catalog.json`，`AvailableModels` / `GetUsableModels` 下次请求即读到；已选中的官方模型仍可走 Upstream。Cursor 下次打开选择器才刷新列表；未配置自定义模型时选择器为空。
 
 ## 验证
 
@@ -204,7 +208,7 @@ cd apps/desktop && nsh check && nsh test
 nsh test test-fixtures/Visual.test.tsx --target macos
 ```
 
-Rust 覆盖：`a_file_without_a_choice_field_reads_as_no_choice`、`a_state_without_a_choice_round_trips`（无选择在文件里是显式 `null`）、`a_chosen_port_is_remembered_for_the_next_run`、`a_saved_zero_asks_for_a_fresh_os_pick_even_after_a_bind`、`the_port_to_bind_prefers_the_choice_over_the_last_bind`（纯函数，覆盖"用户选择 / 沿用上次绑定 / 平台默认"三条分支），以及原有的 harness 状态机测试。
+Rust 覆盖：`a_file_without_a_choice_field_reads_as_no_choice`、`a_state_without_a_choice_round_trips`（无选择在文件里是显式 `null`）、`a_chosen_port_is_remembered_for_the_next_run`、`a_saved_zero_asks_for_a_fresh_os_pick_even_after_a_bind`、`the_port_to_bind_prefers_the_choice_over_the_last_bind`（纯函数，覆盖"用户选择 / 沿用上次绑定 / 平台默认"三条分支），`hide_official_models_defaults_off_and_persists`、`available_models_merges_official_models_by_default`、`available_models_omits_official_models_when_hidden`、`usable_models_omits_official_models_when_hidden`，以及原有的 harness 状态机测试。
 
 TSX 覆盖：
 
@@ -215,6 +219,8 @@ TSX 覆盖：
 - `清空端口字段表示沿用上次绑定的端口`（清空后保存发送 `null`，而不是 `0`）
 - `系统设置页的 Dock 开关立即切换并保留真实返回值`（关闭与重新开启各调用一次真实边界）
 - `Dock 设置保存失败时显示错误并保留已确认的状态`（失败后可重试，不把开关改成未保存值）
+- `系统设置页的不显示官方模型开关立即切换并保留真实返回值`
+- `不显示官方模型保存失败时显示错误并保留已确认的状态`
 - `非 macOS 平台不显示 Dock 设置`
 - 真实 macOS 窗口：关闭后主窗口隐藏，测试宿主的 `tray.open` 经同一 `WindowRef.focus()` 恢复为可见且聚焦；生产侧托盘 `onClick` / 菜单「打开」/ `Application.on("reopen")` 走同一路径；菜单含「打开 Cursor-BYOK-Next」与系统退出。
 - `Application.on("reopen")` 回归测试：macOS 最小化或隐藏到托盘后收到 `app.reopen()` 可恢复窗口且只同步一次 `window:open`；静默启动后收到 `app.reopen()` 显示主窗口并只同步一次 `window:open`；Windows 与 Linux 关闭隐藏到托盘后收到 `app.reopen()` 重新显示窗口。

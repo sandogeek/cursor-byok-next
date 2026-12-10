@@ -176,6 +176,7 @@ function options(
       autoRejectFirst: false,
     },
     subagentMode: "sync",
+    hideOfficialModels: false,
   };
   let webTools: WebToolsState = {
     searchMode: "local",
@@ -308,6 +309,11 @@ function options(
         "models.setSubagentMode": ({ mode }: { mode: ModelsState["subagentMode"] }) => {
           calls.push(`subagent-mode:${mode}`);
           models = { ...models, subagentMode: mode };
+          return models;
+        },
+        "models.setHideOfficialModels": ({ hide }: { hide: boolean }) => {
+          calls.push(`hide-official:${hide ? "on" : "off"}`);
+          models = { ...models, hideOfficialModels: hide };
           return models;
         },
         "webTools.snapshot": () => webTools,
@@ -968,6 +974,29 @@ test("系统设置页的默认上下文档位立即保存并回读到选择器",
   await app.waitUntil(() => !app.texts().includes("200K"));
 });
 
+test("系统设置页的不显示官方模型开关立即切换并保留真实返回值", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  await app.press("系统设置");
+  expect(app.texts()).toContain("不显示官方模型");
+  await app.press("id:settings-hide-official-models");
+  expect(calls).toEqual(["hide-official:on"]);
+  await app.press("id:settings-hide-official-models");
+  expect(calls).toEqual(["hide-official:on", "hide-official:off"]);
+});
+
+test("不显示官方模型保存失败时显示错误并保留已确认的状态", async () => {
+  const setup = options(ready);
+  setup.host.handlers["models.setHideOfficialModels"] = () => {
+    throw new Error("模型设置保存失败");
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.press("id:settings-hide-official-models");
+  expect(app.texts()).toContain("模型设置保存失败");
+  expect(app.texts()).toContain("不显示官方模型");
+});
+
 test("默认上下文档位保存失败时显示错误并保留已确认值", async () => {
   const setup = options(ready);
   setup.host.handlers["models.setDefaultContext"] = () => {
@@ -1088,6 +1117,7 @@ test("已保存的 Auto-Review 模型不可用时在设置页展示警告", asyn
       autoRejectFirst: false,
     },
     subagentMode: "sync" as const,
+    hideOfficialModels: false,
   });
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");
@@ -1172,6 +1202,7 @@ test("已保存的 Commit Message 模型不可用时在设置页展示警告", a
       autoRejectFirst: false,
     },
     subagentMode: "sync" as const,
+    hideOfficialModels: false,
   });
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");

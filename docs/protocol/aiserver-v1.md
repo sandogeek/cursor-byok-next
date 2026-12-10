@@ -759,7 +759,7 @@ rg -o 'InferenceResponseInfo\|.{0,200}' $A/main.js
 
 ## 模型 picker：`AvailableModel.model_picker_badges`
 
-`aiserver.v1.AiService/AvailableModels`（proto 56606 附近；消息 `AvailableModelsResponse.AvailableModel`，proto 3045）里，local loop 只做 merge：把插件模型追加到官方响应之后，其余字段照抄官方。
+`aiserver.v1.AiService/AvailableModels`（proto 56606 附近；消息 `AvailableModelsResponse.AvailableModel`，proto 3045）里，默认 local loop 只做 merge：把插件模型追加到官方响应之后，其余字段照抄官方。系统设置「不显示官方模型」开启后改为只下发本地目录，并写 `display_configuration.routed_model_view_config.hide_routed_model_view = true` 隐藏 Auto；`GetUsableModels` 同样跳过上游。
 
 ### `AvailableModel.model_picker_badges`（field 48）
 
