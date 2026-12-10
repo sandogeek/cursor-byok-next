@@ -2,6 +2,7 @@ import { cleanup, computed, createMotion, effect, reduceMotion, Scroll, signal, 
 import { t } from "nsh/i18n";
 import { Dialog as BaseDialog } from "nsh/base";
 import { Button } from "./Button";
+import { headingWeightClass } from "./fonts";
 import { Icon, type IconName } from "./Icon";
 import { continuityEase, motion } from "./motion";
 import { beginHostOverlay } from "./overlay";
@@ -252,7 +253,7 @@ export function Dialog(props: {
             <Icon name={props.titleIcon ?? "layers"} size="lg" />
           </If>
           <View class="min-w-0 flex-1 gap-2">
-            <Text role="header" class="text-lg font-semibold text-popover-foreground">{props.title}</Text>
+            <Text role="header" class={`text-lg text-popover-foreground ${headingWeightClass()}`}>{props.title}</Text>
             <If when={props.description}>
               <Text class="text-sm text-muted-foreground">{props.description}</Text>
             </If>

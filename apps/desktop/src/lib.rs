@@ -10,6 +10,7 @@ pub mod backend;
 pub mod calls;
 pub mod desktop;
 pub mod error;
+pub mod fonts;
 pub mod harness;
 pub mod loop_service;
 pub mod model;
@@ -42,6 +43,7 @@ pub use self::calls::{
 };
 use self::calls::{CallStore, PayloadStorage};
 pub use self::desktop::{AppAppearance, WindowPresence};
+pub use self::fonts::InterfaceFont;
 use self::harness::{
     CaState as HarnessCa, CursorHarness, Error as HarnessError, HarnessPaths, HarnessStatus,
     IntegrationState as HarnessIntegration,
@@ -284,22 +286,35 @@ pub struct DesktopState {
     pub show_dock_icon: bool,
     /// Whether the app starts hidden in the tray without showing the main window.
     pub silent_start: bool,
+    /// Windows only: platform font stack vs cached enhanced CJK+Latin UI font.
+    pub interface_font: InterfaceFont,
+    /// Whether the optional enhanced font is currently cached on disk.
+    pub enhanced_font_cached: bool,
+    /// Byte size of the cached enhanced font file (`0` when absent).
+    pub enhanced_font_bytes: i64,
 }
 
-impl From<&desktop::DesktopSettings> for DesktopState {
-    fn from(settings: &desktop::DesktopSettings) -> Self {
+impl DesktopState {
+    fn from_parts(settings: &desktop::DesktopSettings, font_cache: &fonts::FontCache) -> Self {
+        let (enhanced_font_cached, enhanced_font_bytes) = font_cache.status();
         Self {
             show_dock_icon: settings.dock_icon().is_visible(),
             silent_start: settings.launch_mode().is_silent(),
+            interface_font: settings.interface_font(),
+            enhanced_font_cached,
+            enhanced_font_bytes,
         }
     }
 }
 
 struct DesktopInner {
     settings: parking_lot::Mutex<desktop::DesktopSettings>,
+    font_cache: fonts::FontCache,
     window_presence: parking_lot::Mutex<WindowPresence>,
     /// Serializes `AppKit` Dock policy transitions across concurrent calls.
     dock_sync: tokio::sync::Mutex<()>,
+    /// Serializes font download, cache read, and cache clear operations.
+    font_sync: tokio::sync::Mutex<()>,
     /// The appearance last handed to `AppKit`; `None` before any was. Asking
     /// for the same one again then costs no trip to the main thread.
     applied: parking_lot::Mutex<Option<AppAppearance>>,
@@ -324,12 +339,15 @@ impl Desktop {
     /// Restores the desktop shell's saved settings.
     pub fn new() -> Result<Self, Error> {
         let settings = desktop::DesktopSettings::managed()?;
+        let font_cache = fonts::FontCache::managed()?;
         let initial_presence = WindowPresence::at_launch(settings.launch_mode());
         Ok(Self {
             inner: Arc::new(DesktopInner {
                 settings: parking_lot::Mutex::new(settings),
+                font_cache,
                 window_presence: parking_lot::Mutex::new(initial_presence),
                 dock_sync: tokio::sync::Mutex::new(()),
+                font_sync: tokio::sync::Mutex::new(()),
                 applied: parking_lot::Mutex::new(None),
             }),
         })
@@ -345,7 +363,9 @@ impl Desktop {
         reason = "the #[class] binding is async-only; a sync member would change the generated TSX type"
     )]
     pub async fn snapshot(this: Instance<Self>) -> DesktopState {
-        this.with(|desktop| DesktopState::from(&*desktop.inner.settings.lock()))
+        this.with(|desktop| {
+            DesktopState::from_parts(&desktop.inner.settings.lock(), &desktop.inner.font_cache)
+        })
     }
 
     /// Applies the restored Dock setting after the native window is mounted.
@@ -383,7 +403,7 @@ impl Desktop {
             let mut settings = inner.settings.lock();
             settings
                 .set_dock_icon(requested)
-                .map(|()| DesktopState::from(&*settings))
+                .map(|()| DesktopState::from_parts(&settings, &inner.font_cache))
         };
         match saved {
             Ok(state) => Ok(state),
@@ -419,7 +439,58 @@ impl Desktop {
             desktop::LaunchMode::Normal
         };
         settings.set_launch_mode(launch_mode)?;
-        Ok(DesktopState::from(&*settings))
+        Ok(DesktopState::from_parts(&settings, &inner.font_cache))
+    }
+
+    /// Saves the Windows interface font choice without downloading.
+    pub async fn set_interface_font(
+        this: Instance<Self>,
+        font: InterfaceFont,
+    ) -> Result<DesktopState, Error> {
+        let inner = this.with(|desktop| Arc::clone(&desktop.inner));
+        let _sync = inner.font_sync.lock().await;
+        let mut settings = inner.settings.lock();
+        settings.set_interface_font(font)?;
+        Ok(DesktopState::from_parts(&settings, &inner.font_cache))
+    }
+
+    /// Reads the cached Windows enhanced font bytes from disk if present and valid.
+    pub async fn read_cached_font(this: Instance<Self>) -> Result<Option<Vec<u8>>, Error> {
+        let inner = this.with(|desktop| Arc::clone(&desktop.inner));
+        let _sync = inner.font_sync.lock().await;
+        let cache = inner.font_cache.clone();
+        blocking(move || cache.read_valid())
+            .await
+            .map_err(|error| Error::Runtime(format!("font cache task failed: {error}")))?
+    }
+
+    /// Returns cached enhanced font bytes or downloads and caches them on demand,
+    /// then persists `InterfaceFont::Enhanced` as the active preference.
+    pub async fn install_enhanced_font(this: Instance<Self>) -> Result<Vec<u8>, Error> {
+        let inner = this.with(|desktop| Arc::clone(&desktop.inner));
+        let _sync = inner.font_sync.lock().await;
+        let bytes = inner.font_cache.install().await?;
+        inner
+            .settings
+            .lock()
+            .set_interface_font(InterfaceFont::Enhanced)?;
+        Ok(bytes)
+    }
+
+    /// Deletes the cached enhanced font file and switches back to `System` if
+    /// `Enhanced` was active.
+    pub async fn clear_enhanced_font_cache(this: Instance<Self>) -> Result<DesktopState, Error> {
+        let inner = this.with(|desktop| Arc::clone(&desktop.inner));
+        let _sync = inner.font_sync.lock().await;
+        let cache = inner.font_cache.clone();
+        blocking(move || cache.clear())
+            .await
+            .map_err(|error| Error::Runtime(format!("font cache clear task failed: {error}")))??;
+        let mut settings = inner.settings.lock();
+        if settings.interface_font() == InterfaceFont::Enhanced {
+            settings.set_interface_font(InterfaceFont::System)?;
+        }
+        Ok(DesktopState::from_parts(&settings, &inner.font_cache))
     }
 
     /// Updates whether any window is open so macOS hides the Dock icon when

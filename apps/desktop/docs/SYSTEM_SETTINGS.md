@@ -79,6 +79,9 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 ├── 外观 → chooseAppearance（setColorScheme + Storage）
 │              └── Desktop.setAppearance（原生标题栏，本次新增）
 ├── 界面语言 → chooseLocale → setLocale + Storage（`src/screens/Language.tsx` 的 `languageItems` / `localePreference`）
+├── 界面字体（仅 Windows，`src/ui/fonts.ts` + `src/fonts.rs`）
+│   ├── 默认 `system`：根视图挂载 `font-win`（`Segoe UI Variable Text, Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Microsoft YaHei`），并在系统字体模式下将页/分组/弹窗标题字重映射为 `font-bold`（700）以对齐中英文字重；macOS / Linux 保持系统默认字体不变
+│   └── 可选 `enhanced`：点击「增强字体」由 Rust `Desktop.installEnhancedFont` 从 CDN 镜像按需下载并校验 `NotoSansSC[wght].ttf`，原子写入 `<data_dir>/fonts/`，TSX 调 `registerFont` 后切换 `font-win-enhanced`；下次启动由 `App.tsx` 在 `mount()` 前调用 `restoreInterfaceFont` 预加载，支持一键清理缓存并退回 `system`
 ├── 开发态隔离（`appInfo().development` 与 `storage::data_dir()`）
 │   ├── 数据目录解析优先级：`CURSOR_BYOK_NEXT_DATA_DIR` > 开发构建/开发宿主 `~/.cursor-byok-next-dev` > 打包版 `~/.cursor-byok-next`
 │   ├── 目录级实例锁 `<data_dir>/instance.lock`：同目录已有运行中实例时禁止自动恢复接管
@@ -97,7 +100,8 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 ├── ~/.cursor-byok-next/（开发态默认 ~/.cursor-byok-next-dev/，可用 CURSOR_BYOK_NEXT_DATA_DIR 覆盖）
 │   ├── instance.lock                  进程级文件排他锁（记录 PID / dataDir）
 │   ├── harness.json                   enabled / proxyPort / preferredPort（可选 feature `cursor-capture` 时还有 captureEnabled）
-│   ├── desktop.json                   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）
+│   ├── desktop.json                   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）+ interfaceFont（system / enhanced，默认 system）
+│   ├── fonts/NotoSansSC[wght].ttf     Windows 可选增强界面字体缓存（按需下载）
 │   └── calls.db                       service_settings.llm_detailed_logging + 调用表
 ├── 系统登录项                         macOS SMAppService.mainApp / Windows HKCU Run / Linux XDG autostart
 └── NSH Storage                        cursor-byok-next:appearance / :locale / :updates:{autoCheck,acknowledgedVersion,lastCheckedAt}（开发态后缀 :dev）

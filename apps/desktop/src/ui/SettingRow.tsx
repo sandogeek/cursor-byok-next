@@ -1,6 +1,7 @@
 import { createMotion, Text, View, type JSX } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
+import { headingWeightClass } from "./fonts";
 import { colorMotion, playSectionStagger } from "./motion";
 
 /**
@@ -34,7 +35,7 @@ export function SettingGroup(props: {
               </View>
             )}
           </If>
-          <Text role="header" class="min-w-0 truncate text-xs font-semibold text-muted-foreground">
+          <Text role="header" class={`min-w-0 truncate text-xs text-muted-foreground ${headingWeightClass()}`}>
             {props.label}
           </Text>
         </View>

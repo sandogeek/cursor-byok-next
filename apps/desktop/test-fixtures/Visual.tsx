@@ -198,10 +198,44 @@ const calls = {
 };
 
 const desktop = {
-  snapshot: async () => ({ showDockIcon: true, silentStart: false }),
+  snapshot: async () => ({
+    showDockIcon: true,
+    silentStart: false,
+    interfaceFont: "system" as const,
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  }),
   restore: async () => {},
-  setDockIconVisible: async () => ({ showDockIcon: true, silentStart: false }),
-  setSilentStart: async () => ({ showDockIcon: true, silentStart: false }),
+  setDockIconVisible: async () => ({
+    showDockIcon: true,
+    silentStart: false,
+    interfaceFont: "system" as const,
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  }),
+  setSilentStart: async () => ({
+    showDockIcon: true,
+    silentStart: false,
+    interfaceFont: "system" as const,
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  }),
+  setInterfaceFont: async () => ({
+    showDockIcon: true,
+    silentStart: false,
+    interfaceFont: "system" as const,
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  }),
+  readCachedFont: async () => null,
+  installEnhancedFont: async () => new Uint8Array(),
+  clearEnhancedFontCache: async () => ({
+    showDockIcon: true,
+    silentStart: false,
+    interfaceFont: "system" as const,
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  }),
   setWindowPresence: async () => {},
   setAppearance: async () => {},
   pickDirectory: async () => null,

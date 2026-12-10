@@ -3,6 +3,7 @@ import type {
   AskQuestionSettings as AskQuestionConfig,
   ContextPreset,
   DesktopState,
+  InterfaceFont,
   ModelsState,
 } from "cursor-byok-next/native";
 import type { Appearance } from "../ui/appearance";
@@ -17,6 +18,10 @@ export interface DesktopPreferences {
   restore(): Promise<void>;
   setDockIconVisible(visible: boolean): Promise<DesktopState>;
   setSilentStart(enabled: boolean): Promise<DesktopState>;
+  setInterfaceFont(font: InterfaceFont): Promise<DesktopState>;
+  readCachedFont(): Promise<Uint8Array | null>;
+  installEnhancedFont(): Promise<Uint8Array>;
+  clearEnhancedFontCache(): Promise<DesktopState>;
   setWindowPresence(presence: "open" | "closed"): Promise<void>;
   setAppearance(appearance: Appearance): Promise<void>;
   pickDirectory(): Promise<string | null>;

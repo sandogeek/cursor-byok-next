@@ -24,6 +24,7 @@ import { Cursor } from "../src/screens/Cursor";
 import { restoreLocale } from "../src/screens/Language";
 import { restoreUpdatePreferences, startUpdateScheduler } from "../src/screens/updates";
 import { restoreAppearance } from "../src/ui/appearance";
+import { restoreInterfaceFont } from "../src/ui/fonts";
 import { installScrollbarTheme } from "../src/ui/ScrollArea";
 import trayIcon from "./tray.svg";
 
@@ -83,11 +84,27 @@ const calls = {
   clearAll: () => host.call<CallsSnapshot>("calls.clearAll"),
 };
 
+function toUint8Array(value: unknown): Uint8Array {
+  if (value instanceof Uint8Array) return value;
+  if (Array.isArray(value)) return Uint8Array.from(value);
+  if (value && typeof value === "object") {
+    return Uint8Array.from(Object.values(value as Record<string, number>));
+  }
+  return new Uint8Array();
+}
+
 const desktop = {
   snapshot: () => host.call<DesktopState>("desktop.snapshot"),
   restore: () => host.call<void>("desktop.restore"),
   setDockIconVisible: (visible: boolean) => host.call<DesktopState>("desktop.setDockIconVisible", { visible }),
   setSilentStart: (enabled: boolean) => host.call<DesktopState>("desktop.setSilentStart", { enabled }),
+  setInterfaceFont: (font: DesktopState["interfaceFont"]) => host.call<DesktopState>("desktop.setInterfaceFont", { font }),
+  readCachedFont: async () => {
+    const raw = await host.call<unknown>("desktop.readCachedFont");
+    return raw == null ? null : toUint8Array(raw);
+  },
+  installEnhancedFont: async () => toUint8Array(await host.call<unknown>("desktop.installEnhancedFont")),
+  clearEnhancedFontCache: () => host.call<DesktopState>("desktop.clearEnhancedFontCache"),
   setWindowPresence: (presence: "open" | "closed") => host.call<void>("desktop.setWindowPresence", { presence }),
   setAppearance: (appearance: string) => host.call<void>("desktop.setAppearance", { appearance }),
   pickDirectory: () => host.call<string | null>("desktop.pickDirectory"),
@@ -202,7 +219,8 @@ void Promise.all([
   restoreLocale(),
   restoreUpdatePreferences(),
   desktop.snapshot(),
-]).then(([, , , desktopState]) => {
+]).then(async ([, , , desktopState]) => {
+  await restoreInterfaceFont(desktop, desktopState);
   const development = Boolean(host.params.development);
   const silentStart = !development && desktopState.silentStart;
   let window: WindowRef | undefined;

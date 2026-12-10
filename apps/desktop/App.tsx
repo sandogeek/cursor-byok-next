@@ -5,6 +5,7 @@ import { Cursor } from "./src/screens/Cursor";
 import { restoreLocale } from "./src/screens/Language";
 import { restoreUpdatePreferences, startUpdateScheduler } from "./src/screens/updates";
 import { restoreAppearance } from "./src/ui/appearance";
+import { restoreInterfaceFont } from "./src/ui/fonts";
 import { installScrollbarTheme } from "./src/ui/ScrollArea";
 import trayIcon from "./assets/tray.svg";
 
@@ -27,6 +28,7 @@ void Promise.all([
   restoreUpdatePreferences(),
   desktop.snapshot(),
 ]).then(async ([, , , desktopState]) => {
+  await restoreInterfaceFont(desktop, desktopState);
   const development = appInfo().development;
   const silentStart = !development && desktopState.silentStart;
   let mainWindow: WindowRef | undefined;

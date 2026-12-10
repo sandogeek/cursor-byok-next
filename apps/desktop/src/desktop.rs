@@ -5,7 +5,7 @@ use std::{fs, path::PathBuf};
 use nsh_core::element::PropEnum;
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::{error::Result, fonts::InterfaceFont};
 
 /// Whether the app appears in the Dock. Only macOS has a Dock; elsewhere the
 /// choice is remembered but has no effect.
@@ -106,6 +106,9 @@ struct State {
     /// main window.
     #[serde(default)]
     silent_start: bool,
+    /// Windows only: system stack vs on-demand cached enhanced font.
+    #[serde(default)]
+    interface_font: InterfaceFont,
 }
 
 /// Desktop shell settings, persisted next to the takeover state.
@@ -122,7 +125,7 @@ impl DesktopSettings {
     ///
     /// Fails when `~/.cursor-byok-next` cannot be resolved.
     pub fn managed() -> Result<Self> {
-        Ok(Self::at(crate::storage::data_dir()?.join("desktop.json")))
+        Ok(Self::load(crate::storage::data_dir()?.join("desktop.json")))
     }
 
     /// A settings store over an explicit file, for tests.
@@ -133,8 +136,13 @@ impl DesktopSettings {
     ///
     /// Only a missing file is silent; any other failure is logged with the path
     /// and the reason, so a reset appearance is diagnosable.
+    #[cfg(test)]
     #[must_use]
-    pub fn at(path: PathBuf) -> Self {
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self::load(path)
+    }
+
+    fn load(path: PathBuf) -> Self {
         let state = match fs::read_to_string(&path) {
             Ok(data) => match serde_json::from_str::<State>(&data) {
                 Ok(state) => state,
@@ -177,6 +185,12 @@ impl DesktopSettings {
         }
     }
 
+    /// The saved Windows interface font choice.
+    #[must_use]
+    pub fn interface_font(&self) -> InterfaceFont {
+        self.state.interface_font
+    }
+
     /// Writes `dock_icon` atomically while preserving the remaining settings,
     /// keeping the new value only once the write landed.
     ///
@@ -200,6 +214,19 @@ impl DesktopSettings {
     pub fn set_launch_mode(&mut self, launch_mode: LaunchMode) -> Result<()> {
         let mut next = self.state;
         next.silent_start = launch_mode.is_silent();
+        self.save_state(next)
+    }
+
+    /// Writes `interface_font` atomically while preserving the remaining
+    /// settings, keeping the new value only once the write landed.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_interface_font(&mut self, interface_font: InterfaceFont) -> Result<()> {
+        let mut next = self.state;
+        next.interface_font = interface_font;
         self.save_state(next)
     }
 
@@ -462,6 +489,7 @@ mod tests {
 
         assert_eq!(store.dock_icon(), DockIcon::Visible);
         assert_eq!(store.launch_mode(), LaunchMode::Normal);
+        assert_eq!(store.interface_font(), InterfaceFont::System);
     }
 
     #[test]
@@ -472,17 +500,21 @@ mod tests {
 
         store.set_dock_icon(DockIcon::Hidden).unwrap();
         store.set_launch_mode(LaunchMode::Silent).unwrap();
+        store.set_interface_font(InterfaceFont::Enhanced).unwrap();
 
         let reloaded = DesktopSettings::at(path.clone());
         assert_eq!(reloaded.dock_icon(), DockIcon::Hidden);
         assert_eq!(reloaded.launch_mode(), LaunchMode::Silent);
+        assert_eq!(reloaded.interface_font(), InterfaceFont::Enhanced);
         assert_eq!(store.dock_icon(), DockIcon::Hidden);
         assert_eq!(store.launch_mode(), LaunchMode::Silent);
+        assert_eq!(store.interface_font(), InterfaceFont::Enhanced);
 
         store.set_dock_icon(DockIcon::Visible).unwrap();
         let reloaded = DesktopSettings::at(path);
         assert_eq!(reloaded.dock_icon(), DockIcon::Visible);
         assert_eq!(reloaded.launch_mode(), LaunchMode::Silent);
+        assert_eq!(reloaded.interface_font(), InterfaceFont::Enhanced);
     }
 
     #[test]

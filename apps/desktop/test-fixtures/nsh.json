@@ -8,6 +8,10 @@
   },
   "theme": "../theme.json",
   "tailwind": {
+    "fontFamily": {
+      "win": "Segoe UI Variable Text, Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Microsoft YaHei",
+      "win-enhanced": "Noto Sans SC, Segoe UI Variable Text, Segoe UI Variable, Segoe UI, Microsoft YaHei UI, Microsoft YaHei"
+    },
     "ease": {
       "soft": [0.22, 1, 0.36, 1],
       "continuity": [0.32, 0.72, 0, 1]

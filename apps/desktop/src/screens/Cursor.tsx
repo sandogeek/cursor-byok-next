@@ -6,6 +6,7 @@ import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import type { CallRecord } from "cursor-byok-next/native";
 import { continuityEase, motion, playDirectionalReveal } from "../ui/motion";
+import { headingWeightClass, rootInterfaceFontClass } from "../ui/fonts";
 import type { DialogOrigin } from "../ui/Dialog";
 import { NavigationGroup, NavigationItem, NotificationDot, Surface } from "../ui/Surface";
 import { CallDetails } from "./CallDetails";
@@ -272,7 +273,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   return (
     <AppServicesContext.Provider value={services}>
       <View
-        class="flex-1 bg-background"
+        class={`flex-1 bg-background ${rootInterfaceFontClass()}`}
         onLayout={({ bounds }) => {
           if (bounds.size.width > 0 && bounds.size.height > 0) {
             windowSize.set({ width: bounds.size.width, height: bounds.size.height });
@@ -358,7 +359,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
           desktop={{ windowDrag: titleBar().right === 0 }}
         >
           <View style={titleMotion.style}>
-            <Text role="header" class="text-xl font-semibold text-foreground">{title()}</Text>
+            <Text role="header" class={`text-xl text-foreground ${headingWeightClass()}`}>{title()}</Text>
           </View>
         </View>
 

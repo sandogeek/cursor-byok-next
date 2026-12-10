@@ -755,6 +755,15 @@ settings:
     title: 界面语言
     description: 默认跟随操作系统；不支持的系统语言使用英文。
     field: 语言
+  font:
+    title: 界面字体
+    description: 默认使用 Windows 系统字体排版优化；选择「增强字体」将按需下载并缓存 Noto Sans SC（约 17 MB）以获得完整中英文字重与更平滑的笔画。
+    system: 系统优化
+    enhanced: 增强字体
+    downloading: 正在下载并缓存 Noto Sans SC…
+    cached: "已缓存 Noto Sans SC（%{size}）"
+    clearCache: 清理缓存
+    downloadFailed: "下载增强字体失败：%{message}"
   about:
     title: 关于
     dataDir: 应用数据目录

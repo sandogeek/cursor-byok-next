@@ -153,6 +153,16 @@ function options(
   let log = records;
   let showDockIcon = true;
   let silentStart = false;
+  let interfaceFont: "system" | "enhanced" = "system";
+  let enhancedFontCached = false;
+  let enhancedFontBytes = 0;
+  const desktopSnap = () => ({
+    showDockIcon,
+    silentStart,
+    interfaceFont,
+    enhancedFontCached,
+    enhancedFontBytes,
+  });
   let models: ModelsState = {
     defaultContext: "200k",
     autoReviewModel: null,
@@ -231,17 +241,37 @@ function options(
           current = { ...current, preferredProxyPort: port };
           return current;
         },
-        "desktop.snapshot": () => ({ showDockIcon, silentStart }),
+        "desktop.snapshot": () => desktopSnap(),
         "desktop.restore": () => { },
         "desktop.setDockIconVisible": ({ visible }: { visible: boolean }) => {
           showDockIcon = visible;
           calls.push(visible ? "dock-on" : "dock-off");
-          return { showDockIcon, silentStart };
+          return desktopSnap();
         },
         "desktop.setSilentStart": ({ enabled: next }: { enabled: boolean }) => {
           silentStart = next;
           calls.push(next ? "silent-on" : "silent-off");
-          return { showDockIcon, silentStart };
+          return desktopSnap();
+        },
+        "desktop.setInterfaceFont": ({ font }: { font: "system" | "enhanced" }) => {
+          interfaceFont = font;
+          calls.push(`font:${font}`);
+          return desktopSnap();
+        },
+        "desktop.readCachedFont": () => null,
+        "desktop.installEnhancedFont": () => {
+          calls.push("font:install");
+          interfaceFont = "enhanced";
+          enhancedFontCached = true;
+          enhancedFontBytes = 17_825_792;
+          return minimalTtf("Noto Sans SC");
+        },
+        "desktop.clearEnhancedFontCache": () => {
+          calls.push("font:clear");
+          enhancedFontCached = false;
+          enhancedFontBytes = 0;
+          interfaceFont = "system";
+          return desktopSnap();
         },
         "desktop.setWindowPresence": ({ presence }: { presence: string }) => {
           calls.push(`window:${presence}`);
@@ -1800,7 +1830,13 @@ test("静默启动保存失败时显示错误并保留已确认状态", async ()
 test("静默启动时初始隐藏窗口并在托盘打开后恢复 Dock 状态", async () => {
   const calls: string[] = [];
   const setup = options(ready, calls);
-  setup.host.handlers["desktop.snapshot"] = () => ({ showDockIcon: true, silentStart: true });
+  setup.host.handlers["desktop.snapshot"] = () => ({
+    showDockIcon: true,
+    silentStart: true,
+    interfaceFont: "system",
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  });
   const app = await open("./test-fixtures/App.tsx", setup);
   expect(app.window("main").state()?.visible).toBe(false);
   await app.host.send("tray.open", {});
@@ -1812,7 +1848,13 @@ test("开发模式下忽略静默启动且关闭窗口直接关闭而非隐藏�
   const calls: string[] = [];
   const setup: OpenOptions = options(ready, calls);
   setup.host = { ...setup.host, params: { development: true } };
-  setup.host.handlers!["desktop.snapshot"] = () => ({ showDockIcon: true, silentStart: true });
+  setup.host.handlers!["desktop.snapshot"] = () => ({
+    showDockIcon: true,
+    silentStart: true,
+    interfaceFont: "system",
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  });
   const app = await open("./test-fixtures/App.tsx", setup);
   expect(app.window("main").state()?.visible).toBe(true);
   await app.window("main").pressClose();
@@ -1858,7 +1900,13 @@ test("macOS 收到系统 reopen 时从隐藏或最小化恢复窗口且只同步
 test("静默启动时收到系统 reopen 会显示主窗口并只同步一次 Dock 状态", async () => {
   const calls: string[] = [];
   const setup = options(ready, calls);
-  setup.host.handlers["desktop.snapshot"] = () => ({ showDockIcon: true, silentStart: true });
+  setup.host.handlers["desktop.snapshot"] = () => ({
+    showDockIcon: true,
+    silentStart: true,
+    interfaceFont: "system",
+    enhancedFontCached: false,
+    enhancedFontBytes: 0,
+  });
   const app = await open("./test-fixtures/App.tsx", setup);
   expect(app.window("main").state()?.visible).toBe(false);
   await app.reopen();
@@ -3082,4 +3130,91 @@ test("系统设置顶部分类标签可按分类筛选并在切回全部时恢�
   expect(app.texts()).toContain("界面");
   expect(app.texts()).toContain("Auto-Review");
   expect(app.texts()).toContain("联网工具");
+});
+
+function minimalTtf(family: string): Uint8Array {
+  const utf16: number[] = [];
+  for (let i = 0; i < family.length; i += 1) {
+    const code = family.charCodeAt(i);
+    utf16.push((code >> 8) & 0xff, code & 0xff);
+  }
+  const headLen = 54;
+  const nameLen = 6 + 12 + utf16.length;
+  const headOffset = 12 + 32;
+  const nameOffset = (headOffset + headLen + 3) & ~3;
+  const buf = new Uint8Array(nameOffset + nameLen);
+  const view = new DataView(buf.buffer);
+  view.setUint32(0, 0x00010000);
+  view.setUint16(4, 2);
+  view.setUint16(6, 32);
+  view.setUint16(8, 1);
+  view.setUint16(10, 0);
+
+  buf.set([0x68, 0x65, 0x61, 0x64], 12);
+  view.setUint32(20, headOffset);
+  view.setUint32(24, headLen);
+
+  buf.set([0x6e, 0x61, 0x6d, 0x65], 28);
+  view.setUint32(36, nameOffset);
+  view.setUint32(40, nameLen);
+
+  view.setUint32(headOffset, 0x00010000);
+  view.setUint32(headOffset + 12, 0x5f0f3cf5);
+  view.setUint16(headOffset + 18, 1000);
+
+  view.setUint16(nameOffset, 0);
+  view.setUint16(nameOffset + 2, 1);
+  view.setUint16(nameOffset + 4, 18);
+  view.setUint16(nameOffset + 6, 3);
+  view.setUint16(nameOffset + 8, 1);
+  view.setUint16(nameOffset + 10, 0x0409);
+  view.setUint16(nameOffset + 12, 1);
+  view.setUint16(nameOffset + 14, utf16.length);
+  view.setUint16(nameOffset + 16, 0);
+  buf.set(utf16, nameOffset + 18);
+  return buf;
+}
+
+test("Windows 平台在界面分组展示字体选项并支持按需缓存、切换与清理", async () => {
+  const calls: string[] = [];
+  const winSetup = options({ ...ready, platform: "windows" }, calls);
+  const macSetup = options(ready, []);
+
+  const macApp = await open("./test-fixtures/App.tsx", macSetup);
+  await macApp.press("系统设置");
+  await macApp.waitUntil(() => macApp.texts().includes("界面语言"));
+  expect(macApp.texts()).not.toContain("界面字体");
+
+  const winApp = await open("./test-fixtures/App.tsx", winSetup);
+  await winApp.press("系统设置");
+  await winApp.waitUntil(() => winApp.texts().includes("界面字体"));
+  expect(winApp.shows("id:settings-font-clear-cache")).toBe(false);
+
+  await winApp.press("id:settings-font-enhanced");
+  await winApp.waitUntil(() => winApp.shows("id:settings-font-clear-cache"));
+  expect(calls).toContain("font:install");
+  expect(winApp.texts().some((text) => text.includes("已缓存 Noto Sans SC"))).toBe(true);
+
+  await winApp.press("id:settings-font-system");
+  await winApp.waitUntil(() => calls.includes("font:system"));
+  expect(winApp.shows("id:settings-font-clear-cache")).toBe(true);
+
+  await winApp.press("id:settings-font-clear-cache");
+  await winApp.waitUntil(() => !winApp.shows("id:settings-font-clear-cache"));
+  expect(calls).toContain("font:clear");
+});
+
+test("Windows 增强字体下载失败时显示内联提示并保留系统字体", async () => {
+  const calls: string[] = [];
+  const winSetup = options({ ...ready, platform: "windows" }, calls);
+  winSetup.host.handlers["desktop.installEnhancedFont"] = () => {
+    throw new Error("镜像连接超时");
+  };
+  const winApp = await open("./test-fixtures/App.tsx", winSetup);
+  await winApp.press("系统设置");
+  await winApp.waitUntil(() => winApp.texts().includes("界面字体"));
+
+  await winApp.press("id:settings-font-enhanced");
+  await winApp.waitUntil(() => winApp.texts().some((text) => text.includes("镜像连接超时")));
+  expect(winApp.shows("id:settings-font-clear-cache")).toBe(false);
 });

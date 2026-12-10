@@ -755,6 +755,15 @@ settings:
     title: Display language
     description: Follows the operating system by default; an unsupported system language uses English.
     field: Language
+  font:
+    title: Interface font
+    description: Uses refined Windows system font fallbacks by default; Enhanced downloads and caches Noto Sans SC (~17 MB) on demand for balanced Latin/CJK weights and smoother strokes.
+    system: System
+    enhanced: Enhanced
+    downloading: Downloading and caching Noto Sans SC…
+    cached: "Cached Noto Sans SC (%{size})"
+    clearCache: Clear cache
+    downloadFailed: "Could not download enhanced font: %{message}"
   about:
     title: About
     dataDir: App data directory

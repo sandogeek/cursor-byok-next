@@ -2,12 +2,23 @@ import { appInfo, createMotion, openUrl, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, ImageGenPatch, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch } from "cursor-byok-next/native";
+import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, DesktopState, ImageGenPatch, InterfaceFont, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch } from "cursor-byok-next/native";
 import { useAppServices } from "./services";
 import { AskQuestionSettings, defaultAskQuestionSettings } from "./AskQuestionSettings";
 import { defaultImageGenState, ImageGenSettings } from "./ImageGenSettings";
 import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
 import { chooseAppearance, readAppearance, type Appearance } from "../ui/appearance";
+import {
+  chooseInterfaceFont,
+  clearCachedInterfaceFont,
+  enhancedFontBytes,
+  enhancedFontCached,
+  fontDownloadError,
+  fontDownloadStatus,
+  formatFontCacheSize,
+  interfaceFontPreference,
+  syncFontStateFromDesktop,
+} from "../ui/fonts";
 import { Button } from "../ui/Button";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { Dialog } from "../ui/Dialog";
@@ -62,6 +73,13 @@ function captureControls(takeover: object): CaptureControls | null {
   return null;
 }
 
+const initialDesktop: DesktopState = {
+  showDockIcon: true,
+  silentStart: false,
+  interfaceFont: "system",
+  enhancedFontCached: false,
+  enhancedFontBytes: 0,
+};
 const emptyCalls: CallsSnapshot = {
   calls: [],
   detailed: false,
@@ -130,7 +148,14 @@ export function SystemSettings() {
     () => (isDev() ? Promise.resolve(false) : Application.launchAtLogin()),
     { initialValue: false },
   );
-  const desktop = resource(() => desktopService.snapshot(), { initialValue: { showDockIcon: true, silentStart: false } });
+  const desktop = resource(
+    () =>
+      desktopService.snapshot().then((state) => {
+        syncFontStateFromDesktop(state);
+        return state;
+      }),
+    { initialValue: initialDesktop },
+  );
   const appearance = signal<Appearance>("system");
   const busy = signal(false);
   const error = signal("");
@@ -326,6 +351,22 @@ export function SystemSettings() {
     });
   };
 
+  const applyInterfaceFont = (next: InterfaceFont) => {
+    if (next === interfaceFontPreference() && !(next === "enhanced" && fontDownloadStatus() === "error")) {
+      return;
+    }
+    void perform(async () => {
+      const updated = await chooseInterfaceFont(desktopService, next);
+      if (updated) desktop.mutate(updated);
+    });
+  };
+
+  const clearFontCache = () => {
+    void perform(async () => {
+      desktop.mutate(await clearCachedInterfaceFont(desktopService));
+    });
+  };
+
   const clear = (scope: "details" | "all") => {
     confirmClear.set(null);
     void perform(async () => {
@@ -362,6 +403,30 @@ export function SystemSettings() {
     { value: "light", title: t("settings.appearance.light") },
     { value: "dark", title: t("settings.appearance.dark") },
   ];
+
+  const interfaceFontOptions = () => [
+    { value: "system", title: t("settings.font.system"), testID: "settings-font-system" },
+    { value: "enhanced", title: t("settings.font.enhanced"), testID: "settings-font-enhanced" },
+  ];
+
+  const interfaceFontStatus = (): { text?: string; tone: "muted" | "warning" } => {
+    if (fontDownloadStatus() === "downloading") {
+      return { text: t("settings.font.downloading"), tone: "muted" };
+    }
+    if (fontDownloadStatus() === "error") {
+      return {
+        text: t("settings.font.downloadFailed", { message: fontDownloadError() }),
+        tone: "warning",
+      };
+    }
+    if (enhancedFontCached()) {
+      return {
+        text: t("settings.font.cached", { size: formatFontCacheSize(enhancedFontBytes()) }),
+        tone: "muted",
+      };
+    }
+    return { tone: "muted" };
+  };
 
   /** The preset's picker label (`500K`, `1M`), the same strings Cursor shows. */
   const presetTitles: Record<ContextPreset, string> = { "200k": "200K", "356k": "356K", "500k": "500K", "800k": "800K", "1m": "1M" };
@@ -508,6 +573,32 @@ export function SystemSettings() {
                   />
                 </View>
               </SettingRow>
+              <If when={current().platform === "windows"}>
+                <SettingRow
+                  title={t("settings.font.title")}
+                  description={t("settings.font.description")}
+                  status={interfaceFontStatus().text}
+                  statusTone={interfaceFontStatus().tone}
+                  divided
+                >
+                  <If when={enhancedFontCached()}>
+                    <Button
+                      label={t("settings.font.clearCache")}
+                      testID="settings-font-clear-cache"
+                      size="sm"
+                      disabled={busy() || desktop.loading() || fontDownloadStatus() === "downloading"}
+                      onPress={clearFontCache}
+                    />
+                  </If>
+                  <ChoiceGroup
+                    label={t("settings.font.title")}
+                    value={interfaceFontPreference()}
+                    options={interfaceFontOptions()}
+                    disabled={busy() || desktop.loading() || fontDownloadStatus() === "downloading"}
+                    onChange={(next) => applyInterfaceFont(next as InterfaceFont)}
+                  />
+                </SettingRow>
+              </If>
             </SettingGroup>
 
             <SettingGroup label={t("settings.startup.title")} icon="cursor" staggerIndex={1}>
