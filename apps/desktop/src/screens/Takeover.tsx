@@ -1,4 +1,4 @@
-import { resource, signal, Text, View } from "nsh";
+import { effect, resource, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { HarnessState } from "cursor-byok-next/native";
@@ -210,8 +210,37 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
   };
 }
 
-export function TakeoverDock() {
+export function TakeoverDock(props: {
+  windowSize?: () => { width: number; height: number };
+  onOrigin?: (origin: DialogOrigin) => void;
+}) {
   const c = useAppServices().takeoverController;
+  let dockFrame: { x: number; y: number; width: number; height: number } | null = null;
+  let buttonFrame: { x: number; y: number; width: number; height: number } | null = null;
+
+  const updateOrigin = () => {
+    if (!dockFrame || !buttonFrame || !props.onOrigin) return;
+    const win = props.windowSize?.() ?? { width: 1100, height: 720 };
+    if (win.width <= 0 || win.height <= 0 || buttonFrame.width <= 0 || buttonFrame.height <= 0) return;
+    const btnCenterX = dockFrame.x + 6 + buttonFrame.x + buttonFrame.width / 2;
+    const btnCenterY = dockFrame.y + 7 + buttonFrame.y + buttonFrame.height / 2;
+    const dialogWidth = Math.min(460, win.width * 0.9);
+    const dialogHeight = Math.min(260, win.height * 0.88);
+    props.onOrigin({
+      dx: btnCenterX - win.width / 2,
+      dy: btnCenterY - win.height / 2,
+      scaleX: Math.max(0.18, Math.min(0.95, buttonFrame.width / dialogWidth)),
+      scaleY: Math.max(0.08, Math.min(0.6, buttonFrame.height / dialogHeight)),
+    });
+  };
+
+  if (props.windowSize) {
+    effect(() => {
+      void props.windowSize!();
+      updateOrigin();
+    });
+  }
+
   const dotClass = () => {
     const tone = c.statusTone();
     if (tone === "success") return "bg-success";
@@ -234,12 +263,32 @@ export function TakeoverDock() {
   };
 
   return (
-    <View class="shrink-0 border-t border-sidebar-border p-1.5">
+    <View
+      class="shrink-0 border-t border-sidebar-border p-1.5"
+      onLayout={({ bounds }) => {
+        dockFrame = {
+          x: bounds.origin.x,
+          y: bounds.origin.y,
+          width: bounds.size.width,
+          height: bounds.size.height,
+        };
+        updateOrigin();
+      }}
+    >
       <View class="flex-row items-center gap-1.5">
         <BaseButton
           testID="takeover-dock-button"
           accessibilityLabel={t("takeover.dock.open", { status: c.statusLabel() })}
           onPress={c.openDetail}
+          onLayout={({ bounds }) => {
+            buttonFrame = {
+              x: bounds.origin.x,
+              y: bounds.origin.y,
+              width: bounds.size.width,
+              height: bounds.size.height,
+            };
+            updateOrigin();
+          }}
           class={`min-w-0 flex-1 flex-row items-center gap-2 rounded-(--radius) bg-transparent px-2 py-1.5 ${colorMotion} hover:bg-sidebar-accent/60 active:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring`}
         >
           <View class="h-5 w-5 shrink-0 items-center justify-center">
@@ -366,7 +415,10 @@ const TAKEOVER_DOCK_ORIGIN: DialogOrigin = {
   scaleY: 0.24,
 };
 
-export function TakeoverDialog(props: { onOpenSettings: () => void }) {
+export function TakeoverDialog(props: {
+  origin?: DialogOrigin | null;
+  onOpenSettings: () => void;
+}) {
   const c = useAppServices().takeoverController;
   const openSettings = () => {
     c.closeDialog();
@@ -377,7 +429,7 @@ export function TakeoverDialog(props: { onOpenSettings: () => void }) {
     <>
       <Dialog
         open={c.dialog() === "detail"}
-        origin={TAKEOVER_DOCK_ORIGIN}
+        origin={props.origin ?? TAKEOVER_DOCK_ORIGIN}
         size="lg"
         title={t("takeover.dialog.detail.title")}
         cancelLabel={t("common.close")}

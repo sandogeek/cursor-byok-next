@@ -868,6 +868,10 @@ test("调用详细页显示调用记录与详情", async () => {
   expect(detail).toContain("content-type");
   expect(detail).toContain("data: [DONE]");
   expect(detail).not.toContain("secret");
+
+  await app.press("返回");
+  await app.waitUntil(() => !app.texts().includes("Call ID"));
+  expect(app.texts()).toContain("GPT-5");
 });
 
 test("找不到调用时显示独立空状态", async () => {
@@ -1588,6 +1592,9 @@ test("数据概览页显示用量与时间范围", async () => {
   expect(app.texts()).toContain("近一周");
   await app.press("id:overview-custom");
   expect(app.texts()).toContain("开始时间");
+  await app.press("近4小时");
+  expect(app.texts()).not.toContain("开始时间");
+  await app.press("id:overview-custom");
   await app.press("应用");
 });
 

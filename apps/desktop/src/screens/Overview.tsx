@@ -16,7 +16,7 @@ import { Popover } from "../ui/Popover";
 import { PageScroll } from "../ui/ScrollArea";
 import { Surface } from "../ui/Surface";
 import { InfoTip } from "../ui/Tooltip";
-import { continuityEase, motion } from "../ui/motion";
+import { configureReflowLayout, continuityEase, motion, playSectionReveal } from "../ui/motion";
 import { SnapshotSync } from "./callSync";
 import { useAppServices } from "./services";
 import {
@@ -536,6 +536,36 @@ function CalendarChart(props: { calendar: ContributionCalendarData; generation: 
   );
 }
 
+function AppliedModelsChip(props: { count: number; onClear: () => void }) {
+  const chipMotion = createMotion({
+    enter: {
+      keyframes: [
+        { opacity: 0, scale: 0.9 },
+        { opacity: 1, scale: 1 },
+      ],
+      duration: 160,
+      easing: "easeOut",
+    },
+  });
+  return (
+    <View
+      style={chipMotion.style}
+      class="min-h-8 flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary/10 pl-2.5 pr-1"
+    >
+      <Text class="text-xs font-medium text-primary">
+        {t("overview.range.selectedModels", { count: String(props.count) })}
+      </Text>
+      <IconButton
+        size="sm"
+        label={t("overview.range.clearModels")}
+        icon="x"
+        testID="overview-clear-models"
+        onPress={props.onClear}
+      />
+    </View>
+  );
+}
+
 export function Overview() {
   const { calls: log, providers: providersCatalog } = useAppServices();
   const overview = signal(emptyOverview);
@@ -553,6 +583,9 @@ export function Overview() {
   const appliedModels = signal<string[]>([]);
   const refreshVersion = signal(0);
   const providers = signal<ProvidersSnapshot>({ providers: [] });
+  const chartReveal = createMotion();
+  const metricsReveal = createMotion();
+  const calendarReveal = createMotion();
   let active = true;
   let initialized = false;
   const sync = new SnapshotSync();
@@ -560,6 +593,12 @@ export function Overview() {
   void providersCatalog.snapshot().then((snapshot) => {
     if (active) providers.set(snapshot);
   }).catch(() => undefined);
+
+  const playResultsReveal = () => {
+    playSectionReveal(chartReveal, 0);
+    playSectionReveal(metricsReveal, 20);
+    playSectionReveal(calendarReveal, 40);
+  };
 
   const selectedRange = (): TimeRange | null => {
     if (preset() === "custom") return customRange();
@@ -571,7 +610,10 @@ export function Overview() {
     loading.set(!initialized);
     readError.set("");
     void log.overview(range.startMs, range.endMs, hashes, null).then((next) => {
-      if (active && sync.isLatest(revision)) overview.set(next);
+      if (active && sync.isLatest(revision)) {
+        overview.set(next);
+        playResultsReveal();
+      }
     }).catch((cause: unknown) => {
       if (active && sync.isLatest(revision)) readError.set(errorText(cause));
     }).finally(() => {
@@ -699,6 +741,7 @@ export function Overview() {
     );
   };
   const clearAppliedModels = () => {
+    configureReflowLayout(160);
     selectedModels.set([]);
     appliedModels.set([]);
   };
@@ -742,20 +785,18 @@ export function Overview() {
             }
           >
             <View class="gap-3" accessibilityLabel={t("overview.range.custom")}>
-              <View class="flex-row gap-1.5">
-                <Button
-                  size="sm"
-                  variant={quick() === "four-hours" ? "primary" : "secondary"}
-                  label={t("overview.range.fourHours")}
-                  onPress={() => selectQuick("four-hours", 4 * 60 * 60_000)}
-                />
-                <Button
-                  size="sm"
-                  variant={quick() === "twenty-four-hours" ? "primary" : "secondary"}
-                  label={t("overview.range.twentyFourHours")}
-                  onPress={() => selectQuick("twenty-four-hours", 24 * 60 * 60_000)}
-                />
-              </View>
+              <ChoiceGroup
+                label={t("overview.range.custom")}
+                value={quick() ?? ""}
+                options={[
+                  { value: "four-hours", title: t("overview.range.fourHours") },
+                  { value: "twenty-four-hours", title: t("overview.range.twentyFourHours") },
+                ]}
+                onChange={(value) => {
+                  if (value === "four-hours") selectQuick("four-hours", 4 * 60 * 60_000);
+                  else if (value === "twenty-four-hours") selectQuick("twenty-four-hours", 24 * 60 * 60_000);
+                }}
+              />
               <Field
                 label={t("overview.range.start")}
                 value={customStart()}
@@ -834,18 +875,7 @@ export function Overview() {
             </View>
           </Popover>
           <If when={appliedModels().length > 0}>
-            <View class="min-h-8 flex-row items-center gap-1 rounded-full border border-primary/30 bg-primary/10 pl-2.5 pr-1">
-              <Text class="text-xs font-medium text-primary">
-                {t("overview.range.selectedModels", { count: String(appliedModels().length) })}
-              </Text>
-              <IconButton
-                size="sm"
-                label={t("overview.range.clearModels")}
-                icon="x"
-                testID="overview-clear-models"
-                onPress={clearAppliedModels}
-              />
-            </View>
+            <AppliedModelsChip count={appliedModels().length} onClear={clearAppliedModels} />
           </If>
         </View>
         <View class="flex-row items-center gap-2">
@@ -872,76 +902,82 @@ export function Overview() {
       </If>
       <If when={!readError()}>
         <View class="gap-3">
-          <TokenChart
-            rows={rows()}
-            granularity={overview().tokenUsageGranularity}
-            loading={loading()}
-          />
-          <Surface class="flex-row flex-wrap overflow-hidden">
-            <MetricCard
-              title={t("overview.metrics.cacheHit")}
-              explanation={[
-                t("overview.tooltip.cacheCurrent", { rate: rateLabel(cacheHit()) }),
-                t("overview.tooltip.cacheFormula"),
-                t("overview.tooltip.cacheModes", { defaultRate: rateLabel(cacheHit()), reuseRate: rateLabel(cacheReuse()) }),
-              ].join("\n")}
-            >
-              <CacheGauge rate={cacheHit()} generation={refreshVersion()} />
-            </MetricCard>
-            <MetricCard
-              divider
-              title={t("overview.metrics.calls")}
-              explanation={[
-                t("overview.tooltip.callsIntro"),
-                "",
-                t("overview.tooltip.callsTotal", { count: formatMetricValue(metrics().llmCalls) }),
-                t("overview.tooltip.callsSuccess", { count: formatMetricValue(metrics().successfulCalls) }),
-                t("overview.tooltip.callsFailed", { count: formatMetricValue(metrics().failedCalls) }),
-                t("overview.tooltip.callsSuccessRate", { rate: rateLabel(successfulCallRate()) }),
-              ].join("\n")}
-              value={formatCompactInteger(metrics().llmCalls)}
-              secondary={t("overview.metrics.successFailed", {
-                successful: formatCompactInteger(metrics().successfulCalls),
-                failed: formatCompactInteger(metrics().failedCalls),
-              })}
+          <View style={chartReveal.style}>
+            <TokenChart
+              rows={rows()}
+              granularity={overview().tokenUsageGranularity}
+              loading={loading()}
             />
-            <MetricCard
-              divider
-              title={t("overview.metrics.tokens")}
-              explanation={[
-                t("overview.tooltip.tokensIntro"),
-                "",
-                t("overview.tooltip.tokensTotal", { tokens: formatMetricValue(metrics().tokenUsage) }),
-                t("overview.tooltip.tokensPrompt", { tokens: formatMetricValue(metrics().promptTokens) }),
-                t("overview.tooltip.tokensOutput", { tokens: formatMetricValue(outputTokens()) }),
-                t("overview.tooltip.tokensInput", { tokens: formatMetricValue(inputTokens()) }),
-                t("overview.tooltip.tokensCacheRead", { tokens: formatMetricValue(metrics().cacheReadTokens) }),
-                t("overview.tooltip.tokensCacheWrite", { tokens: formatMetricValue(metrics().cacheWriteTokens) }),
-                "",
-                t("overview.tooltip.tokensCacheNote"),
-              ].join("\n")}
-              value={formatCompactInteger(metrics().tokenUsage)}
-              secondary={t("overview.metrics.prompt", { tokens: formatCompactInteger(metrics().promptTokens) })}
-            />
-            <MetricCard
-              divider
-              title={t("overview.metrics.cost")}
-              explanation={[
-                t("overview.tooltip.costIntro"),
-                t("overview.tooltip.costStrategy", { rate: rateLabel(cacheHit()) }),
-                "",
-                t("overview.tooltip.costInput", { tokens: formatMetricValue(inputTokens()), price: String(DEFAULT_PRICING.inputPerMillion), cost: formatUSD(costs().input) }),
-                t("overview.tooltip.costOutput", { tokens: formatMetricValue(outputTokens()), price: String(DEFAULT_PRICING.outputPerMillion), cost: formatUSD(costs().output) }),
-                t("overview.tooltip.costCacheRead", { tokens: formatMetricValue(metrics().cacheReadTokens), price: String(DEFAULT_PRICING.cacheReadPerMillion), cost: formatUSD(costs().cacheRead) }),
-                t("overview.tooltip.costCacheWrite", { tokens: formatMetricValue(metrics().cacheWriteTokens), price: String(DEFAULT_PRICING.cacheWritePerMillion), cost: formatUSD(costs().cacheWrite) }),
-                "",
-                t("overview.tooltip.costTotal", { cost: formatUSD(totalCost()) }),
-              ].join("\n")}
-              value={formatUSD(totalCost())}
-              secondary={t("overview.metrics.cacheCost", { cost: formatUSD(costs().cacheRead + costs().cacheWrite) })}
-            />
-          </Surface>
-          <CalendarChart calendar={calendar()} generation={refreshVersion()} />
+          </View>
+          <View style={metricsReveal.style}>
+            <Surface class="flex-row flex-wrap overflow-hidden">
+              <MetricCard
+                title={t("overview.metrics.cacheHit")}
+                explanation={[
+                  t("overview.tooltip.cacheCurrent", { rate: rateLabel(cacheHit()) }),
+                  t("overview.tooltip.cacheFormula"),
+                  t("overview.tooltip.cacheModes", { defaultRate: rateLabel(cacheHit()), reuseRate: rateLabel(cacheReuse()) }),
+                ].join("\n")}
+              >
+                <CacheGauge rate={cacheHit()} generation={refreshVersion()} />
+              </MetricCard>
+              <MetricCard
+                divider
+                title={t("overview.metrics.calls")}
+                explanation={[
+                  t("overview.tooltip.callsIntro"),
+                  "",
+                  t("overview.tooltip.callsTotal", { count: formatMetricValue(metrics().llmCalls) }),
+                  t("overview.tooltip.callsSuccess", { count: formatMetricValue(metrics().successfulCalls) }),
+                  t("overview.tooltip.callsFailed", { count: formatMetricValue(metrics().failedCalls) }),
+                  t("overview.tooltip.callsSuccessRate", { rate: rateLabel(successfulCallRate()) }),
+                ].join("\n")}
+                value={formatCompactInteger(metrics().llmCalls)}
+                secondary={t("overview.metrics.successFailed", {
+                  successful: formatCompactInteger(metrics().successfulCalls),
+                  failed: formatCompactInteger(metrics().failedCalls),
+                })}
+              />
+              <MetricCard
+                divider
+                title={t("overview.metrics.tokens")}
+                explanation={[
+                  t("overview.tooltip.tokensIntro"),
+                  "",
+                  t("overview.tooltip.tokensTotal", { tokens: formatMetricValue(metrics().tokenUsage) }),
+                  t("overview.tooltip.tokensPrompt", { tokens: formatMetricValue(metrics().promptTokens) }),
+                  t("overview.tooltip.tokensOutput", { tokens: formatMetricValue(outputTokens()) }),
+                  t("overview.tooltip.tokensInput", { tokens: formatMetricValue(inputTokens()) }),
+                  t("overview.tooltip.tokensCacheRead", { tokens: formatMetricValue(metrics().cacheReadTokens) }),
+                  t("overview.tooltip.tokensCacheWrite", { tokens: formatMetricValue(metrics().cacheWriteTokens) }),
+                  "",
+                  t("overview.tooltip.tokensCacheNote"),
+                ].join("\n")}
+                value={formatCompactInteger(metrics().tokenUsage)}
+                secondary={t("overview.metrics.prompt", { tokens: formatCompactInteger(metrics().promptTokens) })}
+              />
+              <MetricCard
+                divider
+                title={t("overview.metrics.cost")}
+                explanation={[
+                  t("overview.tooltip.costIntro"),
+                  t("overview.tooltip.costStrategy", { rate: rateLabel(cacheHit()) }),
+                  "",
+                  t("overview.tooltip.costInput", { tokens: formatMetricValue(inputTokens()), price: String(DEFAULT_PRICING.inputPerMillion), cost: formatUSD(costs().input) }),
+                  t("overview.tooltip.costOutput", { tokens: formatMetricValue(outputTokens()), price: String(DEFAULT_PRICING.outputPerMillion), cost: formatUSD(costs().output) }),
+                  t("overview.tooltip.costCacheRead", { tokens: formatMetricValue(metrics().cacheReadTokens), price: String(DEFAULT_PRICING.cacheReadPerMillion), cost: formatUSD(costs().cacheRead) }),
+                  t("overview.tooltip.costCacheWrite", { tokens: formatMetricValue(metrics().cacheWriteTokens), price: String(DEFAULT_PRICING.cacheWritePerMillion), cost: formatUSD(costs().cacheWrite) }),
+                  "",
+                  t("overview.tooltip.costTotal", { cost: formatUSD(totalCost()) }),
+                ].join("\n")}
+                value={formatUSD(totalCost())}
+                secondary={t("overview.metrics.cacheCost", { cost: formatUSD(costs().cacheRead + costs().cacheWrite) })}
+              />
+            </Surface>
+          </View>
+          <View style={calendarReveal.style}>
+            <CalendarChart calendar={calendar()} generation={refreshVersion()} />
+          </View>
         </View>
       </If>
     </PageScroll>

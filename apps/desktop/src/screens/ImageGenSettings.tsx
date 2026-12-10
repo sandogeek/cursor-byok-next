@@ -70,6 +70,7 @@ export function ImageGenSettings(props: {
   callableProviders: () => { value: string; title: string }[];
   providersLoaded: () => boolean;
   magpieImages?: () => MagpieImageSource | null;
+  staggerIndex?: number;
   onSave: (patch: ImageGenPatch) => Promise<void>;
 }) {
   const dialogOpen = signal(false);
@@ -267,7 +268,7 @@ export function ImageGenSettings(props: {
 
   return (
     <>
-      <SettingGroup label={t("settings.imageGen.title")} icon="box">
+      <SettingGroup label={t("settings.imageGen.title")} icon="box" staggerIndex={props.staggerIndex}>
         <SettingRow
           title={t("settings.imageGen.rowTitle")}
           description={summary()}

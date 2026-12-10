@@ -6,6 +6,7 @@ import type { ImageAsset } from "nsh";
 import type { WindowRef } from "nsh/desktop";
 import type { CallRecord } from "cursor-byok-next/native";
 import { continuityEase, motion, playDirectionalReveal } from "../ui/motion";
+import type { DialogOrigin } from "../ui/Dialog";
 import { NavigationGroup, NavigationItem, NotificationDot, Surface } from "../ui/Surface";
 import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
@@ -128,13 +129,17 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
   const page = signal<Page>("providers");
   const selectedCall = signal<string | null>(null);
   const selectedCallPreview = signal<CallRecord | null>(null);
+  const closingCall = signal(false);
   const selectedProviderId = signal<string | null>(null);
   const addProviderOpen = signal(false);
+  const windowSize = signal({ width: 1100, height: 720 });
+  const takeoverOrigin = signal<DialogOrigin | null>(null);
   const titleMotion = createMotion();
   const pageMotion = createMotion();
   const callsListMotion = createMotion();
 
   const openCallDetail = (callId: string, preview?: CallRecord) => {
+    closingCall.set(false);
     selectedCallPreview.set(preview ?? null);
     selectedCall.set(callId);
     if (reduceMotion()) {
@@ -162,10 +167,16 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
     }
   };
 
-  const closeCallDetail = () => {
-    if (selectedCall() === null) return;
+  const finishCloseCallDetail = () => {
+    if (!closingCall()) return;
+    closingCall.set(false);
     selectedCall.set(null);
     selectedCallPreview.set(null);
+  };
+
+  const closeCallDetail = () => {
+    if (selectedCall() === null || closingCall()) return;
+    closingCall.set(true);
     if (reduceMotion()) {
       void callsListMotion.play({
         keyframes: [{ opacity: 0 }, { opacity: 1 }],
@@ -188,6 +199,11 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         duration: 240,
       });
     }
+    playDirectionalReveal(titleMotion, {
+      axis: "y",
+      direction: -1,
+      distance: motion.headerTitleDistance,
+    });
   };
   const takeoverController = createTakeoverController(props.takeover);
   const services = {
@@ -207,6 +223,12 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         : t("nav.providers");
   const go = (next: Page) => {
     const prev = page();
+    if (next !== "calls" && closingCall()) {
+      closingCall.set(false);
+      selectedCall.set(null);
+      selectedCallPreview.set(null);
+      callsListMotion.reset();
+    }
     if (next !== "providers") {
       selectedProviderId.set(null);
       addProviderOpen.set(false);
@@ -249,7 +271,14 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
 
   return (
     <AppServicesContext.Provider value={services}>
-      <View class="flex-1 bg-background">
+      <View
+        class="flex-1 bg-background"
+        onLayout={({ bounds }) => {
+          if (bounds.size.width > 0 && bounds.size.height > 0) {
+            windowSize.set({ width: bounds.size.width, height: bounds.size.height });
+          }
+        }}
+      >
         <View
           class={`flex-1 flex-row bg-background transition duration-300 ease-continuity motion-reduce:transition-none ${
             takeoverExpanded() ? "scale-[0.94] opacity-70 motion-reduce:scale-100" : "scale-100 opacity-100"
@@ -314,7 +343,10 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             />
           </BaseTabs>
         </Scroll>
-        <TakeoverDock />
+        <TakeoverDock
+          windowSize={() => windowSize()}
+          onOrigin={(origin) => takeoverOrigin.set(origin)}
+        />
       </Surface>
 
       <View class="min-w-0 flex-1 pt-[env(safe-area-inset-top)]">
@@ -350,10 +382,12 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
                 <Calls onOpen={openCallDetail} />
               </View>
               <If when={selectedCall() !== null}>
-                <View class="absolute inset-0">
+                <View class="absolute inset-0" style={{ pointerEvents: closingCall() ? "none" : "auto" }}>
                   <CallDetails
                     callId={selectedCall() ?? ""}
                     preview={selectedCallPreview()}
+                    closing={() => closingCall()}
+                    onExited={finishCloseCallDetail}
                     onBack={closeCallDetail}
                   />
                 </View>
@@ -372,7 +406,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
         </View>
       </View>
 
-      <TakeoverDialog onOpenSettings={() => go("settings")} />
+      <TakeoverDialog origin={takeoverOrigin()} onOpenSettings={() => go("settings")} />
       <UpdateDialog />
       </View>
     </AppServicesContext.Provider>

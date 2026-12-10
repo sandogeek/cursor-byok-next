@@ -218,6 +218,7 @@ export function WebToolsSettings(props: {
   loading: () => boolean;
   busy: () => boolean;
   callableModels: () => { value: string; title: string }[];
+  staggerIndex?: number;
   onSave: (patch: WebToolsPatch) => Promise<void>;
 }) {
   const dialogOpen = signal(false);
@@ -413,7 +414,7 @@ export function WebToolsSettings(props: {
 
   return (
     <>
-      <SettingGroup label={t("settings.webTools.title")} icon="search">
+      <SettingGroup label={t("settings.webTools.title")} icon="search" staggerIndex={props.staggerIndex}>
         <SettingRow
           title={t("settings.webTools.search.title")}
           description={searchSummary()}

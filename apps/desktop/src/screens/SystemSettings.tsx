@@ -469,6 +469,8 @@ export function SystemSettings() {
 
   const showCategory = (target: Exclude<SettingsCategory, "all">) =>
     category() === "all" || category() === target;
+  const sectionIndex = (allIndex: number, tabIndex: number) =>
+    category() === "all" ? allIndex : tabIndex;
 
   return (
     <View class="min-h-0 flex-1">
@@ -486,7 +488,7 @@ export function SystemSettings() {
       <PageScroll contentClass="px-5" bottomClass="pb-8">
         <View class="w-full max-w-[820px] gap-6 pt-4" style={categoryMotion.style}>
           <If when={showCategory("general")}>
-            <SettingGroup label={t("settings.interface.title")} icon="settings">
+            <SettingGroup label={t("settings.interface.title")} icon="settings" staggerIndex={0}>
               <SettingRow title={t("settings.appearance.title")} description={t("settings.appearance.description")}>
                 <ChoiceGroup
                   label={t("settings.appearance.title")}
@@ -508,7 +510,7 @@ export function SystemSettings() {
               </SettingRow>
             </SettingGroup>
 
-            <SettingGroup label={t("settings.startup.title")} icon="cursor">
+            <SettingGroup label={t("settings.startup.title")} icon="cursor" staggerIndex={1}>
               <SettingRow
                 title={t("settings.autostart.title")}
                 description={isDev() ? t("settings.autostart.devDescription") : t("settings.autostart.description")}
@@ -547,7 +549,7 @@ export function SystemSettings() {
           </If>
 
           <If when={showCategory("models")}>
-            <SettingGroup label={t("settings.models.title")} icon="layers">
+            <SettingGroup label={t("settings.models.title")} icon="layers" staggerIndex={sectionIndex(2, 0)}>
               <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
                 <View class="w-24">
                   <SelectField
@@ -562,7 +564,7 @@ export function SystemSettings() {
               </SettingRow>
             </SettingGroup>
 
-            <SettingGroup label={t("settings.autoReview.title")} icon="zap">
+            <SettingGroup label={t("settings.autoReview.title")} icon="zap" staggerIndex={sectionIndex(3, 1)}>
               <SettingRow
                 title={t("settings.autoReview.model")}
                 description={t("settings.autoReview.modelHint")}
@@ -584,7 +586,7 @@ export function SystemSettings() {
               </SettingRow>
             </SettingGroup>
 
-            <SettingGroup label={t("settings.commitMessage.title")} icon="pencil">
+            <SettingGroup label={t("settings.commitMessage.title")} icon="pencil" staggerIndex={sectionIndex(4, 2)}>
               <SettingRow
                 title={t("settings.commitMessage.model")}
                 description={t("settings.commitMessage.modelHint")}
@@ -609,6 +611,7 @@ export function SystemSettings() {
             <AskQuestionSettings
               value={() => modelSettings().askQuestion}
               disabled={() => busy() || models.loading()}
+              staggerIndex={sectionIndex(5, 3)}
               onChange={saveAskQuestion}
             />
           </If>
@@ -620,6 +623,7 @@ export function SystemSettings() {
                 loading={() => webTools.loading()}
                 busy={busy}
                 callableModels={callableChatModels}
+                staggerIndex={sectionIndex(6, 0)}
                 onSave={saveWebTools}
               />
             </If>
@@ -632,6 +636,7 @@ export function SystemSettings() {
                 callableProviders={callableProviders}
                 providersLoaded={() => !providers.loading()}
                 magpieImages={magpieImageSource}
+                staggerIndex={sectionIndex(7, 1)}
                 onSave={saveImageGen}
               />
             </If>
@@ -641,6 +646,7 @@ export function SystemSettings() {
             <SettingGroup
               label={t("settings.port.title")}
               icon="settings"
+              staggerIndex={sectionIndex(8, 0)}
               detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}
             >
               <SettingRow
@@ -677,6 +683,7 @@ export function SystemSettings() {
             <SettingGroup
               label={t("settings.calls.title")}
               icon="list"
+              staggerIndex={sectionIndex(9, 1)}
               detail={t("settings.calls.count", {
                 calls: log().storage.callCount,
                 requests: log().storage.requestCount,
@@ -713,7 +720,7 @@ export function SystemSettings() {
             </SettingGroup>
 
             <If when={capture !== null}>
-              <SettingGroup label={t("settings.debug.title")} icon="search">
+              <SettingGroup label={t("settings.debug.title")} icon="search" staggerIndex={sectionIndex(10, 2)}>
                 <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
                   <Switch
                     checked={captureEnabled()}
@@ -749,6 +756,7 @@ export function SystemSettings() {
             <SettingGroup
               label={t("settings.updates.title")}
               icon="refresh"
+              staggerIndex={sectionIndex(10, 0)}
               trailing={
                 <If when={updateState().update !== null || updateState().status === "failed"}>
                   <StatusBadge
@@ -835,7 +843,7 @@ export function SystemSettings() {
               </If>
             </SettingGroup>
 
-            <SettingGroup label={t("settings.about.title")} icon="info" trailing={<StatusBadge label={current().platform} tone="neutral" />}>
+            <SettingGroup label={t("settings.about.title")} icon="info" staggerIndex={sectionIndex(11, 1)} trailing={<StatusBadge label={current().platform} tone="neutral" />}>
               <SettingRow title={t("settings.about.dataDir")} description={current().dataDir || t("calls.none")} descriptionClass="font-mono" status={aboutNotice()} statusTone="muted">
                 <Button label={t("settings.about.copy")} size="sm" disabled={!current().dataDir} onPress={() => void copyDataDir()} />
               </SettingRow>

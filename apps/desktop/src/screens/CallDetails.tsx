@@ -1,4 +1,4 @@
-import { createMotion, reduceMotion, resource, Text, View } from "nsh";
+import { createMotion, effect, reduceMotion, resource, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { CallDetail as CallDetailRecord, CallRecord } from "cursor-byok-next/native";
 import { Button } from "../ui/Button";
@@ -94,6 +94,8 @@ function CallFields(props: { call: CallRecord }) {
 export function CallDetails(props: {
   callId: string;
   preview?: CallRecord | null;
+  closing?: () => boolean;
+  onExited?: () => void;
   onBack: () => void;
 }) {
   const { calls } = useAppServices();
@@ -149,8 +151,44 @@ export function CallDetails(props: {
         },
   });
 
+  const exitMotion = createMotion();
+  let exiting = false;
+  effect(() => {
+    const closing = Boolean(props.closing?.());
+    if (closing && !exiting) {
+      exiting = true;
+      const exitPromise = reduceMotion()
+        ? exitMotion.play({
+            keyframes: [{ opacity: 1 }, { opacity: 0 }],
+            duration: motion.reducedFadeDuration,
+            easing: "easeOut",
+            ignoreReduceMotion: true,
+          })
+        : exitMotion.play({
+            keyframes: {
+              opacity: [
+                { offset: 0, value: 1, easing: "easeIn" },
+                { offset: 1, value: 0 },
+              ],
+              translateX: [
+                { offset: 0, value: 0, easing: continuityEase },
+                { offset: 1, value: 26 },
+              ],
+            },
+            duration: 200,
+          });
+      void exitPromise.finally(() => {
+        props.onExited?.();
+      });
+    } else if (!closing && exiting) {
+      exiting = false;
+      exitMotion.reset();
+    }
+  });
+
   return (
-    <View class="min-h-0 flex-1 gap-4 bg-background" style={shellMotion.style}>
+    <View class="min-h-0 flex-1" style={exitMotion.style}>
+      <View class="min-h-0 flex-1 gap-4 bg-background" style={shellMotion.style}>
       <View class="flex-row items-center justify-between gap-3 px-4">
         <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
           <Button size="sm" accessibilityLabel={t("common.back")} onPress={props.onBack}>
@@ -222,6 +260,7 @@ export function CallDetails(props: {
           </PageScroll>
         )}
       </If>
+      </View>
     </View>
   );
 }

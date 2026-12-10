@@ -1,4 +1,4 @@
-import { Text, View, cleanup, effect, resource, signal } from "nsh";
+import { Text, View, cleanup, createMotion, effect, resource, signal } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
@@ -12,7 +12,7 @@ import { LetterMark } from "../ui/LetterMark";
 import { PageScroll } from "../ui/ScrollArea";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
-import { colorMotion, configureReflowLayout } from "../ui/motion";
+import { colorMotion, configureReflowLayout, playPopupItemStagger } from "../ui/motion";
 import type { DialogOrigin } from "../ui/Dialog";
 import {
   ProviderDetailDialog,
@@ -34,10 +34,26 @@ function ProviderRow(props: {
   provider: () => CustomProviderView;
   busy: () => boolean;
   first: () => boolean;
+  staggerTick?: () => number;
+  staggerIndex?: () => number;
+  justExpanded?: () => boolean;
   onMeasure?: (bounds: { x: number; y: number; width: number; height: number }) => void;
   onOpen: () => void;
   onToggle: (enabled: boolean) => void;
 }) {
+  const rowMotion = props.staggerTick ? createMotion() : null;
+  if (rowMotion && props.staggerTick) {
+    let lastTick = props.justExpanded?.() ? 0 : props.staggerTick();
+    effect(() => {
+      const tick = props.staggerTick!();
+      if (tick === lastTick) return;
+      lastTick = tick;
+      const idx = props.staggerIndex?.() ?? -1;
+      if (tick > 0 && idx >= 0) {
+        playPopupItemStagger(rowMotion, idx);
+      }
+    });
+  }
   const p = () => props.provider();
   const isLocalMagpie = () => p().kind === "local-magpie";
   const hasEnabledKey = () => p().keys.some((k) => k.enabled);
@@ -75,6 +91,7 @@ function ProviderRow(props: {
   return (
     <View
       class={`relative ${props.first() ? "" : "border-t border-border/55"}`}
+      style={rowMotion?.style}
       onLayout={({ bounds }) => {
         props.onMeasure?.({
           x: bounds.origin.x,
@@ -152,6 +169,8 @@ export function Providers(props: {
 
   const search = signal("");
   const disabledExpanded = signal(true);
+  const disabledRevealTick = signal(0);
+  let justExpandedDisabled = false;
   const busy = signal(false);
   const actionError = signal<string | null>(null);
   const selectedOrigin = signal<DialogOrigin | null>(null);
@@ -160,15 +179,17 @@ export function Providers(props: {
 
   const originForProvider = (id: string): DialogOrigin => {
     const frame = rowFrames.get(id);
+    const dx = frame && frame.width > 0 ? frame.width / 2 - 430 : 110;
     const dy = frame
       ? Math.max(-220, Math.min(220, frame.y + frame.height / 2 + 110 - containerHeight / 2))
       : -40;
     const scaleX = frame && frame.width > 0 ? Math.max(0.76, Math.min(0.94, frame.width / 860)) : 0.86;
+    const scaleY = frame && frame.height > 0 ? Math.max(0.06, Math.min(0.18, frame.height / 720)) : 0.08;
     return {
-      dx: 110,
+      dx,
       dy,
       scaleX,
-      scaleY: 0.36,
+      scaleY,
     };
   };
 
@@ -390,6 +411,9 @@ export function Providers(props: {
                             provider={p}
                             busy={() => busy()}
                             first={() => disabledProviders()[0]?.id === p().id}
+                            staggerTick={() => disabledRevealTick()}
+                            staggerIndex={() => disabledProviders().findIndex((item) => item.id === p().id)}
+                            justExpanded={() => justExpandedDisabled}
                             onMeasure={(bounds) => rowFrames.set(p().id, bounds)}
                             onOpen={() => openProvider(p().id)}
                             onToggle={(enabled) => void toggleProvider(p().id, enabled)}
@@ -405,7 +429,19 @@ export function Providers(props: {
                       count: String(disabledProviders().length),
                     })}
                     testID="providers-disabled-toggle"
-                    onPress={() => disabledExpanded.update((value) => !value)}
+                    onPress={() => {
+                      const next = !disabledExpanded();
+                      if (next) {
+                        justExpandedDisabled = true;
+                        disabledExpanded.set(true);
+                        disabledRevealTick.update((n) => n + 1);
+                        queueMicrotask(() => {
+                          justExpandedDisabled = false;
+                        });
+                      } else {
+                        disabledExpanded.set(false);
+                      }
+                    }}
                     class={`flex-row items-center gap-1.5 self-start rounded-(--radius) bg-transparent px-1.5 py-1 text-muted-foreground ${colorMotion} hover:bg-muted/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring`}
                   >
                     <Text class="text-xs font-medium text-muted-foreground">

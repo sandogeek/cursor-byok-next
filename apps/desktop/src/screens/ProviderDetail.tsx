@@ -1,4 +1,4 @@
-import { Scroll, Text, View, effect, signal } from "nsh";
+import { Scroll, Text, View, createMotion, effect, signal } from "nsh";
 import { Button as BaseButton, type SelectItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import type {
@@ -16,7 +16,7 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { GroupHeading } from "../ui/GroupHeading";
 import { Dialog, type DialogOrigin } from "../ui/Dialog";
-import { configureReflowLayout } from "../ui/motion";
+import { configureReflowLayout, playSectionStagger } from "../ui/motion";
 import { DirInput, Field, FieldInput, SearchField } from "../ui/Field";
 import { InspectorRow } from "../ui/FormRow";
 import { Icon } from "../ui/Icon";
@@ -311,6 +311,7 @@ function ModelChip(props: {
 
 export function ProviderDetail(props: {
   provider: () => CustomProviderView;
+  open?: () => boolean;
   onSnapshot: (snapshot: ProvidersSnapshot) => void;
   onClose: () => void;
   /** A counter the host dialog bumps when its close control is pressed. The
@@ -378,6 +379,23 @@ export function ProviderDetail(props: {
   });
 
   const isLocalMagpie = () => props.provider().kind === "local-magpie";
+
+  const basicSectionMotion = createMotion();
+  const keysSectionMotion = createMotion();
+  const modelsSectionMotion = createMotion();
+  let wasOpen = false;
+  effect(() => {
+    const isOpen = props.open ? props.open() : true;
+    if (isOpen && !wasOpen) {
+      const baseDelay = props.open ? 110 : 0;
+      playSectionStagger(basicSectionMotion, 0, baseDelay);
+      if (!isLocalMagpie()) {
+        playSectionStagger(keysSectionMotion, 1, baseDelay);
+      }
+      playSectionStagger(modelsSectionMotion, isLocalMagpie() ? 1 : 2, baseDelay);
+    }
+    wasOpen = isOpen;
+  });
 
   const basicDirty = () => {
     const p = props.provider();
@@ -919,7 +937,7 @@ export function ProviderDetail(props: {
       </View>
 
       <Scroll class="min-h-0 flex-1 bg-background" contentClass="grow gap-5 px-6 py-5">
-        <View class="gap-2">
+        <View class="gap-2" style={basicSectionMotion.style}>
           <Text role="header" class="px-1 text-xs font-medium text-muted-foreground">
             {t("providers.detail.basicTitle")}
           </Text>
@@ -1019,7 +1037,7 @@ export function ProviderDetail(props: {
         </View>
 
         <If when={!isLocalMagpie()}>
-          <View class="gap-2">
+          <View class="gap-2" style={keysSectionMotion.style}>
             <View class="flex-row items-center justify-between gap-3 px-1">
               <View class="min-w-0 flex-1 flex-row items-center gap-2">
                 <Text role="header" class="shrink-0 text-xs font-medium text-muted-foreground">
@@ -1067,7 +1085,7 @@ export function ProviderDetail(props: {
           </View>
         </If>
 
-        <View class="gap-2">
+        <View class="gap-2" style={modelsSectionMotion.style}>
           <View class="flex-row items-center justify-between gap-3 px-1">
             <View class="min-w-0 flex-1 flex-row items-center gap-2">
               <Text role="header" class="shrink-0 text-xs font-medium text-muted-foreground">
@@ -1525,6 +1543,7 @@ export function ProviderDetailDialog(props: {
       <If when={mounted()}>
         <ProviderDetail
           provider={() => shown()!}
+          open={() => props.open}
           onSnapshot={props.onSnapshot}
           onClose={props.onClose}
           closeTick={() => closeTick()}

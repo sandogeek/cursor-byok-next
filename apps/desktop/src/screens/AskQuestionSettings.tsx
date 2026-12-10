@@ -29,6 +29,7 @@ function modeLabel(mode: AskQuestionMode): string {
 export function AskQuestionSettings(props: {
   value: () => AskQuestionConfig;
   disabled: () => boolean;
+  staggerIndex?: number;
   onChange: (next: AskQuestionConfig) => void;
 }) {
   const pendingCacheChange = signal<AskQuestionConfig | null>(null);
@@ -107,7 +108,7 @@ export function AskQuestionSettings(props: {
 
   return (
     <>
-      <SettingGroup label={t("settings.askQuestion.title")} icon="info" detail={summary()}>
+      <SettingGroup label={t("settings.askQuestion.title")} icon="info" detail={summary()} staggerIndex={props.staggerIndex}>
         <View class="gap-2.5 py-3.5">
           <View class="gap-1">
             <Text class="text-sm font-medium text-foreground">{t("settings.askQuestion.modes")}</Text>

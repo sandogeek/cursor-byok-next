@@ -1,7 +1,7 @@
-import { Text, View, type JSX } from "nsh";
+import { createMotion, Text, View, type JSX } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
-import { colorMotion } from "./motion";
+import { colorMotion, playSectionStagger } from "./motion";
 
 /**
  * One settings section: a crisp header row (optional icon, section label, and
@@ -14,11 +14,17 @@ export function SettingGroup(props: {
   icon?: IconName;
   /** Section-wide state shown on the header line, e.g. "Now: not bound". */
   detail?: string;
+  /** Optional zero-based section index for a staggered mount entrance. */
+  staggerIndex?: number;
   trailing?: JSX.Element;
   children?: JSX.Element;
 }) {
+  const sectionMotion = props.staggerIndex !== undefined ? createMotion() : null;
+  if (sectionMotion && props.staggerIndex !== undefined) {
+    playSectionStagger(sectionMotion, props.staggerIndex);
+  }
   return (
-    <View class="gap-2">
+    <View class="gap-2" style={sectionMotion?.style}>
       <View class="flex-row items-center justify-between gap-3 px-1">
         <View class="min-w-0 flex-1 flex-row items-center gap-2">
           <If when={props.icon}>

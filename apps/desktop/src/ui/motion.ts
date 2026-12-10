@@ -190,3 +190,37 @@ export function createSectionReveal() {
     },
   });
 }
+
+/** Replays a gentle 4pt lift + fade on an existing motion target with optional stagger delay. */
+export function playSectionReveal(target: Motion, delay = 0) {
+  if (reduceMotion()) {
+    target.reset();
+    return;
+  }
+  void target.play({
+    delay,
+    duration: motion.pageDuration,
+    easing: "easeOut",
+    keyframes: [
+      { opacity: 0, translateY: 4 },
+      { opacity: 1, translateY: 0 },
+    ],
+  });
+}
+
+/** Capped 30ms staggered section entrance for settings and detail sheets; bypassed with reduced motion. */
+export function playSectionStagger(target: Motion, index: number, baseDelay = 0) {
+  if (reduceMotion() || index < 0 || index >= 8) {
+    target.reset();
+    return;
+  }
+  void target.play({
+    delay: baseDelay + index * 30,
+    duration: 160,
+    easing: "easeOut",
+    keyframes: [
+      { opacity: 0, translateY: 6 },
+      { opacity: 1, translateY: 0 },
+    ],
+  });
+}

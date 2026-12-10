@@ -5,6 +5,7 @@ import { Button } from "../ui/Button";
 import { ChoiceGroup } from "../ui/ChoiceGroup";
 import { SearchField } from "../ui/Field";
 import { Icon } from "../ui/Icon";
+import { configureReflowLayout } from "../ui/motion";
 import { CallStatus, RowButton } from "../ui/Record";
 import { Surface } from "../ui/Surface";
 import { SnapshotSync } from "./callSync";
@@ -389,6 +390,7 @@ export function Calls(props: { onOpen: (callId: string, preview?: CallRecord) =>
   });
 
   const resetFilters = () => {
+    configureReflowLayout(220);
     statusFilter.set("all");
     searchQuery.set("");
   };
@@ -444,7 +446,10 @@ export function Calls(props: { onOpen: (callId: string, preview?: CallRecord) =>
                   { value: "completed", title: t("calls.filter.completed"), testID: "calls-filter-completed" },
                   { value: "issue", title: t("calls.filter.issue"), testID: "calls-filter-issue" },
                 ]}
-                onChange={(value) => statusFilter.set(value as StatusFilter)}
+                onChange={(value) => {
+                  configureReflowLayout(220);
+                  statusFilter.set(value as StatusFilter);
+                }}
               />
 
               <View class="flex-row items-center gap-2">
@@ -462,7 +467,10 @@ export function Calls(props: { onOpen: (callId: string, preview?: CallRecord) =>
                     placeholder={t("calls.filter.search")}
                     accessibilityLabel={t("calls.filter.search")}
                     testID="calls-search"
-                    onChange={(value) => searchQuery.set(value)}
+                    onChange={(value) => {
+                      configureReflowLayout(220);
+                      searchQuery.set(value);
+                    }}
                   />
                 </View>
               </View>
