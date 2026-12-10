@@ -421,12 +421,13 @@ export function WebToolsSettings(props: {
           status={notice()}
           statusTone="muted"
         >
-          <View class="w-32">
+          <View class="w-36">
             <SelectField
               accessibilityLabel={t("settings.webTools.search.title")}
               testID="settings-web-search-mode"
               value={props.state().searchMode}
               items={modeItems()}
+              muted={props.state().searchMode === "upstream"}
               disabled={props.busy() || props.loading()}
               onChange={changeSearchMode}
             />
@@ -445,12 +446,13 @@ export function WebToolsSettings(props: {
           indicator={props.state().fetchMode === "local" ? "active" : "off"}
           divided
         >
-          <View class="w-32">
+          <View class="w-36">
             <SelectField
               accessibilityLabel={t("settings.webTools.fetch.title")}
               testID="settings-web-fetch-mode"
               value={props.state().fetchMode}
               items={modeItems()}
+              muted={props.state().fetchMode === "upstream"}
               disabled={props.busy() || props.loading()}
               onChange={changeFetchMode}
             />
@@ -534,6 +536,7 @@ export function WebToolsSettings(props: {
                                 testID="web-search-byok-model"
                                 value={item().modelId || FOLLOW_TURN_MODEL}
                                 items={byokModelItems()}
+                                muted={!item().modelId}
                                 onChange={(value) =>
                                   updateProviderDraft(item().kind, (draft) => ({
                                     ...draft,

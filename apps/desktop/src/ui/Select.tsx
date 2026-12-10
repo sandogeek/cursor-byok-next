@@ -22,6 +22,10 @@ export function SelectField(props: {
   value: string;
   items: SelectItem[];
   disabled?: boolean;
+  /** Softens the trigger when the current choice represents an off / passthrough / unset state. */
+  muted?: boolean;
+  /** A tighter control height for dense settings rows; keeps sibling row controls aligned. */
+  dense?: boolean;
   onChange: (value: string) => void;
 }) {
   const title = () => props.items.find((item) => item.value === props.value)?.title ?? props.value;
@@ -81,13 +85,13 @@ export function SelectField(props: {
       playPopupItemStagger(reveal, index);
     }
     return (
-      <View class="min-w-0 flex-row items-center gap-2" style={reveal.style}>
-        <View class="w-3.5 shrink-0 items-center justify-center opacity-0 transition-opacity duration-120 ease-out motion-reduce:transition-none group-selected:opacity-100">
-          <Icon name="check" size="xs" tone="primary" />
-        </View>
+      <View class="w-full min-w-0 flex-1 flex-row items-center justify-between gap-2.5" style={reveal.style}>
         <Text class="min-w-0 flex-1 truncate text-xs text-popover-foreground group-selected:font-medium group-selected:text-primary">
           {entry.title}
         </Text>
+        <View class="size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 opacity-0 scale-75 transition duration-120 ease-out motion-reduce:transition-none group-selected:opacity-100 group-selected:scale-100">
+          <Icon name="check" size="xs" tone="primary" />
+        </View>
       </View>
     );
   };
@@ -105,7 +109,7 @@ export function SelectField(props: {
         accessibilityLabel={props.accessibilityLabel}
         testID={props.testID}
         cover={false}
-        offset={4}
+        offset={6}
         margin={8}
         onOpenChange={({ open: next }) => {
           open.set(next);
@@ -116,12 +120,14 @@ export function SelectField(props: {
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
           <View
-            class={`min-h-8 w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border px-2.5 text-foreground shadow-sm ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
+            class={`group ${props.dense ? "min-h-7 py-0" : "min-h-8"} w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border pl-3 pr-1.5 text-foreground shadow-sm ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
               props.disabled
-                ? "border-input bg-muted/40 opacity-50"
+                ? "border-border/70 bg-muted/40 opacity-50"
                 : open()
-                  ? "border-ring bg-segment-selected ring-2 ring-ring/20"
-                  : "border-segment-selected-border bg-segment-selected hover:border-muted-foreground/45 hover:bg-segment-hover active:bg-muted"
+                  ? "border-primary/70 bg-control-hover ring-2 ring-primary/20"
+                  : props.muted
+                    ? "border-control-border/75 bg-background/45 hover:border-control-border-hover hover:bg-control-hover active:bg-control-active"
+                    : "border-control-border bg-control hover:border-control-border-hover hover:bg-control-hover active:bg-control-active"
             }`}
           >
             <View
@@ -139,25 +145,37 @@ export function SelectField(props: {
                   syncMarquee();
                 }}
               >
-                <Text class="whitespace-nowrap text-xs font-medium text-foreground">{title()}</Text>
+                <Text
+                  class={`whitespace-nowrap text-xs ${
+                    props.muted && !open() ? "font-normal text-muted-foreground" : "font-medium text-foreground"
+                  }`}
+                >
+                  {title()}
+                </Text>
               </View>
             </View>
             <View
-              class={`shrink-0 transition-transform duration-180 ease-soft motion-reduce:transition-none ${
-                open() ? "rotate-180" : "rotate-0"
+              class={`size-5 shrink-0 items-center justify-center rounded-sm ${colorMotion} ${
+                open() ? "bg-primary/15" : "bg-muted/55 group-hover:bg-muted/85"
               }`}
             >
-              <Icon name="chevronDown" size="xs" tone={open() ? "foreground" : "muted"} />
+              <View
+                class={`transition-transform duration-180 ease-soft motion-reduce:transition-none ${
+                  open() ? "rotate-180" : "rotate-0"
+                }`}
+              >
+                <Icon name="chevronDown" size="xs" tone={open() ? "primary" : "muted"} />
+              </View>
             </View>
           </View>
         }
-        popupClass={`origin-top-left rounded-(--radius-lg) border border-border bg-popover p-1 shadow-lg ${popupMotion}`}
+        popupClass={`origin-top-left rounded-(--radius-lg) border border-popover-border bg-popover p-1 shadow-lg ${popupMotion}`}
         popupStartingClass={popupStartingClass}
         popupEndingClass={popupEndingClass}
         backdropClass="bg-black/40"
         listClass="max-h-72 gap-0.5"
-        itemClass={`group min-h-7 w-full flex-row items-center rounded-(--radius) px-2.5 py-1.5 text-popover-foreground ${colorMotion} focus:bg-muted selected:bg-primary/10 disabled:opacity-45`}
-        groupClass="px-2.5 pb-1 pt-2 text-xs font-medium text-muted-foreground"
+        itemClass={`group ${props.dense ? "min-h-7 py-1" : "min-h-8 py-1.5"} w-full flex-col items-stretch justify-center rounded-(--radius) pl-2 pr-1.5 text-popover-foreground ${colorMotion} focus:bg-muted/85 selected:bg-primary/12 selected:focus:bg-primary/18 disabled:opacity-45`}
+        groupClass="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground"
         renderItem={renderItem}
       />
     </View>

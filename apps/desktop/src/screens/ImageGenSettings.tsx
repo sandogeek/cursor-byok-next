@@ -281,12 +281,13 @@ export function ImageGenSettings(props: {
           status={rowStatus().text}
           statusTone={rowStatus().tone}
         >
-          <View class="w-32">
+          <View class="w-36">
             <SelectField
               accessibilityLabel={t("settings.imageGen.rowTitle")}
               testID="settings-image-gen-mode"
               value={props.state().mode}
               items={modeItems()}
+              muted={props.state().mode === "upstream"}
               disabled={props.busy() || props.loading()}
               onChange={changeMode}
             />
@@ -313,6 +314,7 @@ export function ImageGenSettings(props: {
                 testID="settings-image-gen-magpie-model"
                 value={magpieQuickValue()}
                 items={magpieQuickItems()}
+                muted={magpieQuickValue() === MAGPIE_QUICK_UNSET}
                 disabled={props.busy() || props.loading()}
                 onChange={chooseMagpieImageModel}
               />
@@ -382,6 +384,7 @@ export function ImageGenSettings(props: {
                   testID="image-gen-provider"
                   value={providerDraft() || NO_PROVIDER_SELECTED}
                   items={providerItems()}
+                  muted={!providerDraft()}
                   onChange={(value) =>
                     providerDraft.set(value === NO_PROVIDER_SELECTED ? "" : value)
                   }

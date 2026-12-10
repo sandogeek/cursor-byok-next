@@ -549,7 +549,7 @@ export function SystemSettings() {
           <If when={showCategory("models")}>
             <SettingGroup label={t("settings.models.title")} icon="layers">
               <SettingRow title={t("settings.models.defaultContext")} description={t("settings.models.defaultContextHint")}>
-                <View class="w-28">
+                <View class="w-24">
                   <SelectField
                     accessibilityLabel={t("settings.models.defaultContext")}
                     testID="settings-default-context"
@@ -576,6 +576,7 @@ export function SystemSettings() {
                     testID="settings-auto-review-model"
                     value={autoReviewSelect().value}
                     items={autoReviewSelect().items}
+                    muted={autoReviewSelect().value === MODEL_OFF}
                     disabled={busy() || models.loading()}
                     onChange={chooseAutoReviewModel}
                   />
@@ -597,6 +598,7 @@ export function SystemSettings() {
                     testID="settings-commit-message-model"
                     value={commitMessageSelect().value}
                     items={commitMessageSelect().items}
+                    muted={commitMessageSelect().value === MODEL_OFF}
                     disabled={busy() || models.loading()}
                     onChange={chooseCommitMessageModel}
                   />
