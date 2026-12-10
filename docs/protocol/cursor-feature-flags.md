@@ -92,7 +92,8 @@ RunInferenceRunReady.prompt_model_metadata.feature_flags
 | `dynamicToolProfile` | `"final"` | `shouldOffloadTool`：MCP / 生成类工具下沉成 `<dynamic_tools>` + `GetDynamicTools` / `CallDynamicTool` | **已落地**；取值与下沉规则见 §3.3。客户端本地切工具面并执行，本 loop 只广告该 string |
 | `longRunningJobs` | `true` | `daemon.cjs:25107` `longRunningJobsEnabled === true` 才挂载 **`Await` 工具** | `J` 兜底为 `true`；缺则 Await 直接消失 |
 | `useClientSideSubagent` | `true` | `daemon.cjs:26630` 非 `true` 即返回 `undefined`，**`Task` 工具整体不广告** | `J` 兜底为 `true`；与 `subagent_model_config` 配套，缺则 Task 不出现 |
-| `enableExploreSubagent` / `enableBoundedSubagentAwait` / `subagentSupportInterrupt` / `enableDebugSubagent` / `enableAwaitForSubagents` | 多为 `true`（grok 抓包里 debug/await-for-subagents 为 `false`） | Task 子代理面的配套位 | **取值跟 `J` 不跟 grok 抓包**：兜底表这五位都是 `true`。`enableBrowserSubagent` / `enableShellSubagent` 不在 `J` 里，仍不开 |
+| `enableExploreSubagent` / `subagentSupportInterrupt` / `enableDebugSubagent` | 多为 `true`（grok 抓包里 debug 为 `false`） | Task 子代理面的配套位 | **取值跟 `J`**：兜底表这三位都是 `true`。`enableBrowserSubagent` / `enableShellSubagent` 不在 `J` 里，仍不开 |
+| `defaultSubagentsRunInBackground` / `enableAwaitForSubagents` / `enableBoundedSubagentAwait` | 默认 `false / false / false`（`async` 模式切为 `true / true / true`） | `defaultSubagentsRunInBackground` 让 `Task.run_in_background` 默认 `true`；`enableAwaitForSubagents` 决定 `Await` 是否接收子代理（`false` 时退化为仅等待 shell 的 `AwaitShell`） | 由设置页 `SubagentMode` 控制（默认 `sync` 同步阻塞，可选 `async` 异步后台）；见 `LOCAL_LOOP.md` §46 |
 | `enableEmptyResponseRetry` | `true` | 模型返回空响应时的客户端重试 | `J` 兜底为 `true` |
 | `closeStdin` / `enableBackgroundTaskProgress` / `enableSandboxSharedBuildCache` | `true` | 后台 Shell 关 stdin、进度通知、沙箱共享构建缓存 | `J` 兜底为 `true` |
 | `outputNotificationLimit` | `1000` | 后台任务完成通知条数上限 | `J` 兜底为 `1000`（number，不是 bool） |
@@ -142,10 +143,10 @@ isDynamicToolProfileEnabled(profile)
 - **子代理全家桶里不在 `J` 的部分**：`enableShellSubagent` / `enableBrowserSubagent` /
   `enableBugbotSubagent` / `enableSecurityReviewSubagent` / `enableCiInvestigatorSubagent` /
   `enableGrindSwarmSubagent` / `enableMultitaskMode` / `enableNestedSubagents` /
-  `defaultSubagentsRunInBackground` / `enableProactiveBugbotReviewSubagent`。
+  `enableProactiveBugbotReviewSubagent`。
   `J` 已覆盖并已下发的是 `useClientSideSubagent` / `enableExploreSubagent` /
-  `enableDebugSubagent` / `enableBoundedSubagentAwait` / `enableAwaitForSubagents` /
-  `subagentSupportInterrupt`（见 §3.2）。其余仍要本地真能承接对应 turn 才有意义。
+  `enableDebugSubagent` / `subagentSupportInterrupt`（见 §3.2）；`defaultSubagentsRunInBackground` /
+  `enableAwaitForSubagents` / `enableBoundedSubagentAwait` 已接入设置页 `SubagentMode`。其余仍要本地真能承接对应 turn 才有意义。
 - **MCP 形态族**：`enableMCPFileSystem` / `mcpSymbolicToolCalls` / `mcpToolSearchDescriptions` /
   `dynamicToolsDirectToolRecovery` / `mcpConnectorTextFormatting` / `allowInteractiveMcpAuth` ——
   装饰动态命名空间或 DSV3 MCP 文件系统，**不**是 `dynamicToolProfile: "final"` 的前置。`final` 已开，这族仍暂不开。
@@ -190,9 +191,9 @@ feature_flags: {
   // MANAGED_LOCAL_FEATURE_FLAGS / J（非空 map 后必须显式下发，否则兜底失效）
   "closeStdin":                               true,
   "disableBackgroundTaskFollowUp":            false,   // 必须显式 false；省略 = undefined
-  "enableAwaitForSubagents":                  true,
+  "enableAwaitForSubagents":                  false,   // 默认 sync 模式为 false（AwaitShell）；async 模式为 true
   "enableBackgroundTaskProgress":             true,
-  "enableBoundedSubagentAwait":               true,
+  "enableBoundedSubagentAwait":               false,   // 默认 sync 模式为 false；async 模式为 true
   "enableDebugSubagent":                      true,    // grok 抓包是 false；跟 J 不跟 grok
   "enableEmptyResponseRetry":                 true,
   "enableExploreSubagent":                    true,

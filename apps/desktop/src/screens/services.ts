@@ -5,6 +5,7 @@ import type {
   DesktopState,
   InterfaceFont,
   ModelsState,
+  SubagentMode,
 } from "cursor-byok-next/native";
 import type { Appearance } from "../ui/appearance";
 import type { CallLog } from "./Calls";
@@ -33,6 +34,7 @@ export interface ModelPreferences {
   setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
   setCommitMessageModel(modelId: string | null): Promise<ModelsState>;
   setAskQuestion(config: AskQuestionConfig): Promise<ModelsState>;
+  setSubagentMode(mode: SubagentMode): Promise<ModelsState>;
 }
 
 export interface AppServices {

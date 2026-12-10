@@ -19,7 +19,7 @@ use crate::{
     Error, Result,
     calls::{CallRecorder, CallStore, NewLlmCall, provider_request_url},
     loop_service::{
-        handshake::{AskQuestionSettings, agent_mode_configs},
+        handshake::{AskQuestionSettings, SubagentMode, agent_mode_configs},
         knowledge::KnowledgeService,
         model_vendor::{self, LocalModel},
         output::OutputHub,
@@ -73,6 +73,7 @@ pub(crate) struct InferenceService {
     calls: CallStore,
     auto_review_model: watch::Receiver<Option<String>>,
     ask_question: watch::Receiver<AskQuestionSettings>,
+    subagent_mode: watch::Receiver<SubagentMode>,
 }
 
 type RouteDecision = Shared<tokio::sync::oneshot::Receiver<Result<InferenceRoute, Arc<Error>>>>;
@@ -197,6 +198,7 @@ struct ServeContext {
     model: Option<LocalModel>,
     auto_review_active: bool,
     ask_question: AskQuestionSettings,
+    subagent_mode: SubagentMode,
     knowledge: KnowledgeService,
     state: Arc<Mutex<HashMap<String, InferenceRoute>>>,
     run: Weak<Run>,
@@ -209,17 +211,26 @@ impl InferenceService {
     pub fn new(providers: ProviderStore, knowledge: KnowledgeService, calls: CallStore) -> Self {
         let (_, auto_review_model) = watch::channel(None);
         let (_, ask_question) = watch::channel(AskQuestionSettings::default());
-        Self::with_settings(providers, knowledge, calls, auto_review_model, ask_question)
+        let (_, subagent_mode) = watch::channel(SubagentMode::default());
+        Self::with_settings(
+            providers,
+            knowledge,
+            calls,
+            auto_review_model,
+            ask_question,
+            subagent_mode,
+        )
     }
 
     /// The service over custom providers, the rule store, the call log, and
-    /// live subscriptions to the Auto-Review model and `AskQuestion` policy.
+    /// live subscriptions to the Auto-Review model, `AskQuestion`, and subagent mode.
     pub fn with_settings(
         providers: ProviderStore,
         knowledge: KnowledgeService,
         calls: CallStore,
         auto_review_model: watch::Receiver<Option<String>>,
         ask_question: watch::Receiver<AskQuestionSettings>,
+        subagent_mode: watch::Receiver<SubagentMode>,
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
@@ -230,6 +241,7 @@ impl InferenceService {
             calls,
             auto_review_model,
             ask_question,
+            subagent_mode,
         }
     }
 
@@ -416,6 +428,7 @@ impl InferenceService {
                     }),
                     auto_review_active,
                     ask_question: self.ask_question.borrow().clone().normalize(),
+                    subagent_mode: *self.subagent_mode.borrow(),
                     knowledge: self.knowledge.clone(),
                     state: Arc::clone(&self.state),
                     run: Arc::downgrade(&run),
@@ -686,6 +699,7 @@ async fn serve(
         model,
         auto_review_active,
         ask_question,
+        subagent_mode,
         knowledge,
         state,
         run,
@@ -701,6 +715,7 @@ async fn serve(
         model: model.as_ref(),
         auto_review_active,
         ask_question: &ask_question,
+        subagent_mode,
     };
     let mut loop_state = LoopState {
         output: Arc::clone(&output),
@@ -909,6 +924,7 @@ impl LoopState {
             setup.model_id,
             self.run_requested_model.as_ref(),
             models,
+            setup.subagent_mode,
         ) {
             Ok(request) => request,
             Err(error) => {
@@ -936,6 +952,7 @@ impl LoopState {
                 request,
             },
             context_window_tokens,
+            subagent_mode: setup.subagent_mode,
         }));
         self.provider_call_index += 1;
     }
@@ -995,6 +1012,7 @@ struct RunSetup<'a> {
     model: Option<&'a LocalModel>,
     auto_review_active: bool,
     ask_question: &'a AskQuestionSettings,
+    subagent_mode: SubagentMode,
 }
 
 impl RunSetup<'_> {
@@ -1131,7 +1149,7 @@ impl RunSetup<'_> {
                 self.models,
                 request,
             )),
-            feature_flags: run_ready::prompt_feature_flags(self.ask_question),
+            feature_flags: run_ready::prompt_feature_flags(self.ask_question, self.subagent_mode),
             smart_mode_classifier_mode: self.auto_review_active.then_some(true),
             smart_mode_classifier_shadow_mode: self.auto_review_active.then_some(false),
             smart_mode_classifier_invoked_files: self.auto_review_active.then_some(true),
@@ -1201,6 +1219,7 @@ struct InvocationJob {
     recorder: CallRecorder,
     invocation: ModelInvocation,
     context_window_tokens: Option<u64>,
+    subagent_mode: SubagentMode,
 }
 
 async fn serve_invocation(job: InvocationJob) {
@@ -1212,13 +1231,18 @@ async fn serve_invocation(job: InvocationJob) {
         recorder,
         invocation,
         context_window_tokens,
+        subagent_mode,
     } = job;
     let id = invocation.call_id.clone();
     let model = invocation.request.model.model_id.clone();
     let _cancel_on_drop = recorder.cancel_on_drop();
     let mut stream =
         providers.stream_model(invocation, cancellation.clone(), Some(recorder.clone()));
-    let mut encoder = ResponseEncoder::new(model, format!("msg_{}", uuid::Uuid::new_v4()));
+    let mut encoder = ResponseEncoder::with_subagent_mode(
+        model,
+        format!("msg_{}", uuid::Uuid::new_v4()),
+        subagent_mode,
+    );
     let mut error = None;
     // One invocation response per provider event except usage, which sends a
     // pair; the sender is captured once so a stream of deltas allocates nothing.

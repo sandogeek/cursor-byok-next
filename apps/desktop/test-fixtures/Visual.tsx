@@ -205,7 +205,7 @@ const desktop = {
     enhancedFontCached: false,
     enhancedFontBytes: 0,
   }),
-  restore: async () => {},
+  restore: async () => { },
   setDockIconVisible: async () => ({
     showDockIcon: true,
     silentStart: false,
@@ -236,8 +236,8 @@ const desktop = {
     enhancedFontCached: false,
     enhancedFontBytes: 0,
   }),
-  setWindowPresence: async () => {},
-  setAppearance: async () => {},
+  setWindowPresence: async () => { },
+  setAppearance: async () => { },
   pickDirectory: async () => null,
 };
 
@@ -247,30 +247,42 @@ const models = {
     autoReviewModel: null,
     commitMessageModel: null,
     askQuestion: defaultAskQuestionSettings,
+    subagentMode: "sync" as const,
   }),
   setDefaultContext: async () => ({
     defaultContext: "200k" as const,
     autoReviewModel: null,
     commitMessageModel: null,
     askQuestion: defaultAskQuestionSettings,
+    subagentMode: "sync" as const,
   }),
   setAutoReviewModel: async (modelId: string | null) => ({
     defaultContext: "200k" as const,
     autoReviewModel: modelId,
     commitMessageModel: null,
     askQuestion: defaultAskQuestionSettings,
+    subagentMode: "sync" as const,
   }),
   setCommitMessageModel: async (modelId: string | null) => ({
     defaultContext: "200k" as const,
     autoReviewModel: null,
     commitMessageModel: modelId,
     askQuestion: defaultAskQuestionSettings,
+    subagentMode: "sync" as const,
   }),
   setAskQuestion: async (askQuestion = defaultAskQuestionSettings) => ({
     defaultContext: "200k" as const,
     autoReviewModel: null,
     commitMessageModel: null,
     askQuestion,
+    subagentMode: "sync" as const,
+  }),
+  setSubagentMode: async (subagentMode: "sync" | "async" = "sync") => ({
+    defaultContext: "200k" as const,
+    autoReviewModel: null,
+    commitMessageModel: null,
+    askQuestion: defaultAskQuestionSettings,
+    subagentMode,
   }),
 };
 

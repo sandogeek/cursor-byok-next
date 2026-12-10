@@ -6,6 +6,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::protocol::proto::inference::v1 as pb;
 
+/// Execution mode for `Task` subagents in the local loop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PropEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubagentMode {
+    /// Subagents run synchronously and block until completion (`run_in_background` stripped).
+    #[default]
+    #[prop(rename = "sync")]
+    Sync,
+    /// Subagents default to running asynchronously in the background (`defaultSubagentsRunInBackground = true`).
+    #[prop(rename = "async")]
+    Async,
+}
+
 /// Cursor agent modes advertised in `RunReady.prompt_model_metadata.agent_mode_configs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, PropEnum)]
 #[serde(rename_all = "kebab-case")]

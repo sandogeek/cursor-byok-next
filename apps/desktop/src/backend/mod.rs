@@ -101,6 +101,7 @@ impl Backend {
             calls.clone(),
             catalog.subscribe_auto_review(),
             catalog.subscribe_ask_question(),
+            catalog.subscribe_subagent_mode(),
         );
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -632,6 +633,7 @@ pub(crate) fn router_for_test(knowledge: KnowledgeService, proxy: proxy::CursorP
         calls.clone(),
         catalog.subscribe_auto_review(),
         catalog.subscribe_ask_question(),
+        catalog.subscribe_subagent_mode(),
     );
     router(
         RouterServices {

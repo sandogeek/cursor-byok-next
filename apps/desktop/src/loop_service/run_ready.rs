@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use super::handshake::{AskQuestionGuidance, AskQuestionSettings};
+use super::handshake::{AskQuestionGuidance, AskQuestionSettings, SubagentMode};
 use crate::model::CatalogModel;
 use crate::protocol::proto::inference::v1 as pb;
 use crate::saturating;
@@ -55,9 +55,7 @@ const TRUE_FEATURE_FLAGS: &[&str] = &[
     // and `outputNotificationLimit` is a number, so they are inserted
     // separately in [`prompt_feature_flags`].
     "closeStdin",
-    "enableAwaitForSubagents",
     "enableBackgroundTaskProgress",
-    "enableBoundedSubagentAwait",
     "enableDebugSubagent",
     "enableEmptyResponseRetry",
     "enableExploreSubagent",
@@ -83,8 +81,9 @@ const TRUE_FEATURE_FLAGS: &[&str] = &[
 /// tools and retries silently disappear.
 pub(super) fn prompt_feature_flags(
     ask_question: &AskQuestionSettings,
+    subagent_mode: SubagentMode,
 ) -> HashMap<String, pb::RunInferenceFlagValue> {
-    let mut flags = HashMap::with_capacity(TRUE_FEATURE_FLAGS.len() + 7);
+    let mut flags = HashMap::with_capacity(TRUE_FEATURE_FLAGS.len() + 10);
     for key in TRUE_FEATURE_FLAGS {
         flags.insert((*key).into(), flag_true());
     }
@@ -92,6 +91,19 @@ pub(super) fn prompt_feature_flags(
     // non-empty map is sent would leave it `undefined` and disable job
     // completion notifications / the notify-first Await description.
     flags.insert("disableBackgroundTaskFollowUp".into(), flag_false());
+    match subagent_mode {
+        SubagentMode::Sync => {
+            // Explicit `false` switches `Await` to shell-only (`AwaitShell`),
+            // since `daemon.cjs` treats `undefined !== false` as enabled.
+            flags.insert("enableAwaitForSubagents".into(), flag_false());
+            flags.insert("enableBoundedSubagentAwait".into(), flag_false());
+        }
+        SubagentMode::Async => {
+            flags.insert("defaultSubagentsRunInBackground".into(), flag_true());
+            flags.insert("enableAwaitForSubagents".into(), flag_true());
+            flags.insert("enableBoundedSubagentAwait".into(), flag_true());
+        }
+    }
     flags.insert(
         "outputNotificationLimit".into(),
         number_flag(OUTPUT_NOTIFICATION_LIMIT),
@@ -298,7 +310,7 @@ mod tests {
     /// silently drop Await / Task / empty-response retry.
     #[test]
     fn prompt_feature_flags_are_the_advertised_set() {
-        let flags = prompt_feature_flags(&AskQuestionSettings::default());
+        let flags = prompt_feature_flags(&AskQuestionSettings::default(), SubagentMode::Sync);
         let mut keys: Vec<&str> = flags.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(
@@ -353,6 +365,14 @@ mod tests {
             Some(pb::run_inference_flag_value::Value::BoolValue(false)),
         );
         assert_eq!(
+            flags["enableAwaitForSubagents"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(false)),
+        );
+        assert_eq!(
+            flags["enableBoundedSubagentAwait"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(false)),
+        );
+        assert_eq!(
             flags["outputNotificationLimit"].value,
             Some(pb::run_inference_flag_value::Value::NumberValue(
                 OUTPUT_NOTIFICATION_LIMIT
@@ -365,6 +385,7 @@ mod tests {
             )),
         );
         for key in [
+            "defaultSubagentsRunInBackground",
             "userMessageTimestamps",
             "useMinimalHarness",
             "enableComposer2CustomUserRules",
@@ -379,14 +400,38 @@ mod tests {
     }
 
     #[test]
+    fn async_subagent_mode_enables_background_default_and_subagent_await() {
+        let flags = prompt_feature_flags(&AskQuestionSettings::default(), SubagentMode::Async);
+        assert_eq!(
+            flags["defaultSubagentsRunInBackground"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+        assert_eq!(
+            flags["enableAwaitForSubagents"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+        assert_eq!(
+            flags["enableBoundedSubagentAwait"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(true)),
+        );
+        assert_eq!(
+            flags["disableBackgroundTaskFollowUp"].value,
+            Some(pb::run_inference_flag_value::Value::BoolValue(false)),
+        );
+    }
+
+    #[test]
     fn ask_question_feature_flags_follow_settings_and_disabled_modes() {
-        let full = prompt_feature_flags(&AskQuestionSettings {
-            anti_tool_description: false,
-            guidance: AskQuestionGuidance::Full,
-            anti_user_rule: true,
-            anti_system_reminder: true,
-            ..AskQuestionSettings::default()
-        });
+        let full = prompt_feature_flags(
+            &AskQuestionSettings {
+                anti_tool_description: false,
+                guidance: AskQuestionGuidance::Full,
+                anti_user_rule: true,
+                anti_system_reminder: true,
+                ..AskQuestionSettings::default()
+            },
+            SubagentMode::Sync,
+        );
         assert!(!full.contains_key("enableAntiAskQuestionToolDescription"));
         assert!(!full.contains_key("askQuestionDecisionGuidance"));
         assert_eq!(
@@ -402,14 +447,17 @@ mod tests {
             Some(pb::run_inference_flag_value::Value::BoolValue(true)),
         );
 
-        let all_modes_off = prompt_feature_flags(&AskQuestionSettings {
-            enabled_modes: Vec::new(),
-            anti_tool_description: true,
-            guidance: AskQuestionGuidance::Full,
-            anti_user_rule: true,
-            anti_system_reminder: true,
-            auto_reject_first: true,
-        });
+        let all_modes_off = prompt_feature_flags(
+            &AskQuestionSettings {
+                enabled_modes: Vec::new(),
+                anti_tool_description: true,
+                guidance: AskQuestionGuidance::Full,
+                anti_user_rule: true,
+                anti_system_reminder: true,
+                auto_reject_first: true,
+            },
+            SubagentMode::Sync,
+        );
         for key in [
             "askQuestionDecisionGuidance",
             "askQuestionSystemPromptGuidance",

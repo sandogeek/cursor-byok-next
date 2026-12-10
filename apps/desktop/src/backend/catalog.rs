@@ -16,7 +16,7 @@ use crate::{
     Result,
     backend::proxy::{self, CursorProxy},
     backend::{ContextChoice, ContextPreset},
-    loop_service::AskQuestionSettings,
+    loop_service::{AskQuestionSettings, SubagentMode},
     model::CatalogModel,
     protocol::{self, proto::agent::v1 as agent},
     providers::ProviderStore,
@@ -254,6 +254,8 @@ struct CatalogState {
     commit_message_model: Option<String>,
     #[serde(default)]
     ask_question: AskQuestionSettings,
+    #[serde(default)]
+    subagent_mode: SubagentMode,
 }
 
 /// The app's model picker settings, persisted next to the takeover state.
@@ -264,6 +266,7 @@ pub struct CatalogSettings {
     state: RwLock<CatalogState>,
     auto_review_tx: watch::Sender<Option<String>>,
     ask_question_tx: watch::Sender<AskQuestionSettings>,
+    subagent_mode_tx: watch::Sender<SubagentMode>,
 }
 
 fn normalize_optional_model(model: Option<String>) -> Option<String> {
@@ -314,11 +317,13 @@ impl CatalogSettings {
         state.ask_question = state.ask_question.normalize();
         let (auto_review_tx, _) = watch::channel(state.auto_review_model.clone());
         let (ask_question_tx, _) = watch::channel(state.ask_question.clone());
+        let (subagent_mode_tx, _) = watch::channel(state.subagent_mode);
         Self {
             path,
             state: RwLock::new(state),
             auto_review_tx,
             ask_question_tx,
+            subagent_mode_tx,
         }
     }
 
@@ -352,6 +357,16 @@ impl CatalogSettings {
     /// Live subscription to the `AskQuestion` tool policy.
     pub fn subscribe_ask_question(&self) -> watch::Receiver<AskQuestionSettings> {
         self.ask_question_tx.subscribe()
+    }
+
+    /// The configured subagent execution mode for the local loop.
+    pub fn subagent_mode(&self) -> SubagentMode {
+        self.state.read().subagent_mode
+    }
+
+    /// Live subscription to the subagent execution mode.
+    pub fn subscribe_subagent_mode(&self) -> watch::Receiver<SubagentMode> {
+        self.subagent_mode_tx.subscribe()
     }
 
     /// Remembers the preset, atomically, keeping it only once the write landed.
@@ -400,6 +415,18 @@ impl CatalogSettings {
         let normalized = config.normalize();
         self.update_state(|state| state.ask_question.clone_from(&normalized))?;
         let _ = self.ask_question_tx.send(normalized);
+        Ok(())
+    }
+
+    /// Saves the subagent execution mode and broadcasts it to future local runs.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_subagent_mode(&self, mode: SubagentMode) -> Result<()> {
+        self.update_state(|state| state.subagent_mode = mode)?;
+        let _ = self.subagent_mode_tx.send(mode);
         Ok(())
     }
 
@@ -1266,6 +1293,24 @@ mod tests {
         assert_eq!(settings.ask_question(), expected);
         assert_eq!(*rx.borrow(), expected);
         assert_eq!(CatalogSettings::at(path).ask_question(), expected);
+    }
+
+    #[test]
+    fn subagent_mode_defaults_persists_and_broadcasts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        let settings = CatalogSettings::at(path.clone());
+        let rx = settings.subscribe_subagent_mode();
+        assert_eq!(settings.subagent_mode(), SubagentMode::Sync);
+        assert_eq!(*rx.borrow(), SubagentMode::Sync);
+
+        settings.set_subagent_mode(SubagentMode::Async).unwrap();
+        assert_eq!(settings.subagent_mode(), SubagentMode::Async);
+        assert_eq!(*rx.borrow(), SubagentMode::Async);
+        assert_eq!(
+            CatalogSettings::at(path).subagent_mode(),
+            SubagentMode::Async
+        );
     }
 
     #[test]

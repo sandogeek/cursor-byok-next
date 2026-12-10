@@ -727,6 +727,13 @@ settings:
       title: Rebuild prompt cache?
       body: This changes the tool or system prefix for existing conversations. It takes effect on the next turn (RunReady) and rebuilds prompt cache once; in-flight runs are unaffected.
       confirm: Apply change
+  subagent:
+    title: Subagents (Task)
+    mode: Execution mode
+    modeHintSync: "Sync blocking: hides and strips run_in_background so subagents finish inline before returning (next turn)."
+    modeHintAsync: "Async background: defaults subagents to run in the background with completion notifications (next turn)."
+    sync: Sync blocking
+    async: Async background
   startup:
     title: Startup & window
   interface:

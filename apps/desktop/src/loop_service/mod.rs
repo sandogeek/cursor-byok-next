@@ -11,6 +11,6 @@ mod response_info;
 mod run_ready;
 mod subagent_models;
 
-pub use handshake::{AskQuestionGuidance, AskQuestionMode, AskQuestionSettings};
+pub use handshake::{AskQuestionGuidance, AskQuestionMode, AskQuestionSettings, SubagentMode};
 pub(crate) use inference::{InferenceRoute, InferenceService, decode_append};
 pub(crate) use knowledge::{JournalEntry, JournalOp, KnowledgeService, RuleRecord, RuleStore};

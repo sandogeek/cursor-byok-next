@@ -727,6 +727,13 @@ settings:
       title: 修改此项将重建提示词缓存？
       body: 该项会改写现有对话的工具或系统前缀，将在下一轮调用（RunReady）生效并触发一次缓存重建；已在途中的回合不受影响。
       confirm: 应用更改
+  subagent:
+    title: 子代理（Task）
+    mode: 执行模式
+    modeHintSync: 同步阻塞：隐藏并忽略后台参数，等待子代理完成后直接返回结果（下一轮生效）。
+    modeHintAsync: 异步后台：默认在后台运行子代理，完成后自动通知主代理（下一轮生效）。
+    sync: 同步阻塞
+    async: 异步后台
   startup:
     title: 启动与窗口
   interface:

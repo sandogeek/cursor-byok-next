@@ -15,6 +15,9 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
+use super::handshake::SubagentMode;
 use crate::{
     model::{ProviderReplayState, Usage},
     protocol::{proto::inference::v1 as pb, try_json_struct_from_str},
@@ -79,13 +82,24 @@ pub(crate) struct ResponseEncoder {
     tool_slots: Vec<(usize, Option<pb::InferenceToolCall>)>,
     part_order: Vec<i32>,
     replay_state: Option<ProviderReplayState>,
+    subagent_mode: SubagentMode,
     /// The invocation reached `ModelEvent::Done`, so the turn is complete.
     finished: bool,
 }
 
 impl ResponseEncoder {
     /// Starts the encoder for one invocation of `model`.
+    #[cfg(test)]
     pub(crate) fn new(model: String, message_id: String) -> Self {
+        Self::with_subagent_mode(model, message_id, SubagentMode::default())
+    }
+
+    /// Starts the encoder for one invocation of `model` with an explicit subagent mode.
+    pub(crate) fn with_subagent_mode(
+        model: String,
+        message_id: String,
+        subagent_mode: SubagentMode,
+    ) -> Self {
         Self {
             message_id,
             model,
@@ -99,6 +113,7 @@ impl ResponseEncoder {
             tool_slots: Vec::new(),
             part_order: Vec::new(),
             replay_state: None,
+            subagent_mode,
             finished: false,
         }
     }
@@ -381,20 +396,7 @@ impl ResponseEncoder {
                 name,
             } => {
                 if let Some(previous) = self.pending_tools.remove(index) {
-                    let end_part = tool_call_end(
-                        *index,
-                        previous.call_id.clone(),
-                        previous.name.clone(),
-                        previous.arguments.clone(),
-                    );
-                    self.complete_tool_slot(previous);
-                    if self.active_tool == Some(*index) {
-                        send(stream_response(Response::ToolCallPart(end_part)));
-                        self.active_tool = None;
-                        self.drain_buffered_tools(send);
-                    } else {
-                        self.queued_completed_tools.push(end_part);
-                    }
+                    self.finish_pending_tool(*index, previous, send);
                 }
                 let slot = self.reserve_tool_slot(*index);
                 self.pending_tools.insert(
@@ -416,11 +418,13 @@ impl ResponseEncoder {
                 }
             }
             ModelEvent::ToolCallArgumentsDelta { index, delta } => {
+                let subagent_mode = self.subagent_mode;
                 let Some(pending) = self.pending_tools.get_mut(index) else {
                     return;
                 };
                 pending.arguments.push_str(delta);
-                if self.active_tool == Some(*index) {
+                let buffered = buffers_tool_arguments(subagent_mode, &pending.name);
+                if self.active_tool == Some(*index) && !buffered {
                     send(stream_response(Response::ToolCallPart(
                         tool_call_arguments(*index, pending.call_id.clone(), delta.clone()),
                     )));
@@ -430,20 +434,7 @@ impl ResponseEncoder {
                 let Some(pending) = self.pending_tools.remove(index) else {
                     return;
                 };
-                let end_part = tool_call_end(
-                    *index,
-                    pending.call_id.clone(),
-                    pending.name.clone(),
-                    pending.arguments.clone(),
-                );
-                self.complete_tool_slot(pending);
-                if self.active_tool == Some(*index) {
-                    send(stream_response(Response::ToolCallPart(end_part)));
-                    self.active_tool = None;
-                    self.drain_buffered_tools(send);
-                } else {
-                    self.queued_completed_tools.push(end_part);
-                }
+                self.finish_pending_tool(*index, pending, send);
             }
             _ => unreachable!("push_tool_call only receives tool-call events"),
         }
@@ -561,6 +552,40 @@ impl ResponseEncoder {
         slot
     }
 
+    fn finish_pending_tool(
+        &mut self,
+        index: usize,
+        mut pending: PendingToolCall,
+        send: &mut impl FnMut(pb::InferenceStreamResponse),
+    ) {
+        use pb::inference_stream_response::Response;
+
+        let buffered = buffers_tool_arguments(self.subagent_mode, &pending.name);
+        pending.arguments =
+            sanitize_tool_arguments(&pending.name, &pending.arguments, self.subagent_mode);
+        let call_id = pending.call_id.clone();
+        let arguments = pending.arguments.clone();
+        let end_part = tool_call_end(
+            index,
+            call_id.clone(),
+            pending.name.clone(),
+            arguments.clone(),
+        );
+        self.complete_tool_slot(pending);
+        if self.active_tool == Some(index) {
+            if buffered && !arguments.is_empty() {
+                send(stream_response(Response::ToolCallPart(
+                    tool_call_arguments(index, call_id, arguments),
+                )));
+            }
+            send(stream_response(Response::ToolCallPart(end_part)));
+            self.active_tool = None;
+            self.drain_buffered_tools(send);
+        } else {
+            self.queued_completed_tools.push(end_part);
+        }
+    }
+
     fn complete_tool_slot(&mut self, pending: PendingToolCall) {
         self.tool_slots[pending.slot].1 =
             Some(tool_call(pending.call_id, pending.name, &pending.arguments));
@@ -588,7 +613,9 @@ impl ResponseEncoder {
             pending.call_id.clone(),
             pending.name.clone(),
         ))));
-        if !pending.arguments.is_empty() {
+        if !pending.arguments.is_empty()
+            && !buffers_tool_arguments(self.subagent_mode, &pending.name)
+        {
             send(stream_response(Response::ToolCallPart(
                 tool_call_arguments(
                     next_index,
@@ -603,15 +630,25 @@ impl ResponseEncoder {
         use pb::inference_stream_response::Response;
 
         if let Some(active_index) = self.active_tool.take()
-            && let Some(pending) = self.pending_tools.remove(&active_index)
+            && let Some(mut pending) = self.pending_tools.remove(&active_index)
         {
+            let buffered = buffers_tool_arguments(self.subagent_mode, &pending.name);
+            pending.arguments =
+                sanitize_tool_arguments(&pending.name, &pending.arguments, self.subagent_mode);
+            let call_id = pending.call_id.clone();
+            let arguments = pending.arguments.clone();
             let end_part = tool_call_end(
                 active_index,
-                pending.call_id.clone(),
+                call_id.clone(),
                 pending.name.clone(),
-                pending.arguments.clone(),
+                arguments.clone(),
             );
             self.complete_tool_slot(pending);
+            if buffered && !arguments.is_empty() {
+                send(stream_response(Response::ToolCallPart(
+                    tool_call_arguments(active_index, call_id, arguments),
+                )));
+            }
             send(stream_response(Response::ToolCallPart(end_part)));
         }
         for part in self.queued_completed_tools.drain(..) {
@@ -621,7 +658,9 @@ impl ResponseEncoder {
             .into_iter()
             .collect();
         remaining.sort_by_key(|(_, pending)| pending.slot);
-        for (index, pending) in remaining {
+        for (index, mut pending) in remaining {
+            pending.arguments =
+                sanitize_tool_arguments(&pending.name, &pending.arguments, self.subagent_mode);
             let end_part = tool_call_end(
                 index,
                 pending.call_id.clone(),
@@ -636,7 +675,9 @@ impl ResponseEncoder {
     fn flush_pending_tools(&mut self) {
         self.active_tool = None;
         self.queued_completed_tools.clear();
-        for (_, pending) in std::mem::take(&mut self.pending_tools) {
+        for (_, mut pending) in std::mem::take(&mut self.pending_tools) {
+            pending.arguments =
+                sanitize_tool_arguments(&pending.name, &pending.arguments, self.subagent_mode);
             self.complete_tool_slot(pending);
         }
     }
@@ -760,6 +801,26 @@ fn usage_responses(
     ]
 }
 
+fn buffers_tool_arguments(subagent_mode: SubagentMode, name: &str) -> bool {
+    subagent_mode == SubagentMode::Sync && name.eq_ignore_ascii_case("Task")
+}
+
+fn sanitize_tool_arguments(name: &str, arguments: &str, subagent_mode: SubagentMode) -> String {
+    if !buffers_tool_arguments(subagent_mode, name) {
+        return arguments.to_owned();
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(arguments) else {
+        return arguments.to_owned();
+    };
+    let Some(object) = value.as_object_mut() else {
+        return arguments.to_owned();
+    };
+    if object.remove("run_in_background").is_none() {
+        return arguments.to_owned();
+    }
+    value.to_string()
+}
+
 /// A finished tool call in the canonical message's form. Empty arguments or JSON
 /// object arguments with lossless `f64` numbers become a `Struct`; objects
 /// containing integers past `f64` precision or non-object payloads stay verbatim
@@ -777,5 +838,86 @@ fn tool_call(call_id: String, name: String, arguments: &str) -> pb::InferenceToo
         tool_name: name,
         args,
         raw_tool_call_args: raw,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_subagent_mode_strips_run_in_background_from_task_calls() {
+        let mut encoder =
+            ResponseEncoder::with_subagent_mode("m".into(), "msg".into(), SubagentMode::Sync);
+        let mut wire = Vec::new();
+        let events = [
+            ModelEvent::ToolCallStart {
+                index: 0,
+                call_id: "call_task".into(),
+                name: "Task".into(),
+            },
+            ModelEvent::ToolCallArgumentsDelta {
+                index: 0,
+                delta: "{\"prompt\":\"hi\",\"run_in_background\":true}".into(),
+            },
+            ModelEvent::ToolCallEnd { index: 0 },
+            ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+        ];
+        for event in &events {
+            encoder.push(event, None, &mut |frame| wire.push(frame));
+        }
+
+        let tool_parts: Vec<_> = wire
+            .into_iter()
+            .filter_map(|frame| match frame.response {
+                Some(pb::inference_stream_response::Response::ToolCallPart(part)) => Some(part),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_parts.len(), 3);
+        let parsed: Value = serde_json::from_str(&tool_parts[2].args).unwrap();
+        assert_eq!(parsed, serde_json::json!({"prompt": "hi"}));
+
+        let info = encoder.finish().unwrap();
+        let call = &info.messages[0].tool_calls[0];
+        let fields = &call.args.as_ref().unwrap().fields;
+        assert!(!fields.contains_key("run_in_background"));
+        assert!(fields.contains_key("prompt"));
+    }
+
+    #[test]
+    fn async_subagent_mode_preserves_run_in_background_on_task_calls() {
+        let mut encoder =
+            ResponseEncoder::with_subagent_mode("m".into(), "msg".into(), SubagentMode::Async);
+        let mut wire = Vec::new();
+        let raw_args = "{\"prompt\":\"hi\",\"run_in_background\":true}";
+        for event in [
+            ModelEvent::ToolCallStart {
+                index: 0,
+                call_id: "call_task".into(),
+                name: "Task".into(),
+            },
+            ModelEvent::ToolCallArgumentsDelta {
+                index: 0,
+                delta: raw_args.into(),
+            },
+            ModelEvent::ToolCallEnd { index: 0 },
+            ModelEvent::Done(crate::provider::FinishReason::ToolUse),
+        ] {
+            encoder.push(&event, None, &mut |frame| wire.push(frame));
+        }
+
+        let end_args = wire
+            .into_iter()
+            .find_map(|frame| match frame.response {
+                Some(pb::inference_stream_response::Response::ToolCallPart(part))
+                    if part.is_complete =>
+                {
+                    Some(part.args)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(end_args, raw_args);
     }
 }

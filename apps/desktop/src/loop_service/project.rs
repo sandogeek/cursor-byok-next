@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value};
 
+use super::handshake::SubagentMode;
 use crate::{
     Error, Result,
     model::{
@@ -30,13 +31,14 @@ pub(crate) fn project(
     model_id: &str,
     run_requested_model: Option<&pb::InferenceRequestedModel>,
     models: &[CatalogModel],
+    subagent_mode: SubagentMode,
 ) -> Result<ModelRequest> {
     let model = project_model(input, model_id, run_requested_model)?;
     let instructions = Instructions::collect(&input.messages)?;
     Ok(ModelRequest {
         prompt: PromptSpec {
             instructions: instructions.text,
-            tools: project_tools(input, models),
+            tools: project_tools(input, models, subagent_mode),
             web_search: NativeWebSearch::Disabled,
         },
         model,
@@ -119,6 +121,7 @@ fn apply_requested_model(
 fn project_tools(
     input: &pb::InferenceStreamRequest,
     models: &[CatalogModel],
+    subagent_mode: SubagentMode,
 ) -> Vec<ToolDefinition> {
     input
         .tools
@@ -128,17 +131,52 @@ fn project_tools(
                 .parameters
                 .as_ref()
                 .map_or_else(|| serde_json::json!({}), prost_struct);
+            let mut parameters = parameters.get("jsonSchema").cloned().unwrap_or(parameters);
+            let base_description;
+            let description_input =
+                if subagent_mode == SubagentMode::Sync && is_task_tool(&tool.name) {
+                    strip_run_in_background_param(&mut parameters);
+                    base_description = strip_task_background_hint(&tool.description);
+                    base_description.as_str()
+                } else {
+                    tool.description.as_str()
+                };
             ToolDefinition {
                 name: tool.name.clone(),
                 description: subagent_models_task_description(
                     &tool.name,
-                    &tool.description,
+                    description_input,
                     models,
                 ),
-                parameters: parameters.get("jsonSchema").cloned().unwrap_or(parameters),
+                parameters,
             }
         })
         .collect()
+}
+
+fn strip_run_in_background_param(parameters: &mut Value) {
+    let Some(schema) = parameters.as_object_mut() else {
+        return;
+    };
+    if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+        properties.remove("run_in_background");
+    }
+    if let Some(Value::Array(required)) = schema.get_mut("required") {
+        required.retain(|item| item.as_str() != Some("run_in_background"));
+    }
+}
+
+fn strip_task_background_hint(description: &str) -> String {
+    const MARKER: &str = "\n\nWhen an agent runs in the background,";
+    let Some(start) = description.find(MARKER) else {
+        return description.to_owned();
+    };
+    let rest = &description[start + MARKER.len()..];
+    let after = rest.find("\n\n").map_or("", |end| &rest[end..]);
+    let mut cleaned = String::with_capacity(description.len());
+    cleaned.push_str(&description[..start]);
+    cleaned.push_str(after);
+    cleaned
 }
 
 /// The prompt instructions Cursor's leading system messages express, plus how
@@ -488,7 +526,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let request = project(&input, "test-model", None, &[]).unwrap();
+        let request = project(&input, "test-model", None, &[], SubagentMode::Sync).unwrap();
         assert_eq!(request.model.stop_sequences, vec!["STOP", "END"]);
         assert_eq!(request.model.extra_params["temperature"], 0.3_f32);
         assert_eq!(request.model.extra_params["top_p"], 0.7_f32);
@@ -501,10 +539,10 @@ mod tests {
             messages: vec![text(4, "You are an assistant"), text(1, "First question")],
             ..Default::default()
         };
-        let first = project(&input, "test-model", None, &[]).unwrap();
+        let first = project(&input, "test-model", None, &[], SubagentMode::Sync).unwrap();
         input.messages.push(text(2, "First answer"));
         input.messages.push(text(1, "Second question"));
-        let second = project(&input, "test-model", None, &[]).unwrap();
+        let second = project(&input, "test-model", None, &[], SubagentMode::Sync).unwrap();
 
         assert_eq!(first.prompt.instructions, second.prompt.instructions);
         assert_eq!(first.history, second.history[..first.history.len()]);
@@ -540,7 +578,7 @@ mod tests {
             ..Default::default()
         };
 
-        let request = project(&input, "test-model", None, &[]).unwrap();
+        let request = project(&input, "test-model", None, &[], SubagentMode::Sync).unwrap();
         assert_eq!(
             request.prompt.tools[0].parameters,
             serde_json::json!({"type":"object"})
@@ -570,7 +608,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let request = project(&input, "test-model", None, &[]).unwrap();
+        let request = project(&input, "test-model", None, &[], SubagentMode::Sync).unwrap();
         assert_eq!(
             request.history[0].content,
             ProjectedContent::Parts(vec![ContentPart::File {
@@ -604,7 +642,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let request = project(&input, "test-model", None, &[]).unwrap();
+        let request = project(&input, "test-model", None, &[], SubagentMode::Sync).unwrap();
         let ProjectedContent::Assistant { calls, .. } = &request.history[0].content else {
             panic!("expected assistant message");
         };
@@ -638,7 +676,14 @@ mod tests {
             ..Default::default()
         };
 
-        let projected = project(&invoke, "custom:p/gpt-5", Some(&run_requested), &[]).unwrap();
+        let projected = project(
+            &invoke,
+            "custom:p/gpt-5",
+            Some(&run_requested),
+            &[],
+            SubagentMode::Sync,
+        )
+        .unwrap();
         assert_eq!(projected.model.reasoning, Reasoning::Effort("xhigh".into()));
         assert_eq!(projected.model.latency, ModelLatency::Fast);
         assert_eq!(projected.model.context_window_tokens, Some(356_000));
@@ -683,7 +728,14 @@ mod tests {
             ..Default::default()
         };
 
-        let projected = project(&invoke, "custom:p/gpt-5", Some(&run_requested), &[]).unwrap();
+        let projected = project(
+            &invoke,
+            "custom:p/gpt-5",
+            Some(&run_requested),
+            &[],
+            SubagentMode::Sync,
+        )
+        .unwrap();
         assert_eq!(projected.model.reasoning, Reasoning::Effort("low".into()));
         assert_eq!(projected.model.latency, ModelLatency::Standard);
         assert_eq!(projected.model.context_window_tokens, Some(356_000));
@@ -699,7 +751,14 @@ mod tests {
             messages: vec![text(1, "hello")],
             ..Default::default()
         };
-        let adaptive = project(&invoke, "custom:p/gpt-5", Some(&max_only), &[]).unwrap();
+        let adaptive = project(
+            &invoke,
+            "custom:p/gpt-5",
+            Some(&max_only),
+            &[],
+            SubagentMode::Sync,
+        )
+        .unwrap();
         assert_eq!(adaptive.model.reasoning, Reasoning::Adaptive);
 
         for disabled in ["none", "off"] {
@@ -711,9 +770,107 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            let off = project(&invoke, "custom:p/gpt-5", Some(&run_requested), &[]).unwrap();
+            let off = project(
+                &invoke,
+                "custom:p/gpt-5",
+                Some(&run_requested),
+                &[],
+                SubagentMode::Sync,
+            )
+            .unwrap();
             assert_eq!(off.model.reasoning, Reasoning::Off);
         }
+    }
+
+    #[test]
+    fn sync_subagent_mode_strips_run_in_background_and_background_hint_from_task() {
+        let properties = Struct {
+            fields: [
+                (
+                    "prompt".into(),
+                    ProtoValue {
+                        kind: Some(Kind::StructValue(Struct::default())),
+                    },
+                ),
+                (
+                    "run_in_background".into(),
+                    ProtoValue {
+                        kind: Some(Kind::StructValue(Struct::default())),
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let schema = Struct {
+            fields: [
+                (
+                    "type".into(),
+                    ProtoValue {
+                        kind: Some(Kind::StringValue("object".into())),
+                    },
+                ),
+                (
+                    "properties".into(),
+                    ProtoValue {
+                        kind: Some(Kind::StructValue(properties)),
+                    },
+                ),
+                (
+                    "required".into(),
+                    ProtoValue {
+                        kind: Some(Kind::ListValue(prost_types::ListValue {
+                            values: vec![
+                                ProtoValue {
+                                    kind: Some(Kind::StringValue("prompt".into())),
+                                },
+                                ProtoValue {
+                                    kind: Some(Kind::StringValue("run_in_background".into())),
+                                },
+                            ],
+                        })),
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let input = pb::InferenceStreamRequest {
+            tools: vec![pb::InferenceAgentTool {
+                name: "Task".into(),
+                description: "Launch a subagent.\n\nWhen an agent runs in the background, you will be automatically notified when it completes.".into(),
+                parameters: Some(schema),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        let sync = project(&input, "test-model", None, &[], SubagentMode::Sync).unwrap();
+        let sync_tool = &sync.prompt.tools[0];
+        assert!(
+            sync_tool.parameters["properties"]
+                .get("run_in_background")
+                .is_none()
+        );
+        assert!(sync_tool.parameters["properties"].get("prompt").is_some());
+        assert_eq!(
+            sync_tool.parameters["required"],
+            serde_json::json!(["prompt"])
+        );
+        assert_eq!(sync_tool.description, "Launch a subagent.");
+
+        let async_mode = project(&input, "test-model", None, &[], SubagentMode::Async).unwrap();
+        let async_tool = &async_mode.prompt.tools[0];
+        assert!(
+            async_tool.parameters["properties"]
+                .get("run_in_background")
+                .is_some()
+        );
+        assert!(
+            async_tool
+                .description
+                .contains("When an agent runs in the background,")
+        );
     }
 
     fn text(role: i32, content: &str) -> pb::InferenceCoreMessage {

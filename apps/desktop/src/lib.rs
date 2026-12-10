@@ -48,7 +48,9 @@ use self::harness::{
     CaState as HarnessCa, CursorHarness, Error as HarnessError, HarnessPaths, HarnessStatus,
     IntegrationState as HarnessIntegration,
 };
-pub use self::loop_service::{AskQuestionGuidance, AskQuestionMode, AskQuestionSettings};
+pub use self::loop_service::{
+    AskQuestionGuidance, AskQuestionMode, AskQuestionSettings, SubagentMode,
+};
 pub use self::providers::{
     CallIdPolicy, CustomProviderView, DetectModelsView, DetectionView, FetchedModelView,
     LocalMagpieStatusView, ModelDetectionView, ProtocolKind, ProviderCreateResult,
@@ -82,6 +84,8 @@ pub struct ModelsState {
     pub commit_message_model: Option<String>,
     /// Per-mode enablement and prompt/behavior options for `AskQuestion`.
     pub ask_question: AskQuestionSettings,
+    /// Execution mode for `Task` subagents (`sync` or `async`).
+    pub subagent_mode: SubagentMode,
 }
 
 /// Model picker settings shared with the local loop.
@@ -100,6 +104,7 @@ impl Models {
             auto_review_model: settings.auto_review_model(),
             commit_message_model: settings.commit_message_model(),
             ask_question: settings.ask_question(),
+            subagent_mode: settings.subagent_mode(),
         }
     }
 }
@@ -114,6 +119,7 @@ impl std::fmt::Debug for Models {
                 &self.settings.commit_message_model(),
             )
             .field("ask_question", &self.settings.ask_question())
+            .field("subagent_mode", &self.settings.subagent_mode())
             .finish()
     }
 }
@@ -187,6 +193,19 @@ impl Models {
         let settings = this.with(|models| Arc::clone(&models.settings));
         let worker = Arc::clone(&settings);
         blocking(move || worker.set_ask_question(config))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
+    }
+
+    /// Saves the `Task` subagent execution mode (`sync` or `async`).
+    pub async fn set_subagent_mode(
+        this: Instance<Self>,
+        mode: SubagentMode,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_subagent_mode(mode))
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
         Ok(Self::state_from(&settings))

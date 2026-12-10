@@ -2,7 +2,7 @@ import { appInfo, createMotion, openUrl, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, DesktopState, ImageGenPatch, InterfaceFont, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, WebToolsPatch } from "cursor-byok-next/native";
+import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, DesktopState, ImageGenPatch, InterfaceFont, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, SubagentMode, WebToolsPatch } from "cursor-byok-next/native";
 import { useAppServices } from "./services";
 import { AskQuestionSettings, defaultAskQuestionSettings } from "./AskQuestionSettings";
 import { defaultImageGenState, ImageGenSettings } from "./ImageGenSettings";
@@ -92,6 +92,7 @@ const initialModels: ModelsState = {
   autoReviewModel: null,
   commitMessageModel: null,
   askQuestion: defaultAskQuestionSettings,
+  subagentMode: "sync",
 };
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
@@ -310,6 +311,14 @@ export function SystemSettings() {
     });
   };
 
+  const chooseSubagentMode = (value: string) => {
+    const next = value as SubagentMode;
+    if (next === modelSettings().subagentMode) return;
+    void perform(async () => {
+      models.mutate(await modelsService.setSubagentMode(next));
+    });
+  };
+
   const saveWebTools = (patch: WebToolsPatch) => {
     if (!webToolsService) return Promise.resolve();
     const client = webToolsService;
@@ -407,6 +416,11 @@ export function SystemSettings() {
   const interfaceFontOptions = () => [
     { value: "system", title: t("settings.font.system"), testID: "settings-font-system" },
     { value: "enhanced", title: t("settings.font.enhanced"), testID: "settings-font-enhanced" },
+  ];
+
+  const subagentModeOptions = () => [
+    { value: "sync", title: t("settings.subagent.sync"), testID: "settings-subagent-mode-sync" },
+    { value: "async", title: t("settings.subagent.async"), testID: "settings-subagent-mode-async" },
   ];
 
   const interfaceFontStatus = (): { text?: string; tone: "muted" | "warning" } => {
@@ -705,6 +719,30 @@ export function SystemSettings() {
               staggerIndex={sectionIndex(5, 3)}
               onChange={saveAskQuestion}
             />
+
+            <SettingGroup
+              label={t("settings.subagent.title")}
+              icon="box"
+              staggerIndex={sectionIndex(6, 4)}
+            >
+              <SettingRow
+                title={t("settings.subagent.mode")}
+                description={
+                  modelSettings().subagentMode === "async"
+                    ? t("settings.subagent.modeHintAsync")
+                    : t("settings.subagent.modeHintSync")
+                }
+                indicator={modelSettings().subagentMode === "async" ? "active" : "off"}
+              >
+                <ChoiceGroup
+                  label={t("settings.subagent.mode")}
+                  value={modelSettings().subagentMode}
+                  options={subagentModeOptions()}
+                  disabled={busy() || models.loading()}
+                  onChange={chooseSubagentMode}
+                />
+              </SettingRow>
+            </SettingGroup>
           </If>
 
           <If when={showCategory("tools")}>
@@ -714,7 +752,7 @@ export function SystemSettings() {
                 loading={() => webTools.loading()}
                 busy={busy}
                 callableModels={callableChatModels}
-                staggerIndex={sectionIndex(6, 0)}
+                staggerIndex={sectionIndex(7, 0)}
                 onSave={saveWebTools}
               />
             </If>
@@ -727,7 +765,7 @@ export function SystemSettings() {
                 callableProviders={callableProviders}
                 providersLoaded={() => !providers.loading()}
                 magpieImages={magpieImageSource}
-                staggerIndex={sectionIndex(7, 1)}
+                staggerIndex={sectionIndex(8, 1)}
                 onSave={saveImageGen}
               />
             </If>
@@ -737,7 +775,7 @@ export function SystemSettings() {
             <SettingGroup
               label={t("settings.port.title")}
               icon="settings"
-              staggerIndex={sectionIndex(8, 0)}
+              staggerIndex={sectionIndex(9, 0)}
               detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}
             >
               <SettingRow
@@ -774,7 +812,7 @@ export function SystemSettings() {
             <SettingGroup
               label={t("settings.calls.title")}
               icon="list"
-              staggerIndex={sectionIndex(9, 1)}
+              staggerIndex={sectionIndex(10, 1)}
               detail={t("settings.calls.count", {
                 calls: log().storage.callCount,
                 requests: log().storage.requestCount,
@@ -811,7 +849,7 @@ export function SystemSettings() {
             </SettingGroup>
 
             <If when={capture !== null}>
-              <SettingGroup label={t("settings.debug.title")} icon="search" staggerIndex={sectionIndex(10, 2)}>
+              <SettingGroup label={t("settings.debug.title")} icon="search" staggerIndex={sectionIndex(11, 2)}>
                 <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
                   <Switch
                     checked={captureEnabled()}
@@ -847,7 +885,7 @@ export function SystemSettings() {
             <SettingGroup
               label={t("settings.updates.title")}
               icon="refresh"
-              staggerIndex={sectionIndex(10, 0)}
+              staggerIndex={sectionIndex(11, 0)}
               trailing={
                 <If when={updateState().update !== null || updateState().status === "failed"}>
                   <StatusBadge
@@ -934,7 +972,7 @@ export function SystemSettings() {
               </If>
             </SettingGroup>
 
-            <SettingGroup label={t("settings.about.title")} icon="info" staggerIndex={sectionIndex(11, 1)} trailing={<StatusBadge label={current().platform} tone="neutral" />}>
+            <SettingGroup label={t("settings.about.title")} icon="info" staggerIndex={sectionIndex(12, 1)} trailing={<StatusBadge label={current().platform} tone="neutral" />}>
               <SettingRow title={t("settings.about.dataDir")} description={current().dataDir || t("calls.none")} descriptionClass="font-mono" status={aboutNotice()} statusTone="muted">
                 <Button label={t("settings.about.copy")} size="sm" disabled={!current().dataDir} onPress={() => void copyDataDir()} />
               </SettingRow>

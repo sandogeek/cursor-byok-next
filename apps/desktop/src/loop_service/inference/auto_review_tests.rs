@@ -35,15 +35,18 @@ async fn next_prompt_metadata(
     ready.prompt_model_metadata.unwrap()
 }
 
-fn setup_test_service() -> (
-    tempfile::TempDir,
-    ProviderStore,
-    String,
-    String,
-    tokio::sync::watch::Sender<Option<String>>,
-    tokio::sync::watch::Sender<AskQuestionSettings>,
-    InferenceService,
-) {
+struct TestHarness {
+    _root: tempfile::TempDir,
+    providers: ProviderStore,
+    pid: String,
+    full_id: String,
+    auto_review_tx: tokio::sync::watch::Sender<Option<String>>,
+    ask_tx: tokio::sync::watch::Sender<AskQuestionSettings>,
+    subagent_tx: tokio::sync::watch::Sender<SubagentMode>,
+    service: InferenceService,
+}
+
+fn setup_test_service() -> TestHarness {
     let root = tempfile::tempdir().unwrap();
     let providers = ProviderStore::at(root.path().join("providers.json")).unwrap();
     let (pid, _) = providers
@@ -66,21 +69,40 @@ fn setup_test_service() -> (
         )
         .unwrap();
     let full_id = format!("custom:{pid}/gpt-5");
-    let (tx, rx) = tokio::sync::watch::channel(Some(full_id.clone()));
+    let (auto_review_tx, rx) = tokio::sync::watch::channel(Some(full_id.clone()));
     let (ask_tx, ask_rx) = tokio::sync::watch::channel(AskQuestionSettings::default());
+    let (subagent_tx, subagent_rx) = tokio::sync::watch::channel(SubagentMode::default());
     let service = InferenceService::with_settings(
         providers.clone(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
         CallStore::at(root.path().join("calls.db")),
         rx,
         ask_rx,
+        subagent_rx,
     );
-    (root, providers, pid, full_id, tx, ask_tx, service)
+    TestHarness {
+        _root: root,
+        providers,
+        pid,
+        full_id,
+        auto_review_tx,
+        ask_tx,
+        subagent_tx,
+        service,
+    }
 }
 
 #[tokio::test]
 async fn active_auto_review_model_enables_smart_mode_classifier_in_run_ready() {
-    let (_root, providers, pid, full_id, tx, _ask_tx, service) = setup_test_service();
+    let TestHarness {
+        _root,
+        providers,
+        pid,
+        full_id,
+        auto_review_tx: tx,
+        service,
+        ..
+    } = setup_test_service();
 
     let metadata = next_prompt_metadata(&service, &full_id, "ar-enabled").await;
     assert_eq!(metadata.smart_mode_classifier_mode, Some(true));
@@ -113,7 +135,12 @@ async fn active_auto_review_model_enables_smart_mode_classifier_in_run_ready() {
 
 #[tokio::test]
 async fn live_ask_question_settings_update_takes_effect_on_next_run() {
-    let (_root, _providers, _pid, full_id, _tx, ask_tx, service) = setup_test_service();
+    let TestHarness {
+        full_id,
+        ask_tx,
+        service,
+        ..
+    } = setup_test_service();
 
     let metadata = next_prompt_metadata(&service, &full_id, "ask-default").await;
     assert_eq!(
@@ -177,5 +204,37 @@ async fn live_ask_question_settings_update_takes_effect_on_next_run() {
         !ask_updated
             .feature_flags
             .contains_key("enableAntiAskQuestionToolDescription")
+    );
+}
+
+#[tokio::test]
+async fn live_subagent_mode_update_takes_effect_on_next_run() {
+    let TestHarness {
+        full_id,
+        subagent_tx,
+        service,
+        ..
+    } = setup_test_service();
+
+    let sync_meta = next_prompt_metadata(&service, &full_id, "subagent-sync").await;
+    assert!(
+        !sync_meta
+            .feature_flags
+            .contains_key("defaultSubagentsRunInBackground")
+    );
+    assert_eq!(
+        sync_meta.feature_flags["enableAwaitForSubagents"].value,
+        Some(pb::run_inference_flag_value::Value::BoolValue(false))
+    );
+
+    let _ = subagent_tx.send(SubagentMode::Async);
+    let async_meta = next_prompt_metadata(&service, &full_id, "subagent-async").await;
+    assert_eq!(
+        async_meta.feature_flags["defaultSubagentsRunInBackground"].value,
+        Some(pb::run_inference_flag_value::Value::BoolValue(true))
+    );
+    assert_eq!(
+        async_meta.feature_flags["enableAwaitForSubagents"].value,
+        Some(pb::run_inference_flag_value::Value::BoolValue(true))
     );
 }

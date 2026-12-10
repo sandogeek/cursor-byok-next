@@ -175,6 +175,7 @@ function options(
       antiSystemReminder: false,
       autoRejectFirst: false,
     },
+    subagentMode: "sync",
   };
   let webTools: WebToolsState = {
     searchMode: "local",
@@ -302,6 +303,11 @@ function options(
         "models.setAskQuestion": ({ config }: { config: AskQuestionSettings }) => {
           calls.push(`ask-question:${config.enabledModes.join(",")}:${config.guidance}:${config.antiToolDescription}:${config.antiUserRule}:${config.antiSystemReminder}:${config.autoRejectFirst}`);
           models = { ...models, askQuestion: config };
+          return models;
+        },
+        "models.setSubagentMode": ({ mode }: { mode: ModelsState["subagentMode"] }) => {
+          calls.push(`subagent-mode:${mode}`);
+          models = { ...models, subagentMode: mode };
           return models;
         },
         "webTools.snapshot": () => webTools,
@@ -1081,6 +1087,7 @@ test("已保存的 Auto-Review 模型不可用时在设置页展示警告", asyn
       antiSystemReminder: false,
       autoRejectFirst: false,
     },
+    subagentMode: "sync" as const,
   });
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");
@@ -1164,6 +1171,7 @@ test("已保存的 Commit Message 模型不可用时在设置页展示警告", a
       antiSystemReminder: false,
       autoRejectFirst: false,
     },
+    subagentMode: "sync" as const,
   });
   const app = await open("./test-fixtures/App.tsx", setup);
   await app.press("系统设置");
@@ -1229,6 +1237,22 @@ test("系统设置页可配置 AskQuestion 模式与防滥用选项，默认开�
   // 再次点击可折叠高级选项
   await app.press("id:settings-ask-question-advanced-toggle");
   expect(app.texts()).not.toContain("提示词引导");
+});
+
+test("系统设置页可切换子代理执行模式（同步阻塞 / 异步后台）", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  await app.press("系统设置");
+  expect(app.texts()).toContain("子代理（Task）");
+  expect(app.texts()).toContain("同步阻塞：隐藏并忽略后台参数，等待子代理完成后直接返回结果（下一轮生效）。");
+
+  await app.press("id:settings-subagent-mode-async");
+  expect(calls).toEqual(["subagent-mode:async"]);
+  expect(app.texts()).toContain("异步后台：默认在后台运行子代理，完成后自动通知主代理（下一轮生效）。");
+
+  await app.press("id:settings-subagent-mode-sync");
+  expect(calls).toEqual(["subagent-mode:async", "subagent-mode:sync"]);
+  expect(app.texts()).toContain("同步阻塞：隐藏并忽略后台参数，等待子代理完成后直接返回结果（下一轮生效）。");
 });
 
 test("系统设置页保存端口与清理存储都走真实边界", async () => {

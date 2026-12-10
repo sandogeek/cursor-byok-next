@@ -441,6 +441,7 @@ fn run_setup<'a>(
         model,
         auto_review_active: false,
         ask_question,
+        subagent_mode: SubagentMode::default(),
     }
 }
 
@@ -668,7 +669,7 @@ fn prompt_model_metadata_advertises_the_run_ready_flags() {
 
     assert_eq!(
         metadata.feature_flags,
-        run_ready::prompt_feature_flags(&ask_question)
+        run_ready::prompt_feature_flags(&ask_question, SubagentMode::default())
     );
 
     // `promptConfig` now exists, so the client reads these instead of its
@@ -1214,7 +1215,14 @@ fn openai_responses_encrypted_reasoning_survives_two_turn_round_trip() {
         ..Default::default()
     };
 
-    let projected = project::project(&turn2_request, "custom:p/gpt-5", None, &[]).unwrap();
+    let projected = project::project(
+        &turn2_request,
+        "custom:p/gpt-5",
+        None,
+        &[],
+        SubagentMode::Sync,
+    )
+    .unwrap();
     let body = crate::providers::adapters::responses_body_for_test(
         "gpt-5",
         &ModelInvocation {
@@ -1446,7 +1454,7 @@ fn large_integers_in_nested_tool_arguments_round_trip_without_f64_rounding() {
         }],
         ..Default::default()
     };
-    let projected = project::project(&next_turn, "model", None, &[]).unwrap();
+    let projected = project::project(&next_turn, "model", None, &[], SubagentMode::Sync).unwrap();
     let crate::model::ProjectedContent::Assistant { calls, .. } = &projected.history[0].content
     else {
         panic!("expected projected assistant message");
@@ -1501,7 +1509,8 @@ fn u64_overflow_integers_in_tool_arguments_round_trip_verbatim() {
         }],
         ..Default::default()
     };
-    let projected = project::project(&next_turn, "custom:p/gpt-5", None, &[]).unwrap();
+    let projected =
+        project::project(&next_turn, "custom:p/gpt-5", None, &[], SubagentMode::Sync).unwrap();
     let body = crate::providers::adapters::responses_body_for_test(
         "gpt-5",
         &ModelInvocation {

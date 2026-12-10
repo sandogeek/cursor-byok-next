@@ -17,6 +17,7 @@ import type {
   ProtocolKind,
   ProviderCreateResult,
   ProvidersSnapshot,
+  SubagentMode,
   WebToolsPatch,
   WebToolsState,
 } from "cursor-byok-next/native";
@@ -119,6 +120,8 @@ const models = {
     host.call<ModelsState>("models.setCommitMessageModel", { modelId }),
   setAskQuestion: (config: AskQuestionSettings) =>
     host.call<ModelsState>("models.setAskQuestion", { config }),
+  setSubagentMode: (mode: SubagentMode) =>
+    host.call<ModelsState>("models.setSubagentMode", { mode }),
 };
 const providers = {
   snapshot: () => host.call<ProvidersSnapshot>("providers.snapshot"),
