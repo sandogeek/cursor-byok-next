@@ -347,7 +347,7 @@ impl RegKey {
                     return Ok(decode_reg_sz(&words[..read_words]));
                 }
                 ERROR_FILE_NOT_FOUND => return Ok(None),
-                ERROR_MORE_DATA => continue,
+                ERROR_MORE_DATA => {}
                 ERROR_UNSUPPORTED_TYPE => return Ok(Some("<non-string>".to_owned())),
                 other => return Err(win32_reg_error("read", name, other)),
             }

@@ -37,7 +37,9 @@ const NO_PROXY: &str = "NO_PROXY";
 const NO_PROXY_LOWER: &str = "no_proxy";
 const NODE_USE_SYSTEM_CA: &str = "NODE_USE_SYSTEM_CA";
 const NODE_EXTRA_CA_CERTS: &str = "NODE_EXTRA_CA_CERTS";
+#[cfg(any(test, target_os = "macos"))]
 const TERM_VAR: &str = "TERM";
+#[cfg(any(test, target_os = "macos"))]
 const DEFAULT_TERM: &str = "xterm-256color";
 
 #[cfg(any(test, target_os = "macos"))]
@@ -49,9 +51,9 @@ const SHELL_ENV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8)
 
 #[cfg(target_os = "macos")]
 const MACOS_APP_NAME: &str = "Grok Build BYOK.app";
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 const MACOS_LAUNCHER_NAME: &str = "cursor-byok-launcher";
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 const MACOS_BUNDLE_ID: &str = "dev.cursorbyoknext.cursor-launcher";
 
 #[cfg(windows)]
@@ -951,7 +953,7 @@ fn set_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), test))]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "Unix builds chmod launcher scripts to 0755 and can fail"
