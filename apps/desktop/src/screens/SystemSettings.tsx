@@ -91,13 +91,17 @@ const emptyCalls: CallsSnapshot = {
 const initialModels: ModelsState = {
   defaultContext: "200k",
   autoReviewModel: null,
+  autoReviewReasoningEffort: null,
   commitMessageModel: null,
+  commitMessageReasoningEffort: null,
   askQuestion: defaultAskQuestionSettings,
   subagentMode: "sync",
   hideOfficialModels: false,
 };
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
+const EFFORT_DEFAULT = "__default__";
+const CANONICAL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 type SettingsCategory = "all" | "general" | "models" | "tools" | "cli" | "network" | "about";
 const CATEGORY_ORDER: readonly SettingsCategory[] = ["all", "general", "models", "tools", "cli", "network", "about"];
 
@@ -296,12 +300,48 @@ export function SystemSettings() {
     });
   };
 
+  const effortTitle = (effort: string) => {
+    switch (effort) {
+      case "low":
+      case "medium":
+      case "high":
+      case "xhigh":
+      case "max":
+        return t(`providers.models.settings.effort.${effort}`);
+      default:
+        return effort;
+    }
+  };
+
+  const modelEffortsFor = (modelId: string | null, includeSystemOne: boolean): string[] | null => {
+    if (!modelId) return null;
+    const entry = callableProviderModels(includeSystemOne).find((item) => item.value === modelId);
+    if (!entry || entry.systemOne) return null;
+    return entry.efforts && entry.efforts.length > 0 ? entry.efforts : [...CANONICAL_EFFORTS];
+  };
+
   const chooseAutoReviewModel = (value: string) => {
     const next = value === MODEL_OFF || value === "" ? null : value;
     const saved = modelSettings().autoReviewModel ?? null;
     if (next === saved) return;
+    const savedEffort = modelSettings().autoReviewReasoningEffort ?? null;
+    const allowed = modelEffortsFor(next, true);
+    const shouldClearEffort = Boolean(savedEffort && (!allowed || !allowed.includes(savedEffort)));
     void perform(async () => {
-      models.mutate(await modelsService.setAutoReviewModel(next));
+      let updated = await modelsService.setAutoReviewModel(next);
+      if (shouldClearEffort) {
+        updated = await modelsService.setAutoReviewReasoningEffort(null);
+      }
+      models.mutate(updated);
+    });
+  };
+
+  const chooseAutoReviewEffort = (value: string) => {
+    const next = value === EFFORT_DEFAULT || value === "" ? null : value;
+    const saved = modelSettings().autoReviewReasoningEffort ?? null;
+    if (next === saved) return;
+    void perform(async () => {
+      models.mutate(await modelsService.setAutoReviewReasoningEffort(next));
     });
   };
 
@@ -309,8 +349,24 @@ export function SystemSettings() {
     const next = value === MODEL_OFF || value === "" ? null : value;
     const saved = modelSettings().commitMessageModel ?? null;
     if (next === saved) return;
+    const savedEffort = modelSettings().commitMessageReasoningEffort ?? null;
+    const allowed = modelEffortsFor(next, false);
+    const shouldClearEffort = Boolean(savedEffort && (!allowed || !allowed.includes(savedEffort)));
     void perform(async () => {
-      models.mutate(await modelsService.setCommitMessageModel(next));
+      let updated = await modelsService.setCommitMessageModel(next);
+      if (shouldClearEffort) {
+        updated = await modelsService.setCommitMessageReasoningEffort(null);
+      }
+      models.mutate(updated);
+    });
+  };
+
+  const chooseCommitMessageEffort = (value: string) => {
+    const next = value === EFFORT_DEFAULT || value === "" ? null : value;
+    const saved = modelSettings().commitMessageReasoningEffort ?? null;
+    if (next === saved) return;
+    void perform(async () => {
+      models.mutate(await modelsService.setCommitMessageReasoningEffort(next));
     });
   };
 
@@ -472,6 +528,8 @@ export function SystemSettings() {
         .map((model) => ({
           value: `custom:${provider.id}/${model.id}`,
           title: `${model.displayName} · ${provider.name}`,
+          efforts: model.efforts,
+          systemOne: (model.protocol ?? provider.protocol) === "system-one",
           rank: autoReviewModelRank(provider, model),
         }));
     });
@@ -482,7 +540,7 @@ export function SystemSettings() {
       .map(({ value, title }) => ({ value, title }));
 
   const callableChatModels = () =>
-    callableProviderModels(false).map(({ value, title }) => ({ value, title }));
+    callableProviderModels(false).map(({ value, title, efforts }) => ({ value, title, efforts }));
 
   const callableProviders = () =>
     (providers() ?? emptyProviders).providers
@@ -543,6 +601,53 @@ export function SystemSettings() {
       missingNotice: t("settings.commitMessage.missingNotice"),
       emptyHint: t("settings.commitMessage.emptyHint"),
     });
+
+  const optionalEffortSelect = (
+    modelId: string | null,
+    savedEffort: string | null,
+    includeSystemOne: boolean,
+  ) => {
+    const allowed = modelEffortsFor(modelId, includeSystemOne);
+    if (!allowed) {
+      return {
+        visible: false,
+        value: EFFORT_DEFAULT,
+        items: [] as { value: string; title: string }[],
+      };
+    }
+    const items = [
+      { value: EFFORT_DEFAULT, title: t("settings.reasoningEffort.inlineDefault") },
+      ...allowed.map((effort) => ({
+        value: effort,
+        title: t("settings.reasoningEffort.inlineOption", { level: effortTitle(effort) }),
+      })),
+    ];
+    if (savedEffort && !items.some((item) => item.value === savedEffort)) {
+      items.push({
+        value: savedEffort,
+        title: t("settings.reasoningEffort.inlineOption", { level: effortTitle(savedEffort) }),
+      });
+    }
+    return {
+      visible: true,
+      value: savedEffort ?? EFFORT_DEFAULT,
+      items,
+    };
+  };
+
+  const autoReviewEffortSelect = () =>
+    optionalEffortSelect(
+      modelSettings().autoReviewModel ?? null,
+      modelSettings().autoReviewReasoningEffort ?? null,
+      true,
+    );
+
+  const commitMessageEffortSelect = () =>
+    optionalEffortSelect(
+      modelSettings().commitMessageModel ?? null,
+      modelSettings().commitMessageReasoningEffort ?? null,
+      false,
+    );
 
   const modelIndicator = (
     saved: string | null,
@@ -706,16 +811,33 @@ export function SystemSettings() {
                 status={autoReviewSelect().status.text}
                 statusTone={autoReviewSelect().status.tone}
               >
-                <View class="w-60">
-                  <SelectField
-                    accessibilityLabel={t("settings.autoReview.model")}
-                    testID="settings-auto-review-model"
-                    value={autoReviewSelect().value}
-                    items={autoReviewSelect().items}
-                    muted={autoReviewSelect().value === MODEL_OFF}
-                    disabled={busy() || models.loading()}
-                    onChange={chooseAutoReviewModel}
-                  />
+                <View class="flex-row items-center">
+                  <View class="w-56">
+                    <SelectField
+                      accessibilityLabel={t("settings.autoReview.model")}
+                      testID="settings-auto-review-model"
+                      value={autoReviewSelect().value}
+                      items={autoReviewSelect().items}
+                      muted={autoReviewSelect().value === MODEL_OFF}
+                      disabled={busy() || models.loading()}
+                      joined={autoReviewEffortSelect().visible ? "start" : undefined}
+                      onChange={chooseAutoReviewModel}
+                    />
+                  </View>
+                  <If when={autoReviewEffortSelect().visible}>
+                    <View class="w-32">
+                      <SelectField
+                        accessibilityLabel={t("settings.reasoningEffort.label")}
+                        testID="settings-auto-review-effort"
+                        value={autoReviewEffortSelect().value}
+                        items={autoReviewEffortSelect().items}
+                        muted={autoReviewEffortSelect().value === EFFORT_DEFAULT}
+                        disabled={busy() || models.loading()}
+                        joined="end"
+                        onChange={chooseAutoReviewEffort}
+                      />
+                    </View>
+                  </If>
                 </View>
               </SettingRow>
             </SettingGroup>
@@ -728,16 +850,33 @@ export function SystemSettings() {
                 status={commitMessageSelect().status.text}
                 statusTone={commitMessageSelect().status.tone}
               >
-                <View class="w-60">
-                  <SelectField
-                    accessibilityLabel={t("settings.commitMessage.model")}
-                    testID="settings-commit-message-model"
-                    value={commitMessageSelect().value}
-                    items={commitMessageSelect().items}
-                    muted={commitMessageSelect().value === MODEL_OFF}
-                    disabled={busy() || models.loading()}
-                    onChange={chooseCommitMessageModel}
-                  />
+                <View class="flex-row items-center">
+                  <View class="w-56">
+                    <SelectField
+                      accessibilityLabel={t("settings.commitMessage.model")}
+                      testID="settings-commit-message-model"
+                      value={commitMessageSelect().value}
+                      items={commitMessageSelect().items}
+                      muted={commitMessageSelect().value === MODEL_OFF}
+                      disabled={busy() || models.loading()}
+                      joined={commitMessageEffortSelect().visible ? "start" : undefined}
+                      onChange={chooseCommitMessageModel}
+                    />
+                  </View>
+                  <If when={commitMessageEffortSelect().visible}>
+                    <View class="w-32">
+                      <SelectField
+                        accessibilityLabel={t("settings.reasoningEffort.label")}
+                        testID="settings-commit-message-effort"
+                        value={commitMessageEffortSelect().value}
+                        items={commitMessageEffortSelect().items}
+                        muted={commitMessageEffortSelect().value === EFFORT_DEFAULT}
+                        disabled={busy() || models.loading()}
+                        joined="end"
+                        onChange={chooseCommitMessageEffort}
+                      />
+                    </View>
+                  </If>
                 </View>
               </SettingRow>
             </SettingGroup>

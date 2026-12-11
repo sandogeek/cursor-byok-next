@@ -119,8 +119,12 @@ const models = {
   setDefaultContext: (preset: string) => host.call<ModelsState>("models.setDefaultContext", { preset }),
   setAutoReviewModel: (modelId: string | null) =>
     host.call<ModelsState>("models.setAutoReviewModel", { modelId }),
+  setAutoReviewReasoningEffort: (effort: string | null) =>
+    host.call<ModelsState>("models.setAutoReviewReasoningEffort", { effort }),
   setCommitMessageModel: (modelId: string | null) =>
     host.call<ModelsState>("models.setCommitMessageModel", { modelId }),
+  setCommitMessageReasoningEffort: (effort: string | null) =>
+    host.call<ModelsState>("models.setCommitMessageReasoningEffort", { effort }),
   setAskQuestion: (config: AskQuestionSettings) =>
     host.call<ModelsState>("models.setAskQuestion", { config }),
   setSubagentMode: (mode: SubagentMode) =>

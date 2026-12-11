@@ -75,6 +75,7 @@ pub(super) async fn classify_decision(
             conversation_id: &conversation_id,
             model_id,
             display_name: &catalog_model.display_name,
+            reasoning_effort: None,
             message_count: 1,
             tool_count: 0,
         },

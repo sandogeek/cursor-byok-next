@@ -27,6 +27,8 @@ export interface WebToolsPreferences {
 }
 
 const FOLLOW_TURN_MODEL = "__follow_turn__";
+const EFFORT_DEFAULT = "__default__";
+const CANONICAL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 const SEARCH_PROVIDER_ORDER: SearchProviderKind[] = [
   "byok-model",
@@ -188,6 +190,7 @@ function patchFromState(state: WebToolsState): WebToolsPatch {
       enabled: entry.enabled,
       baseUrl: entry.baseUrl ?? null,
       modelId: entry.modelId ?? null,
+      reasoningEffort: entry.reasoningEffort ?? null,
       grokProtocol: entry.grokProtocol ?? null,
       grokXSearch: entry.grokXSearch,
     })),
@@ -209,6 +212,7 @@ interface SearchProviderDraft {
   clearApiKey: boolean;
   baseUrl: string;
   modelId: string;
+  reasoningEffort: string;
   grokProtocol: GrokSearchProtocol;
   grokXSearch: boolean;
 }
@@ -217,7 +221,7 @@ export function WebToolsSettings(props: {
   state: () => WebToolsState;
   loading: () => boolean;
   busy: () => boolean;
-  callableModels: () => { value: string; title: string }[];
+  callableModels: () => { value: string; title: string; efforts?: string[] | null }[];
   staggerIndex?: number;
   onSave: (patch: WebToolsPatch) => Promise<void>;
 }) {
@@ -260,6 +264,7 @@ export function WebToolsSettings(props: {
           clearApiKey: false,
           baseUrl: entry?.baseUrl ?? "",
           modelId: entry?.modelId ?? "",
+          reasoningEffort: entry?.reasoningEffort ?? "",
           grokProtocol: entry?.grokProtocol ?? "responses",
           grokXSearch: entry?.grokXSearch ?? false,
         };
@@ -351,8 +356,44 @@ export function WebToolsSettings(props: {
 
   const byokModelItems = () => [
     { value: FOLLOW_TURN_MODEL, title: t("settings.webTools.search.byokFollowTurn") },
-    ...props.callableModels(),
+    ...props.callableModels().map(({ value, title }) => ({ value, title })),
   ];
+
+  const byokEffortTitle = (effort: string) => {
+    switch (effort) {
+      case "low":
+      case "medium":
+      case "high":
+      case "xhigh":
+      case "max":
+        return t(`providers.models.settings.effort.${effort}`);
+      default:
+        return effort;
+    }
+  };
+
+  const byokAllowedEfforts = (modelId: string): string[] => {
+    if (!modelId) return [...CANONICAL_EFFORTS];
+    const found = props.callableModels().find((item) => item.value === modelId);
+    return found?.efforts && found.efforts.length > 0 ? found.efforts : [...CANONICAL_EFFORTS];
+  };
+
+  const byokEffortItems = (modelId: string, savedEffort: string) => {
+    const items = [
+      { value: EFFORT_DEFAULT, title: t("settings.reasoningEffort.inlineDefault") },
+      ...byokAllowedEfforts(modelId).map((effort) => ({
+        value: effort,
+        title: t("settings.reasoningEffort.inlineOption", { level: byokEffortTitle(effort) }),
+      })),
+    ];
+    if (savedEffort && !items.some((item) => item.value === savedEffort)) {
+      items.push({
+        value: savedEffort,
+        title: t("settings.reasoningEffort.inlineOption", { level: byokEffortTitle(savedEffort) }),
+      });
+    }
+    return items;
+  };
 
   const saveDialog = () => {
     const current = props.state();
@@ -368,6 +409,7 @@ export function WebToolsSettings(props: {
             : null,
         baseUrl: draft.baseUrl.trim() || null,
         modelId: draft.kind === "byok-model" || draft.kind === "grok" ? (draft.modelId.trim() || null) : null,
+        reasoningEffort: draft.kind === "byok-model" ? (draft.reasoningEffort.trim() || null) : null,
         grokProtocol: draft.kind === "grok" ? draft.grokProtocol : null,
         grokXSearch: draft.kind === "grok" ? draft.grokXSearch : null,
       })),
@@ -532,19 +574,46 @@ export function WebToolsSettings(props: {
                           <If when={item().enabled && item().kind === "byok-model"}>
                             <View class="gap-1.5">
                               <Text class="text-xs text-muted-foreground">{t("settings.webTools.search.byokModelLabel")}</Text>
-                              <SelectField
-                                accessibilityLabel={t("settings.webTools.search.byokModelLabel")}
-                                testID="web-search-byok-model"
-                                value={item().modelId || FOLLOW_TURN_MODEL}
-                                items={byokModelItems()}
-                                muted={!item().modelId}
-                                onChange={(value) =>
-                                  updateProviderDraft(item().kind, (draft) => ({
-                                    ...draft,
-                                    modelId: value === FOLLOW_TURN_MODEL ? "" : value,
-                                  }))
-                                }
-                              />
+                              <View class="flex-row items-center">
+                                <View class="min-w-0 flex-1">
+                                  <SelectField
+                                    accessibilityLabel={t("settings.webTools.search.byokModelLabel")}
+                                    testID="web-search-byok-model"
+                                    value={item().modelId || FOLLOW_TURN_MODEL}
+                                    items={byokModelItems()}
+                                    muted={!item().modelId}
+                                    joined="start"
+                                    onChange={(value) => {
+                                      const nextModelId = value === FOLLOW_TURN_MODEL ? "" : value;
+                                      updateProviderDraft(item().kind, (draft) => {
+                                        const allowed = byokAllowedEfforts(nextModelId);
+                                        const keepEffort = draft.reasoningEffort && allowed.includes(draft.reasoningEffort);
+                                        return {
+                                          ...draft,
+                                          modelId: nextModelId,
+                                          reasoningEffort: keepEffort ? draft.reasoningEffort : "",
+                                        };
+                                      });
+                                    }}
+                                  />
+                                </View>
+                                <View class="w-32">
+                                  <SelectField
+                                    accessibilityLabel={t("settings.reasoningEffort.label")}
+                                    testID="web-search-byok-effort"
+                                    value={item().reasoningEffort || EFFORT_DEFAULT}
+                                    items={byokEffortItems(item().modelId, item().reasoningEffort)}
+                                    muted={!item().reasoningEffort}
+                                    joined="end"
+                                    onChange={(value) =>
+                                      updateProviderDraft(item().kind, (draft) => ({
+                                        ...draft,
+                                        reasoningEffort: value === EFFORT_DEFAULT ? "" : value,
+                                      }))
+                                    }
+                                  />
+                                </View>
+                              </View>
                             </View>
                           </If>
                           <If when={item().enabled && item().kind === "grok"}>

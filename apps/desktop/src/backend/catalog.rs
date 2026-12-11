@@ -332,7 +332,11 @@ struct CatalogState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auto_review_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    auto_review_reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     commit_message_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit_message_reasoning_effort: Option<String>,
     #[serde(default)]
     ask_question: AskQuestionSettings,
     #[serde(default)]
@@ -358,6 +362,14 @@ fn normalize_optional_model(model: Option<String>) -> Option<String> {
     model
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
+}
+
+pub(crate) fn normalize_optional_effort(effort: Option<String>) -> Option<String> {
+    let effort = effort?.trim().to_ascii_lowercase();
+    EFFORTS
+        .iter()
+        .any(|(value, _)| *value == effort)
+        .then_some(effort)
 }
 
 impl CatalogSettings {
@@ -398,7 +410,11 @@ impl CatalogSettings {
             }
         };
         state.auto_review_model = normalize_optional_model(state.auto_review_model);
+        state.auto_review_reasoning_effort =
+            normalize_optional_effort(state.auto_review_reasoning_effort);
         state.commit_message_model = normalize_optional_model(state.commit_message_model);
+        state.commit_message_reasoning_effort =
+            normalize_optional_effort(state.commit_message_reasoning_effort);
         state.ask_question = state.ask_question.normalize();
         let (auto_review_tx, _) = watch::channel(state.auto_review_model.clone());
         let (ask_question_tx, _) = watch::channel(state.ask_question.clone());
@@ -423,10 +439,23 @@ impl CatalogSettings {
         self.state.read().auto_review_model.clone()
     }
 
+    /// Optional reasoning effort override for local Auto-Review classification
+    /// (`"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`), or `None` for the
+    /// provider's default.
+    pub fn auto_review_reasoning_effort(&self) -> Option<String> {
+        self.state.read().auto_review_reasoning_effort.clone()
+    }
+
     /// The configured BYOK model id (`custom:<provider>/<model>`) for local
     /// Git commit message generation, or `None` when disabled.
     pub fn commit_message_model(&self) -> Option<String> {
         self.state.read().commit_message_model.clone()
+    }
+
+    /// Optional reasoning effort override for local Git commit message
+    /// generation, or `None` for the provider's default.
+    pub fn commit_message_reasoning_effort(&self) -> Option<String> {
+        self.state.read().commit_message_reasoning_effort.clone()
     }
 
     /// Live subscription to the selected Auto-Review model id.
@@ -491,6 +520,18 @@ impl CatalogSettings {
         Ok(())
     }
 
+    /// Saves the reasoning effort override for local Auto-Review classification,
+    /// or `None` to omit reasoning parameters and use the provider's default.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_auto_review_reasoning_effort(&self, effort: Option<String>) -> Result<()> {
+        let normalized = normalize_optional_effort(effort);
+        self.update_state(|state| state.auto_review_reasoning_effort = normalized)
+    }
+
     /// Saves the BYOK model used for local Git commit message generation, or
     /// `None` to turn local generation off and forward upstream.
     ///
@@ -501,6 +542,19 @@ impl CatalogSettings {
     pub fn set_commit_message_model(&self, model: Option<String>) -> Result<()> {
         let normalized = normalize_optional_model(model);
         self.update_state(|state| state.commit_message_model = normalized)
+    }
+
+    /// Saves the reasoning effort override for local Git commit message
+    /// generation, or `None` to omit reasoning parameters and use the
+    /// provider's default.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the directory cannot be created, the state cannot be
+    /// serialized, or the file cannot be written.
+    pub fn set_commit_message_reasoning_effort(&self, effort: Option<String>) -> Result<()> {
+        let normalized = normalize_optional_effort(effort);
+        self.update_state(|state| state.commit_message_reasoning_effort = normalized)
     }
 
     /// Saves the `AskQuestion` tool policy and broadcasts it to future local runs.
@@ -1464,6 +1518,49 @@ mod tests {
             .set_commit_message_model(Some("   ".into()))
             .unwrap();
         assert_eq!(settings.commit_message_model(), None);
+    }
+
+    #[test]
+    fn reasoning_effort_settings_persist_normalize_and_reject_unknown() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("catalog.json");
+        let settings = CatalogSettings::at(path.clone());
+        assert_eq!(settings.auto_review_reasoning_effort(), None);
+        assert_eq!(settings.commit_message_reasoning_effort(), None);
+
+        settings
+            .set_auto_review_reasoning_effort(Some("  LOW  ".into()))
+            .unwrap();
+        settings
+            .set_commit_message_reasoning_effort(Some("xhigh".into()))
+            .unwrap();
+        assert_eq!(
+            settings.auto_review_reasoning_effort().as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            settings.commit_message_reasoning_effort().as_deref(),
+            Some("xhigh")
+        );
+
+        let reloaded = CatalogSettings::at(path);
+        assert_eq!(
+            reloaded.auto_review_reasoning_effort().as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            reloaded.commit_message_reasoning_effort().as_deref(),
+            Some("xhigh")
+        );
+
+        settings
+            .set_auto_review_reasoning_effort(Some("bogus".into()))
+            .unwrap();
+        settings
+            .set_commit_message_reasoning_effort(Some("   ".into()))
+            .unwrap();
+        assert_eq!(settings.auto_review_reasoning_effort(), None);
+        assert_eq!(settings.commit_message_reasoning_effort(), None);
     }
 
     #[test]

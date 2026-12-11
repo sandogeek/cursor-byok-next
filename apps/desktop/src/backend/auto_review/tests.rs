@@ -264,6 +264,9 @@ async fn classify_uses_configured_byok_model_for_allow_and_records_call() {
 
     let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
     catalog.set_auto_review_model(Some(model_id)).unwrap();
+    catalog
+        .set_auto_review_reasoning_effort(Some("low".into()))
+        .unwrap();
     let calls = CallStore::at(dir.path().join("calls.db"));
 
     let app = test_router(catalog, providers, calls.clone());
@@ -294,11 +297,16 @@ async fn classify_uses_configured_byok_model_for_allow_and_records_call() {
     let upstream_req = req_rx.await.unwrap();
     assert!(upstream_req.contains(CLASSIFY_TOOL_NAME));
     assert!(upstream_req.contains("git status"));
+    assert!(
+        upstream_req.contains(r#""reasoning_effort":"low""#),
+        "configured reasoning effort must be forwarded: {upstream_req}"
+    );
 
     let snapshot = calls.snapshot(10).await;
     assert_eq!(snapshot.calls.len(), 1);
     assert_eq!(snapshot.calls[0].status, CallStatus::Completed);
     assert_eq!(snapshot.calls[0].conversation_id, "conv-parent");
+    assert_eq!(snapshot.calls[0].reasoning_effort.as_deref(), Some("low"));
 }
 
 #[tokio::test]
@@ -333,6 +341,9 @@ async fn classify_preserves_block_reason_and_proposed_allow_rule() {
 
     let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
     catalog.set_auto_review_model(Some(model_id)).unwrap();
+    catalog
+        .set_auto_review_reasoning_effort(Some("low".into()))
+        .unwrap();
     let calls = CallStore::at(dir.path().join("calls.db"));
 
     let app = test_router(catalog, providers, calls);
@@ -391,6 +402,9 @@ async fn classify_accepts_fenced_json_text_fallback() {
 
     let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
     catalog.set_auto_review_model(Some(model_id)).unwrap();
+    catalog
+        .set_auto_review_reasoning_effort(Some("low".into()))
+        .unwrap();
     let calls = CallStore::at(dir.path().join("calls.db"));
 
     let app = test_router(catalog, providers, calls);

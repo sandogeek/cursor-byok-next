@@ -80,9 +80,15 @@ pub struct ModelsState {
     /// The configured BYOK model id (`custom:<provider>/<model>`) used for
     /// local Auto-Review classification, or `null` when disabled.
     pub auto_review_model: Option<String>,
+    /// Optional reasoning effort override for local Auto-Review classification,
+    /// or `null` for the provider's default.
+    pub auto_review_reasoning_effort: Option<String>,
     /// The configured BYOK model id (`custom:<provider>/<model>`) used for
     /// local Git commit message generation, or `null` when disabled.
     pub commit_message_model: Option<String>,
+    /// Optional reasoning effort override for local Git commit message
+    /// generation, or `null` for the provider's default.
+    pub commit_message_reasoning_effort: Option<String>,
     /// Per-mode enablement and prompt/behavior options for `AskQuestion`.
     pub ask_question: AskQuestionSettings,
     /// Execution mode for `Task` subagents (`sync` or `async`).
@@ -105,7 +111,9 @@ impl Models {
         ModelsState {
             default_context: settings.default_context(),
             auto_review_model: settings.auto_review_model(),
+            auto_review_reasoning_effort: settings.auto_review_reasoning_effort(),
             commit_message_model: settings.commit_message_model(),
+            commit_message_reasoning_effort: settings.commit_message_reasoning_effort(),
             ask_question: settings.ask_question(),
             subagent_mode: settings.subagent_mode(),
             hide_official_models: settings.hide_official_models(),
@@ -119,8 +127,16 @@ impl std::fmt::Debug for Models {
             .field("default_context", &self.settings.default_context())
             .field("auto_review_model", &self.settings.auto_review_model())
             .field(
+                "auto_review_reasoning_effort",
+                &self.settings.auto_review_reasoning_effort(),
+            )
+            .field(
                 "commit_message_model",
                 &self.settings.commit_message_model(),
+            )
+            .field(
+                "commit_message_reasoning_effort",
+                &self.settings.commit_message_reasoning_effort(),
             )
             .field("ask_question", &self.settings.ask_question())
             .field("subagent_mode", &self.settings.subagent_mode())
@@ -179,6 +195,20 @@ impl Models {
         Ok(Self::state_from(&settings))
     }
 
+    /// Sets the reasoning effort override for local Auto-Review classification,
+    /// or `null` for the provider's default.
+    pub async fn set_auto_review_reasoning_effort(
+        this: Instance<Self>,
+        effort: Option<String>,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_auto_review_reasoning_effort(effort))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
+    }
+
     /// Sets the BYOK model used for local Git commit message generation, or
     /// `null` to turn local generation off and forward upstream.
     pub async fn set_commit_message_model(
@@ -188,6 +218,20 @@ impl Models {
         let settings = this.with(|models| Arc::clone(&models.settings));
         let worker = Arc::clone(&settings);
         blocking(move || worker.set_commit_message_model(model_id))
+            .await
+            .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
+        Ok(Self::state_from(&settings))
+    }
+
+    /// Sets the reasoning effort override for local Git commit message
+    /// generation, or `null` for the provider's default.
+    pub async fn set_commit_message_reasoning_effort(
+        this: Instance<Self>,
+        effort: Option<String>,
+    ) -> Result<ModelsState, Error> {
+        let settings = this.with(|models| Arc::clone(&models.settings));
+        let worker = Arc::clone(&settings);
+        blocking(move || worker.set_commit_message_reasoning_effort(effort))
             .await
             .map_err(|error| Error::Runtime(format!("model settings task failed: {error}")))??;
         Ok(Self::state_from(&settings))

@@ -14,7 +14,7 @@ use crate::{
     calls::{CallRecorder, CallStore, NewLlmCall, provider_request_url},
     model::{
         ContentPart, ModelInvocation, ModelLatency, ModelRequest, ModelSpec, NativeWebSearch,
-        ProjectedContent, ProjectedMessage, PromptSpec, Role,
+        ProjectedContent, ProjectedMessage, PromptSpec, Reasoning, Role,
     },
     provider::ModelEvent,
     providers::ProviderStore,
@@ -40,6 +40,7 @@ pub(crate) async fn run_byok_model_search(
     providers: &ProviderStore,
     calls: &CallStore,
     configured_model_id: Option<&str>,
+    reasoning_effort: Option<&str>,
     turn_model_id: &str,
     search_term: &str,
     explanation: Option<&str>,
@@ -57,6 +58,12 @@ pub(crate) async fn run_byok_model_search(
 
     let mut model = ModelSpec::new(&model_id);
     model.display_name = Some(catalog_model.display_name.clone());
+    model.reasoning = reasoning_effort
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+        .map_or(Reasoning::Off, |effort| {
+            Reasoning::Effort(effort.to_owned())
+        });
 
     let invocation = ModelInvocation {
         call_id: format!("web-search-{}", uuid::Uuid::new_v4()),

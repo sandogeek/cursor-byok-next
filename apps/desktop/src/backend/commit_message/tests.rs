@@ -149,6 +149,9 @@ async fn generate_uses_configured_byok_model_strips_fences_and_records_call() {
 
     let catalog = Arc::new(CatalogSettings::at(dir.path().join("catalog.json")));
     catalog.set_commit_message_model(Some(model_id)).unwrap();
+    catalog
+        .set_commit_message_reasoning_effort(Some("medium".into()))
+        .unwrap();
     let calls = CallStore::at(dir.path().join("calls.db"));
 
     let app = test_router(catalog, providers, calls.clone(), CursorProxy::default());
@@ -180,11 +183,19 @@ async fn generate_uses_configured_byok_model_strips_fences_and_records_call() {
     assert!(upstream_req.contains("feat: commit 8"));
     assert!(!upstream_req.contains("feat: commit 9"));
     assert!(upstream_req.contains("fn hello()"));
+    assert!(
+        upstream_req.contains(r#""reasoning_effort":"medium""#),
+        "configured reasoning effort must be forwarded: {upstream_req}"
+    );
 
     let snapshot = calls.snapshot(10).await;
     assert_eq!(snapshot.calls.len(), 1);
     assert_eq!(snapshot.calls[0].status, CallStatus::Completed);
     assert_eq!(snapshot.calls[0].run_id, "commit-message");
+    assert_eq!(
+        snapshot.calls[0].reasoning_effort.as_deref(),
+        Some("medium")
+    );
 }
 
 #[tokio::test]

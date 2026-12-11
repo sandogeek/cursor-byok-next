@@ -181,7 +181,9 @@ function options(
   let models: ModelsState = {
     defaultContext: "200k",
     autoReviewModel: null,
+    autoReviewReasoningEffort: null,
     commitMessageModel: null,
+    commitMessageReasoningEffort: null,
     askQuestion: {
       enabledModes: ["agent", "plan"],
       antiToolDescription: true,
@@ -342,9 +344,19 @@ function options(
           models = { ...models, autoReviewModel: modelId };
           return models;
         },
+        "models.setAutoReviewReasoningEffort": ({ effort }: { effort: string | null }) => {
+          calls.push(`auto-review-effort:${effort ?? "default"}`);
+          models = { ...models, autoReviewReasoningEffort: effort };
+          return models;
+        },
         "models.setCommitMessageModel": ({ modelId }: { modelId: string | null }) => {
           calls.push(`commit-message:${modelId ?? "off"}`);
           models = { ...models, commitMessageModel: modelId };
+          return models;
+        },
+        "models.setCommitMessageReasoningEffort": ({ effort }: { effort: string | null }) => {
+          calls.push(`commit-message-effort:${effort ?? "default"}`);
+          models = { ...models, commitMessageReasoningEffort: effort };
           return models;
         },
         "models.setAskQuestion": ({ config }: { config: AskQuestionSettings }) => {
@@ -387,6 +399,7 @@ function options(
                 maskedApiKey: incoming.apiKey ? maskTestSecret(incoming.apiKey) : nextHasKey ? existing.maskedApiKey : "",
                 baseUrl: incoming.baseUrl ?? null,
                 modelId: incoming.modelId ?? null,
+                reasoningEffort: incoming.reasoningEffort ?? null,
                 grokProtocol: incoming.grokProtocol ?? existing.grokProtocol ?? null,
                 grokXSearch: incoming.grokXSearch ?? existing.grokXSearch,
               };
@@ -2964,6 +2977,100 @@ test("System One 决策模型仅出现在 Auto-Review 选择器，不进入联�
   expect(calls).toEqual([
     "auto-review:custom:openrouter/perplexity/pplx-decider-flash-v1.3:free",
   ]);
+});
+
+test("系统设置页支持为 Auto-Review、Commit Message 与 BYOK 联网搜索设置思考强度", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "acme",
+      name: "acme",
+      kind: "custom",
+      baseUrl: "https://acme.test/v1",
+      host: "acme.test",
+      protocol: "openai-responses",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "gpt-5",
+          displayName: "GPT-5",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: ["low", "high"],
+          fast: false,
+          callIdPolicy: "preserve",
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+        {
+          id: "decider",
+          displayName: "Decider",
+          protocol: "system-one",
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          callIdPolicy: "preserve",
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+  const setup = options(ready, calls, undefined, seed);
+  let lastByokEffort: string | null | undefined;
+  const origWebToolsUpdate = setup.host.handlers["webTools.update"];
+  setup.host.handlers["webTools.update"] = (args: { patch: WebToolsPatch }) => {
+    lastByokEffort = args.patch.searchProviders.find((p) => p.kind === "byok-model")?.reasoningEffort;
+    return origWebToolsUpdate(args);
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.texts().includes("Auto-Review"));
+
+  // Auto-Review: 选择对话模型后显示思考强度下拉，按模型 efforts 过滤
+  await app.press("id:settings-auto-review-model");
+  await app.press("GPT-5 · acme");
+  await app.press("id:settings-auto-review-effort");
+  expect(app.texts()).toContain("思考：低");
+  expect(app.texts()).toContain("思考：高");
+  expect(app.texts()).not.toContain("思考：中");
+  await app.press("思考：低");
+  expect(calls).toEqual(["auto-review:custom:acme/gpt-5", "auto-review-effort:low"]);
+
+  // 切换到 system-one 决策模型后清空思考强度
+  await app.press("id:settings-auto-review-model");
+  await app.press("Decider · acme");
+  expect(calls).toEqual([
+    "auto-review:custom:acme/gpt-5",
+    "auto-review-effort:low",
+    "auto-review:custom:acme/decider",
+    "auto-review-effort:default",
+  ]);
+
+  // Commit Message: 选择模型并设置思考强度
+  await app.press("id:settings-commit-message-model");
+  await app.press("GPT-5 · acme");
+  await app.press("id:settings-commit-message-effort");
+  await app.press("思考：高");
+  expect(calls).toContain("commit-message-effort:high");
+
+  // 联网搜索 BYOK 模型：设置思考强度并保存
+  await app.press("id:settings-web-search-configure");
+  await app.waitUntil(() => app.texts().includes("配置联网工具"));
+  await app.press("id:web-search-provider-byok-model");
+  await app.press("id:web-search-byok-effort");
+  await app.press("思考：低");
+  await app.press("保存");
+  expect(lastByokEffort).toBe("low");
 });
 
 test("Auto-Review 下拉列表优先排列分类器模型与 Flash 模型", async () => {

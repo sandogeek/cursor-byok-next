@@ -32,7 +32,9 @@ export interface ModelPreferences {
   snapshot(): Promise<ModelsState>;
   setDefaultContext(preset: ContextPreset): Promise<ModelsState>;
   setAutoReviewModel(modelId: string | null): Promise<ModelsState>;
+  setAutoReviewReasoningEffort(effort: string | null): Promise<ModelsState>;
   setCommitMessageModel(modelId: string | null): Promise<ModelsState>;
+  setCommitMessageReasoningEffort(effort: string | null): Promise<ModelsState>;
   setAskQuestion(config: AskQuestionConfig): Promise<ModelsState>;
   setSubagentMode(mode: SubagentMode): Promise<ModelsState>;
   setHideOfficialModels(hide: boolean): Promise<ModelsState>;

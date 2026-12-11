@@ -26,6 +26,8 @@ export function SelectField(props: {
   muted?: boolean;
   /** A tighter control height for dense settings rows; keeps sibling row controls aligned. */
   dense?: boolean;
+  /** Fuses adjacent triggers into one segmented control bar (removes inner radius and double border). */
+  joined?: "start" | "end";
   onChange: (value: string) => void;
 }) {
   const title = () => props.items.find((item) => item.value === props.value)?.title ?? props.value;
@@ -84,7 +86,14 @@ export function SelectField(props: {
     if (openTick() > 0 && index >= 0 && index < 8) {
       playPopupItemStagger(reveal, index);
     }
-    return (
+    const shapeClass = () =>
+    props.joined === "start"
+      ? "rounded-l-(--radius) rounded-r-none border"
+      : props.joined === "end"
+        ? "rounded-r-(--radius) rounded-l-none border border-l-0"
+        : "rounded-(--radius) border";
+
+  return (
       <View class="w-full min-w-0 flex-1 flex-row items-center justify-between gap-2.5" style={reveal.style}>
         <Text class="min-w-0 flex-1 truncate text-xs text-popover-foreground group-selected:font-medium group-selected:text-primary">
           {entry.title}
@@ -95,6 +104,13 @@ export function SelectField(props: {
       </View>
     );
   };
+
+  const shapeClass = () =>
+    props.joined === "start"
+      ? "rounded-l-(--radius) rounded-r-none border"
+      : props.joined === "end"
+        ? "rounded-r-(--radius) rounded-l-none border border-l-0"
+        : "rounded-(--radius) border";
 
   return (
     <View class="min-w-0 w-full gap-1.5">
@@ -120,7 +136,7 @@ export function SelectField(props: {
         onChange={({ value }) => props.onChange(value ?? "")}
         trigger={
           <View
-            class={`group ${props.dense ? "min-h-7 py-0" : "min-h-8"} w-full min-w-0 flex-row items-center gap-2 overflow-hidden rounded-(--radius) border pl-3 pr-1.5 text-foreground shadow-sm ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
+            class={`group ${props.dense ? "min-h-7 py-0" : "min-h-8"} w-full min-w-0 flex-row items-center gap-2 overflow-hidden ${shapeClass()} pl-3 pr-1.5 text-foreground shadow-sm ${colorMotion} focus-visible:ring-2 focus-visible:ring-ring ${
               props.disabled
                 ? "border-border/70 bg-muted/40 opacity-50"
                 : open()

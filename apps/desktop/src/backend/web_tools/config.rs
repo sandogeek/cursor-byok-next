@@ -129,6 +129,10 @@ pub(crate) struct SearchProviderConfig {
     /// For `Grok`: optional model name override (defaults to `grok-4-1-fast`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    /// For `ByokModel`: optional reasoning effort override (`"low"`, `"medium"`,
+    /// `"high"`, `"xhigh"`, `"max"`); `None` omits reasoning fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grok_protocol: Option<GrokSearchProtocol>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -143,6 +147,7 @@ impl SearchProviderConfig {
             api_key: String::new(),
             base_url: None,
             model_id: None,
+            reasoning_effort: None,
             grok_protocol: (kind == SearchProviderKind::Grok)
                 .then_some(GrokSearchProtocol::Responses),
             grok_x_search: false,
@@ -241,6 +246,7 @@ pub struct SearchProviderView {
     pub masked_api_key: String,
     pub base_url: Option<String>,
     pub model_id: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub grok_protocol: Option<GrokSearchProtocol>,
     pub grok_x_search: bool,
 }
@@ -277,6 +283,7 @@ pub struct SearchProviderPatch {
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub model_id: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub grok_protocol: Option<GrokSearchProtocol>,
     pub grok_x_search: Option<bool>,
 }
@@ -395,6 +402,13 @@ impl WebToolsSettings {
                     api_key,
                     base_url: normalize_optional(entry.base_url.as_deref()),
                     model_id: normalize_optional(entry.model_id.as_deref()),
+                    reasoning_effort: if kind == SearchProviderKind::ByokModel {
+                        crate::backend::catalog::normalize_optional_effort(
+                            entry.reasoning_effort.clone(),
+                        )
+                    } else {
+                        None
+                    },
                     grok_protocol,
                     grok_x_search,
                 });
@@ -503,6 +517,11 @@ fn normalize_config(mut config: WebToolsConfig) -> WebToolsConfig {
             },
             base_url: normalize_optional(found.base_url.as_deref()),
             model_id: normalize_optional(found.model_id.as_deref()),
+            reasoning_effort: if kind == SearchProviderKind::ByokModel {
+                crate::backend::catalog::normalize_optional_effort(found.reasoning_effort)
+            } else {
+                None
+            },
             grok_protocol,
             grok_x_search,
         });
@@ -546,6 +565,7 @@ fn view_from_config(config: &WebToolsConfig) -> WebToolsState {
                 masked_api_key: mask_secret(&entry.api_key),
                 base_url: entry.base_url.clone(),
                 model_id: entry.model_id.clone(),
+                reasoning_effort: entry.reasoning_effort.clone(),
                 grok_protocol: entry.grok_protocol,
                 grok_x_search: entry.grok_x_search,
             })

@@ -134,7 +134,14 @@ pub(super) async fn generate(
         )));
     };
 
-    let invocation = build_invocation(&model_id, &catalog_model, &decoded, &diffs);
+    let reasoning_effort = catalog.commit_message_reasoning_effort();
+    let invocation = build_invocation(
+        &model_id,
+        &catalog_model,
+        reasoning_effort.as_deref(),
+        &decoded,
+        &diffs,
+    );
     let commit_message = execute_generation(&providers, &calls, invocation).await?;
 
     Ok(super::proto_response(&WriteGitCommitMessageResponse {
@@ -145,6 +152,7 @@ pub(super) async fn generate(
 fn build_invocation(
     model_id: &str,
     catalog_model: &CatalogModel,
+    reasoning_effort: Option<&str>,
     request: &WriteGitCommitMessageRequest,
     diffs: &[&str],
 ) -> ModelInvocation {
@@ -156,7 +164,12 @@ fn build_invocation(
     );
     let mut model = ModelSpec::new(model_id);
     model.display_name = Some(catalog_model.display_name.clone());
-    model.reasoning = Reasoning::Off;
+    model.reasoning = reasoning_effort
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+        .map_or(Reasoning::Off, |effort| {
+            Reasoning::Effort(effort.to_owned())
+        });
 
     ModelInvocation {
         call_id: format!("commit-message-{}", uuid::Uuid::new_v4()),
@@ -392,7 +405,7 @@ async fn start_recorder(calls: &CallStore, invocation: &ModelInvocation) -> Call
             request_url: request_url.url,
             model_id: request_url.model,
             display_name,
-            reasoning_effort: None,
+            reasoning_effort: request.model.reasoning.effort().map(str::to_owned),
             fast: false,
             message_count: request.history.len(),
             tool_count: 0,

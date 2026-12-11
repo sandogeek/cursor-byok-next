@@ -118,6 +118,7 @@ async fn run_single_provider(
                 ctx.providers,
                 ctx.calls,
                 provider.model_id.as_deref(),
+                provider.reasoning_effort.as_deref(),
                 ctx.turn_model_id,
                 search_term,
                 ctx.explanation,

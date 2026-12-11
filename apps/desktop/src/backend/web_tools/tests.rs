@@ -144,6 +144,7 @@ fn settings_persist_and_preserve_masked_secrets_when_patch_is_none() {
                 api_key: Some("tvly-1234567890abcd".into()),
                 base_url: None,
                 model_id: None,
+                reasoning_effort: None,
                 grok_protocol: None,
                 grok_x_search: None,
             }],
@@ -178,6 +179,7 @@ fn settings_persist_and_preserve_masked_secrets_when_patch_is_none() {
                 api_key: None,
                 base_url: None,
                 model_id: None,
+                reasoning_effort: None,
                 grok_protocol: None,
                 grok_x_search: None,
             }],
@@ -256,6 +258,7 @@ fn provider_patch(kind: SearchProviderKind) -> SearchProviderPatch {
         api_key: None,
         base_url: None,
         model_id: None,
+        reasoning_effort: None,
         grok_protocol: None,
         grok_x_search: None,
     }
@@ -311,6 +314,7 @@ async fn run_web_search_executes_byok_model_with_native_search_and_citations() {
             search_providers: vec![
                 SearchProviderPatch {
                     enabled: true,
+                    reasoning_effort: Some("low".into()),
                     ..provider_patch(SearchProviderKind::ByokModel)
                 },
                 provider_patch(SearchProviderKind::Duckduckgo),
@@ -358,6 +362,10 @@ async fn run_web_search_executes_byok_model_with_native_search_and_citations() {
     assert!(
         captured_http_req.contains(r#""type":"web_search""#),
         "native web_search tool must be sent to Responses API: {captured_http_req}"
+    );
+    assert!(
+        captured_http_req.contains(r#""effort":"low""#),
+        "configured reasoning effort must be sent to Responses API: {captured_http_req}"
     );
 }
 
@@ -412,6 +420,7 @@ fn settings_persist_andi_and_grok_fields() {
                     api_key: Some("andi-key-123456".into()),
                     base_url: Some("https://andi.example/".into()),
                     model_id: None,
+                    reasoning_effort: None,
                     grok_protocol: None,
                     grok_x_search: None,
                 },
@@ -421,6 +430,7 @@ fn settings_persist_andi_and_grok_fields() {
                     api_key: Some("xai-secret-9876".into()),
                     base_url: Some("http://127.0.0.1:8000/v1".into()),
                     model_id: Some("grok-4-fast".into()),
+                    reasoning_effort: None,
                     grok_protocol: Some(GrokSearchProtocol::ChatCompletions),
                     grok_x_search: Some(true),
                 },
@@ -480,6 +490,7 @@ fn settings_persist_andi_and_grok_fields() {
         api_key: String::new(),
         base_url: None,
         model_id: None,
+        reasoning_effort: None,
         grok_protocol: Some(GrokSearchProtocol::Responses),
         grok_x_search: false,
     };

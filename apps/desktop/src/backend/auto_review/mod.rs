@@ -138,6 +138,7 @@ pub(super) struct CallMetadata<'a> {
     pub conversation_id: &'a str,
     pub model_id: &'a str,
     pub display_name: &'a str,
+    pub reasoning_effort: Option<&'a str>,
     pub message_count: usize,
     pub tool_count: usize,
 }
@@ -198,9 +199,11 @@ pub(super) async fn classify(
         | ProtocolKind::OpenAiResponses
         | ProtocolKind::Anthropic
         | ProtocolKind::Gemini => {
+            let reasoning_effort = catalog.auto_review_reasoning_effort();
             let invocation = build_invocation(
                 &model_id,
                 &catalog_model,
+                reasoning_effort.as_deref(),
                 args,
                 target,
                 &decoded.workspace_paths,
@@ -526,6 +529,7 @@ pub(super) fn bound_invoked_files(
 fn build_invocation(
     model_id: &str,
     catalog_model: &CatalogModel,
+    reasoning_effort: Option<&str>,
     args: &agent::SmartModeClassifierArgs,
     target: &SmartModeRiskTarget,
     workspace_paths: &[String],
@@ -540,7 +544,12 @@ fn build_invocation(
     );
     let mut model = ModelSpec::new(model_id);
     model.display_name = Some(catalog_model.display_name.clone());
-    model.reasoning = Reasoning::Off;
+    model.reasoning = reasoning_effort
+        .map(str::trim)
+        .filter(|effort| !effort.is_empty())
+        .map_or(Reasoning::Off, |effort| {
+            Reasoning::Effort(effort.to_owned())
+        });
 
     let (run_id, conversation_id) = classifier_run_ids(args);
 
@@ -693,6 +702,7 @@ async fn start_recorder(calls: &CallStore, invocation: &ModelInvocation) -> Call
             conversation_id: &invocation.conversation_id,
             model_id: &invocation.request.model.model_id,
             display_name,
+            reasoning_effort: invocation.request.model.reasoning.effort(),
             message_count: invocation.request.history.len(),
             tool_count: invocation.request.prompt.tools.len(),
         },
@@ -721,7 +731,7 @@ pub(super) async fn start_call_recorder(calls: &CallStore, meta: CallMetadata<'_
             request_url: request_url.url,
             model_id: request_url.model,
             display_name,
-            reasoning_effort: None,
+            reasoning_effort: meta.reasoning_effort.map(str::to_owned),
             fast: false,
             message_count: meta.message_count,
             tool_count: meta.tool_count,
