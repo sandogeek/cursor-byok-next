@@ -9,6 +9,8 @@
 （`/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/build-info.json`）。
 下文 `daemon.cjs` 指 `extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs`，`workbench` 指 `out/vs/workbench/workbench.desktop.main.js`。
 
+> 3.33.23 起 harness 改由模块下发（`~/.grok/agent-host-daemon/current` + `build-info.json` 的 `agentHarnessCdnUrl`），app 内 `daemon.cjs` 只是兜底副本；三种发行形态（IDE daemon / JS `agent-cli` / 原生 `grok` CLI）的进程、socket 与加载链见 [`cursor-agent-cli-and-host.md`](cursor-agent-cli-and-host.md)。
+
 ## 结论
 
 1. Cursor 3.30 的 agent turn 有**两条互斥的 loop**，由 agent-host 的 turn router 选定：
