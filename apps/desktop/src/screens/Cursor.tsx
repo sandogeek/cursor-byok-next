@@ -288,11 +288,11 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       <Surface variant="sidebar" class="w-60 shrink-0 flex-col self-stretch pt-[env(safe-area-inset-top)]">
         {/* The system title bar is hidden: macOS's traffic lights float over the
             sidebar's top left, so the strip keeps their height free and drags
-            the window as the bar it replaced did. Windows' and GTK's window
-            buttons sit at the top right instead, so both panes reserve that
-            strip across the top for dragging and keep the page header cleanly
-            below the native caption controls. */}
-        <If when={platform.os === "macos" || titleBar().right > 0}>
+            the window as the bar it replaced did. Linux reserves the equivalent
+            strip for its native caption controls. Windows content starts at the
+            top edge; its native controls overlay the top right, which stays
+            free of UI. */}
+        <If when={platform.os === "macos" || (platform.os === "linux" && titleBar().right > 0)}>
           <View class="shrink-0" style={{ height: titleBar().height }} desktop={{ windowDrag: true }} />
         </If>
         <Scroll class="min-h-0 flex-1" contentClass="py-1.5 pl-1.5 pr-3">
@@ -351,12 +351,12 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       </Surface>
 
       <View class="min-w-0 flex-1 pt-[env(safe-area-inset-top)]">
-        <If when={titleBar().right > 0}>
+        <If when={platform.os === "linux" && titleBar().right > 0}>
           <View class="shrink-0" style={{ height: titleBar().height }} desktop={{ windowDrag: true }} />
         </If>
         <View
-          class={`flex-row items-center justify-between gap-4 px-5 pb-3 ${titleBar().right > 0 ? "min-h-11 pt-1" : "min-h-14 pt-3.5"}`}
-          desktop={{ windowDrag: titleBar().right === 0 }}
+          class={`flex-row items-center justify-between gap-4 px-5 pb-3 ${platform.os === "linux" && titleBar().right > 0 ? "min-h-11 pt-1" : "min-h-14 pt-3.5"}`}
+          desktop={{ windowDrag: platform.os === "windows" || titleBar().right === 0 }}
         >
           <View style={titleMotion.style}>
             <Text role="header" class={`text-xl text-foreground ${headingWeightClass()}`}>{title()}</Text>

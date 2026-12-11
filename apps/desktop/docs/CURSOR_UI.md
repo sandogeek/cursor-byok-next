@@ -44,7 +44,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 | 主题 | 上游 | nsh 版 | 原因 |
 |---|---|---|---|
 | 应用壳 | 浮动卡片侧栏（距窗口左/底 8px）+ 独立浮动操作条 | 侧栏贴紧窗口左缘并顶底拉满，右侧细线分隔；操作条仍浮动 | 根布局 `p-4` 把导航从左缘推开 16pt；贴边侧栏符合桌面 sidebar workspace，不再用外层 padding 冒充浮动卡片 |
-| 窗口 chrome | Tauri `titleBarStyle: Overlay` + `hidden_title`，网页内容画到窗口顶边，交通灯浮在内容上 | `nsh.json` 的 `"window": { "titleBar": { "style": "hidden" } }`；macOS 侧栏顶部留 `titleBar().height` 的空白带（`windowDrag`），页头右侧留 `titleBar().right`（Windows / GTK 的按钮） | 与上游同一形态：系统不画标题栏，应用内容顶到窗口边缘；用启动默认值而不是挂载后再 `set`，避免首帧前闪一条系统标题栏 |
+| 窗口 chrome | Tauri `titleBarStyle: Overlay` + `hidden_title`，网页内容画到窗口顶边，交通灯浮在内容上 | `nsh.json` 的 `"window": { "titleBar": { "style": "hidden" } }`；macOS 侧栏顶部留 `titleBar().height` 的空白带（`windowDrag`），Linux 为右上角原生按钮保留顶部空白带；Windows 不预留整条顶部空间，右上角系统按钮覆盖区不放 UI | 与上游同一形态：系统不画标题栏，应用内容顶到窗口边缘；用启动默认值而不是挂载后再 `set`，避免首帧前闪一条系统标题栏 |
 | 窗口默认尺寸 | 上游 Tauri 窗口为 `1200×800` | `nsh.json` 的 `"window"."defaultSize"` = `1100×760` | 设置页内容上限 `820pt`，加侧栏 240 与左右各 20pt 内边距正好 1100：默认窗口铺满内容、右侧不再留一条空带；最小尺寸仍为 `960×640` |
 | 窗口最小尺寸 | 上游 Tauri 未设最小尺寸，可缩到只剩侧栏 | `nsh.json` 的 `"window"."minSize"` = `960×640`（不在 TSX 里 `set`）；固定高度的弹层按窗口高度的 88% 封顶 | 侧栏 240 之外仍留 720 给页面；860 宽的供应商详情刚好落在弹层的 90% 宽度上限内；640 高窗口下固定弹层上限 563pt、上下各留约 38pt，最高的配置图片生成约 582pt、上下各留约 29pt |
 | 弹窗高度与滚动 | 各弹窗高度随内容撑开，超长时由浏览器裁剪 | `xl` / `sheet` 固定 720pt（`max-h-[88%]`）；`lg` + `scroll` 外框随内容收缩，只给正文 450pt 上限；页头 16pt、页脚 12pt 内边距，列间距 12pt | NSH 的弹层会把外框截到窗口上限、但子节点仍按内容高度排版，纯靠内容撑高的长表单（配置图片生成）会把保存 / 取消推出下边框；固定外框又会让短内容模式（复用已有供应商）留下一大块按钮专属空带。因此 `scroll` 只约束正文：450pt + 页头页脚仍在 640pt 最小窗口内，按钮紧跟最后一行 |
@@ -69,7 +69,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 4. 状态刷新失败不覆盖最后可用状态，不用假数据填空。
 5. 证书命令只在弹窗里复制，绝不执行。
 6. 不接触模型配置、数据库、后端地址；不扩大本步移植范围。
-7. **窗口 chrome、默认尺寸与最小尺寸由启动默认值决定，不由首帧后的 `set` 决定。** `nsh.json` 的 `"window"."titleBar"` 是隐藏标题栏的唯一声明处，`"window"."defaultSize"` 是启动尺寸的唯一声明处，`"window"."minSize"` 是窗口最小尺寸的唯一声明处；应用只负责给系统窗口按钮留位置（macOS 侧栏顶部 `titleBar().height`，页头右侧 `titleBar().right`），并在这些空白带里 `windowDrag`。不新增第二个开关，不在 TSX 里再 `currentWindow().set({ titleBar })` / `set({ minSize })`。
+7. **窗口 chrome、默认尺寸与最小尺寸由启动默认值决定，不由首帧后的 `set` 决定。** `nsh.json` 的 `"window"."titleBar"` 是隐藏标题栏的唯一声明处，`"window"."defaultSize"` 是启动尺寸的唯一声明处，`"window"."minSize"` 是窗口最小尺寸的唯一声明处；macOS 侧栏顶部按 `titleBar().height` 给交通灯留位置，Linux 按 `titleBar().right` 保留原生按钮的顶部空白带，并在这些空白带里 `windowDrag`。Windows 不预留整条顶部空间，页头空白处可拖动窗口，右上角系统按钮覆盖区不得放 UI。不新增第二个开关，不在 TSX 里再 `currentWindow().set({ titleBar })` / `set({ minSize })`。
 
 ## 验证
 
@@ -83,7 +83,7 @@ Cursor-BYOK-Next/apps/desktop/src/            Cursor-BYOK-Next/apps/desktop/
 
 - 圆角：贴边侧栏无外圆角；门禁与弹窗为大圆角，按钮与代码块为控制级圆角，状态标签为胶囊；嵌套表面边界一致。
 - 字体：页面标题 / 正文 / 辅助 / 代码四类角色，等宽字体只用于代理地址和命令；状态不靠字号单独表达。
-- 间距：侧栏贴紧窗口左缘，内侧仍为 6pt；主区 16pt 内边距；导航行、状态标签和刷新共享中线。隐藏标题栏后，macOS 的侧栏顶部先空出 `titleBar().height`，页头右侧再空出 `titleBar().right`，导航与操作条不会压到系统窗口按钮。
+- 间距：侧栏贴紧窗口左缘，内侧仍为 6pt；主区 16pt 内边距；导航行、状态标签和刷新共享中线。隐藏标题栏后，macOS 的侧栏顶部先空出 `titleBar().height`，Linux 为右上角原生按钮保留顶部空白带；Windows 页头直接贴到内容顶边，不在右上角系统按钮覆盖区安排 UI。
 - 对齐：侧栏贴窗口左/顶/底边，与主区共享顶安全区；操作栏与标题共享中线，内容区为唯一滚动所有者，虚线边界贴合主区。
 - 颜色：展示代码不含原始颜色或调色板类；明暗截图中前景、辅助文本、按钮和代码块可辨识，成功 / 警告同时有文字。
 - hover / pressed / focus：控件具有语义按钮或开关、原生 focus-visible ring、颜色过渡与按压反馈；禁用项无操作反馈。
