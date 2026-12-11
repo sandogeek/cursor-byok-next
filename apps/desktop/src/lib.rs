@@ -45,8 +45,8 @@ use self::calls::{CallStore, PayloadStorage};
 pub use self::desktop::{AppAppearance, WindowPresence};
 pub use self::fonts::InterfaceFont;
 use self::harness::{
-    CaState as HarnessCa, CursorHarness, Error as HarnessError, HarnessPaths, HarnessStatus,
-    IntegrationState as HarnessIntegration,
+    CaState as HarnessCa, CursorHarness, Error as HarnessError, GrokCliStatus, HarnessPaths,
+    HarnessStatus, IntegrationState as HarnessIntegration,
 };
 pub use self::loop_service::{
     AskQuestionGuidance, AskQuestionMode, AskQuestionSettings, SubagentMode,
@@ -629,6 +629,33 @@ impl From<HarnessIntegration> for IntegrationState {
     }
 }
 
+/// Native `grok` / `cursor-agent` CLI shell wrapper state.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct GrokCliState {
+    /// Whether this platform supports installing a managed shell wrapper.
+    pub supported: bool,
+    /// Whether the managed wrapper script and shell rc block are installed.
+    pub installed: bool,
+    /// Target shell rc path (e.g. `~/.zshrc`), when supported.
+    pub rc_path: Option<String>,
+    /// Copyable `source` command (when installed) or one-shot env prefix.
+    pub command: String,
+    /// Whether `~/.grok/config.toml` defines a direct `base_url` override.
+    pub direct_override: bool,
+}
+
+impl From<GrokCliStatus> for GrokCliState {
+    fn from(value: GrokCliStatus) -> Self {
+        Self {
+            supported: value.supported,
+            installed: value.installed,
+            rc_path: value.rc_path,
+            command: value.command,
+            direct_override: value.direct_override,
+        }
+    }
+}
+
 impl From<HarnessStatus> for HarnessState {
     fn from(value: HarnessStatus) -> Self {
         Self {
@@ -641,6 +668,7 @@ impl From<HarnessStatus> for HarnessState {
             preferred_proxy_port: value.preferred_proxy_port,
             data_dir: value.data_dir,
             ca_install_command: value.ca_install_command,
+            grok_cli: value.grok_cli.into(),
         }
     }
 }
@@ -667,6 +695,8 @@ pub struct HarnessState {
     pub data_dir: String,
     /// The command that trusts the CA; the app cannot run it (it needs sudo).
     pub ca_install_command: Option<String>,
+    /// Native `grok` / `cursor-agent` CLI shell wrapper state.
+    pub grok_cli: GrokCliState,
 }
 
 /// Cursor takeover: points Cursor at the local proxy, signs the certificates it
@@ -768,6 +798,21 @@ impl Harness {
     ) -> Result<HarnessState, HarnessError> {
         this.with(|harness| Arc::clone(&harness.inner))
             .set_preferred_port(port)
+            .await
+            .map(Into::into)
+    }
+
+    /// Installs or removes the managed shell wrapper for the native `grok` CLI.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the switch maps 1:1 to a TSX boolean; an enum would only move the translation to the screen"
+    )]
+    pub async fn set_grok_cli_enabled(
+        this: Instance<Self>,
+        enabled: bool,
+    ) -> Result<HarnessState, HarnessError> {
+        this.with(|harness| Arc::clone(&harness.inner))
+            .set_grok_cli(enabled.into())
             .await
             .map(Into::into)
     }

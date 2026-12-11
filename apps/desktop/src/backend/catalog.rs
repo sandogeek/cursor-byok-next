@@ -38,171 +38,231 @@ const NAMED_MODEL_SECTION: i32 = 1;
 /// Vendor id Cursor reserves for user-provided models.
 const VENDOR_ID_BYOK: i32 = 6;
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AvailableModelsAddition {
     #[prost(string, repeated, tag = "1")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     model_names: Vec<String>,
     #[prost(message, repeated, tag = "2")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     models: Vec<AvailableModel>,
     /// Cursor keeps Auto (the routed-model view) unless this is true. Only set
     /// when the picker is local-only; merging it into an official reply would
     /// hide Auto even while official models are still listed.
     #[prost(bool, tag = "11")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     use_model_parameters: bool,
     #[prost(message, optional, tag = "15")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     display_configuration: Option<ModelPickerDisplayConfiguration>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelPickerDisplayConfiguration {
     #[prost(message, optional, tag = "1")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     routed_model_view_config: Option<RoutedModelViewConfig>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RoutedModelViewConfig {
     #[prost(bool, optional, tag = "5")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     hide_routed_model_view: Option<bool>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AvailableModel {
     #[prost(string, tag = "1")]
     name: String,
     #[prost(bool, tag = "2")]
     default_on: bool,
     #[prost(bool, optional, tag = "5")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_agent: Option<bool>,
     #[prost(int32, optional, tag = "6")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     degradation_status: Option<i32>,
     #[prost(message, optional, tag = "8")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     tooltip_data: Option<TooltipData>,
     #[prost(bool, optional, tag = "9")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_thinking: Option<bool>,
     #[prost(bool, optional, tag = "10")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_images: Option<bool>,
     #[prost(bool, optional, tag = "14")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_max_mode: Option<bool>,
     #[prost(string, optional, tag = "17")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     client_display_name: Option<String>,
     #[prost(string, optional, tag = "18")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     server_model_name: Option<String>,
     #[prost(bool, optional, tag = "19")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_non_max_mode: Option<bool>,
     #[prost(message, optional, tag = "20")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     tooltip_data_for_max_mode: Option<TooltipData>,
     #[prost(bool, optional, tag = "21")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     is_recommended_for_background_composer: Option<bool>,
     #[prost(bool, optional, tag = "22")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_plan_mode: Option<bool>,
     #[prost(string, optional, tag = "24")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     inputbox_short_model_name: Option<String>,
     #[prost(bool, optional, tag = "25")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_sandboxing: Option<bool>,
     #[prost(bool, optional, tag = "26")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_cmd_k: Option<bool>,
     #[prost(message, repeated, tag = "29")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     parameter_definitions: Vec<ModelParameterDefinition>,
     #[prost(message, repeated, tag = "30")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     variants: Vec<ModelVariant>,
     #[prost(string, repeated, tag = "36")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     legacy_slugs: Vec<String>,
     #[prost(int32, optional, tag = "38")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     named_model_section_index: Option<i32>,
     #[prost(string, optional, tag = "41")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     vendor_name: Option<String>,
     #[prost(message, optional, tag = "42")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     vendor: Option<AvailableModelVendor>,
     /// Whether Cursor may show Auto-Review (Smart Auto) for this model.
     #[prost(bool, optional, tag = "45")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     supports_smart_mode_classifier: Option<bool>,
     /// Declared so the wire schema matches upstream, but never populated:
     /// a per-row accent badge on every plugin model is noise, not a status.
     #[prost(message, repeated, tag = "48")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     model_picker_badges: Vec<ModelPickerBadge>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct TooltipData {
     #[prost(string, optional, tag = "7")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     markdown_content: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelParameterDefinition {
     #[prost(string, tag = "1")]
     id: String,
     #[prost(string, tag = "2")]
     name: String,
     #[prost(string, optional, tag = "3")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     markdown_tooltip: Option<String>,
     #[prost(message, optional, tag = "4")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     parameter_type: Option<ModelParameterType>,
     #[prost(bool, optional, tag = "5")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     is_cycleable_by_hotkey: Option<bool>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelParameterType {
     #[prost(message, optional, tag = "1")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     boolean_parameter: Option<BooleanParameter>,
     #[prost(message, optional, tag = "2")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     enum_parameter: Option<EnumParameter>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct BooleanParameter {
     #[prost(message, repeated, tag = "1")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     values: Vec<BooleanParameterValue>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct BooleanParameterValue {
     #[prost(string, tag = "1")]
     value: String,
     #[prost(string, optional, tag = "2")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     display_name: Option<String>,
     #[prost(bool, optional, tag = "3")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     increases_model_cost: Option<bool>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct EnumParameter {
     #[prost(message, repeated, tag = "1")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     values: Vec<EnumParameterValue>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct EnumParameterValue {
     #[prost(string, tag = "1")]
     value: String,
     #[prost(string, optional, tag = "2")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     display_name: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelVariant {
     #[prost(message, repeated, tag = "1")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     parameter_values: Vec<ModelParameterValue>,
     #[prost(string, tag = "2")]
     display_name: String,
     #[prost(bool, tag = "3")]
     is_max_mode: bool,
     #[prost(bool, optional, tag = "4")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     is_default_max_config: Option<bool>,
     #[prost(bool, optional, tag = "5")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     is_default_non_max_config: Option<bool>,
     #[prost(message, optional, tag = "6")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     tooltip_data: Option<TooltipData>,
     #[prost(string, optional, tag = "8")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     display_name_outside_picker: Option<String>,
     #[prost(string, optional, tag = "9")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     variant_string_representation: Option<String>,
     #[prost(string, optional, tag = "11")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     legacy_slug: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelParameterValue {
     #[prost(string, tag = "1")]
     id: String,
@@ -212,7 +272,8 @@ struct ModelParameterValue {
 
 /// Modeled from `aiserver.v1.AvailableModelsResponse.ModelPickerBadge` so the
 /// wire schema stays complete, but local plugin models never send one.
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelPickerBadge {
     #[prost(string, tag = "1")]
     label: String,
@@ -222,7 +283,8 @@ struct ModelPickerBadge {
     dismiss_on_selection: bool,
 }
 
-#[derive(Clone, PartialEq, Message)]
+#[derive(Clone, PartialEq, Message, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AvailableModelVendor {
     #[prost(int32, tag = "1")]
     id: i32,
@@ -535,18 +597,31 @@ pub async fn available_models(
         SmartModeClassifier::Off
     };
     let official_models = settings.official_models();
-    let local =
-        available_models_addition(&local_models, default_context, smart_mode, official_models)
-            .encode_to_vec();
+    let addition =
+        available_models_addition(&local_models, default_context, smart_mode, official_models);
+    let format = super::ConnectFormat::from_headers(request.headers());
     if official_models == OfficialModels::Hidden {
         tracing::info!("hiding Cursor official models; publishing local catalog only");
-        return Ok(super::proto_bytes_response(local));
+        return match format {
+            super::ConnectFormat::Json => super::json_response(&addition),
+            super::ConnectFormat::Proto => {
+                Ok(super::proto_bytes_response(addition.encode_to_vec()))
+            }
+        };
     }
     match proxy::forward_buffered(&proxy, request).await {
-        Ok(upstream) => merge_response(upstream, local),
+        Ok(upstream) => match format {
+            super::ConnectFormat::Json => merge_json_response(upstream, &addition),
+            super::ConnectFormat::Proto => merge_response(upstream, addition.encode_to_vec()),
+        },
         Err(error) => {
             tracing::warn!(%error, "Cursor AvailableModels upstream unavailable; using local catalog");
-            Ok(super::proto_bytes_response(local))
+            match format {
+                super::ConnectFormat::Json => super::json_response(&addition),
+                super::ConnectFormat::Proto => {
+                    Ok(super::proto_bytes_response(addition.encode_to_vec()))
+                }
+            }
         }
     }
 }
@@ -641,6 +716,49 @@ fn merge_response(upstream: proxy::BufferedResponse, extra: Vec<u8>) -> Result<R
         Ok(merged)
     })?;
     Ok(upstream.with_body(body))
+}
+
+fn merge_json_response(
+    upstream: proxy::BufferedResponse,
+    addition: &AvailableModelsAddition,
+) -> Result<Response<Body>> {
+    if !upstream.status.is_success() {
+        tracing::warn!(status = %upstream.status, "Cursor model catalog upstream rejected JSON request; using local catalog");
+        return super::json_response(addition);
+    }
+    let Ok(merged) = merge_json_catalog(&upstream.body, addition) else {
+        tracing::warn!("Cursor model catalog upstream JSON was invalid; using local catalog");
+        return super::json_response(addition);
+    };
+    Ok(upstream.with_body(merged.into()))
+}
+
+fn merge_json_catalog(upstream_body: &[u8], addition: &AvailableModelsAddition) -> Result<Vec<u8>> {
+    let mut root: serde_json::Value = serde_json::from_slice(upstream_body)?;
+    let Some(root_map) = root.as_object_mut() else {
+        return Err(crate::Error::Protocol(
+            "AvailableModels JSON response must be an object".into(),
+        ));
+    };
+    let serde_json::Value::Object(mut extra) = serde_json::to_value(addition)? else {
+        return Ok(serde_json::to_vec(&root)?);
+    };
+    for key in ["modelNames", "models"] {
+        if let Some(serde_json::Value::Array(items)) = extra.remove(key) {
+            let entry = root_map
+                .entry(key)
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            if let Some(target) = entry.as_array_mut() {
+                target.extend(items);
+            } else {
+                *entry = serde_json::Value::Array(items);
+            }
+        }
+    }
+    for (key, value) in extra {
+        root_map.insert(key, value);
+    }
+    Ok(serde_json::to_vec(&root)?)
 }
 
 /// Whether a variant turns on the "Fast" cost tier.
@@ -1732,5 +1850,30 @@ mod tests {
                 .iter()
                 .any(|value| value.id == "reasoning" && value.value == "low")
         );
+    }
+
+    #[test]
+    fn available_models_json_uses_proto3_camel_case_and_merges_upstream() {
+        let model = descriptor();
+        let addition = available_models_addition(
+            &[model],
+            ContextPreset::K200,
+            SmartModeClassifier::Off,
+            OfficialModels::Shown,
+        );
+        let upstream = serde_json::json!({
+            "modelNames": ["official-model"],
+            "models": [{ "name": "official-model", "defaultOn": true }]
+        });
+        let merged_bytes =
+            merge_json_catalog(&serde_json::to_vec(&upstream).unwrap(), &addition).unwrap();
+        let merged: serde_json::Value = serde_json::from_slice(&merged_bytes).unwrap();
+        let names = merged["modelNames"].as_array().unwrap();
+        assert_eq!(names[0], "official-model");
+        assert!(names.len() > 1);
+        let models = merged["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        assert!(models[1].get("clientDisplayName").is_some());
+        assert!(models[1].get("parameterDefinitions").is_some());
     }
 }

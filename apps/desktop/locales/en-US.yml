@@ -311,6 +311,19 @@ takeover:
       confirm: Copy command
       hint: Paste the command into a terminal, then come back and refresh this page.
       copied: Command copied
+  cli:
+    title: Native Grok CLI (grokk)
+    installed: Installed
+    uninstalled: Not installed
+    install: Install grokk command
+    uninstall: Uninstall grokk command
+    body:
+      installed: "Registered grokk in %{rcPath}. Run grokk in new terminals (original grok stays untouched)."
+      uninstalled: "Registers a managed grokk launcher in %{rcPath} that starts native grok through the local proxy and HTTP/1.1 mode without modifying grok."
+      manual: Automatic grokk registration is not supported on this platform. Copy the command below to run grok through the local proxy.
+    directOverride: Found a base_url override in ~/.grok/config.toml; direct models will bypass the local proxy.
+    copySource: Copy activate command
+    copyEnv: Copy run command
 
 calls:
   error:

@@ -16,6 +16,7 @@ export interface CursorTakeover {
   initializeCa(): Promise<HarnessState>;
   setEnabled(enabled: boolean): Promise<HarnessState>;
   setPreferredPort(port: number | null): Promise<HarnessState>;
+  setGrokCliEnabled(enabled: boolean): Promise<HarnessState>;
 }
 
 export const initialHarnessState: HarnessState = {
@@ -25,6 +26,13 @@ export const initialHarnessState: HarnessState = {
   settingsApplied: false,
   preferredProxyPort: null,
   dataDir: "",
+  grokCli: {
+    supported: false,
+    installed: false,
+    rcPath: null,
+    command: "",
+    directOverride: false,
+  },
 };
 
 export type TakeoverDialogKind = "detail" | "confirmDisable" | null;
@@ -56,6 +64,7 @@ export interface TakeoverController {
   dialog(): TakeoverDialogKind;
   copiedCommand(): boolean;
   copiedProxy(): boolean;
+  copiedCliCommand(): boolean;
   enabled(): boolean;
   degraded(): boolean;
   caReady(): boolean;
@@ -67,10 +76,12 @@ export interface TakeoverController {
   initialize(): Promise<void>;
   requestToggle(checked: boolean): void;
   confirmDisable(): void;
+  toggleGrokCli(checked: boolean): void;
   openDetail(): void;
   closeDialog(): void;
   copyCommand(): Promise<void>;
   copyProxyUrl(): Promise<void>;
+  copyCliCommand(): Promise<void>;
 }
 
 export function createTakeoverController(takeover: CursorTakeover): TakeoverController {
@@ -80,6 +91,7 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
   const dialog = signal<TakeoverDialogKind>(null);
   const copiedCommand = signal(false);
   const copiedProxy = signal(false);
+  const copiedCliCommand = signal(false);
 
   const current = () => state() ?? initialHarnessState;
   const loading = () => state.loading();
@@ -106,6 +118,7 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
     error.set("");
     copiedCommand.set(false);
     copiedProxy.set(false);
+    copiedCliCommand.set(false);
   };
 
   const perform = async (operation: () => Promise<HarnessState>) => {
@@ -150,6 +163,10 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
     void perform(() => takeover.setEnabled(false));
   };
 
+  const toggleGrokCli = (checked: boolean) => {
+    void perform(() => takeover.setGrokCliEnabled(checked));
+  };
+
   const openDetail = () => {
     clearTransient();
     dialog.set("detail");
@@ -183,6 +200,18 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
     }
   };
 
+  const copyCliCommand = async () => {
+    const command = current().grokCli.command;
+    if (!command) return;
+    try {
+      await copyText(command);
+      copiedCliCommand.set(true);
+      error.set("");
+    } catch (cause) {
+      error.set(t("takeover.error.copy", { message: errorText(cause) }));
+    }
+  };
+
   return {
     current,
     loading,
@@ -192,6 +221,7 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
     dialog: () => dialog(),
     copiedCommand: () => copiedCommand(),
     copiedProxy: () => copiedProxy(),
+    copiedCliCommand: () => copiedCliCommand(),
     enabled,
     degraded,
     caReady,
@@ -203,10 +233,12 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
     initialize,
     requestToggle,
     confirmDisable,
+    toggleGrokCli,
     openDetail,
     closeDialog,
     copyCommand,
     copyProxyUrl,
+    copyCliCommand,
   };
 }
 
@@ -482,6 +514,53 @@ export function TakeoverDialog(props: {
               </If>
               <If when={!c.enabled() && !c.degraded()}>
                 <Text class="text-xs text-muted-foreground">{t("takeover.ready.body.disabled")}</Text>
+              </If>
+            </Surface>
+
+            <Surface class="gap-2.5 px-3 py-2.5">
+              <View class="flex-row items-center justify-between gap-3">
+                <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                  <Text class="text-sm font-medium text-card-foreground">{t("takeover.cli.title")}</Text>
+                  <StatusBadge
+                    label={c.current().grokCli.installed ? t("takeover.cli.installed") : t("takeover.cli.uninstalled")}
+                    tone={c.current().grokCli.installed ? "success" : "neutral"}
+                  />
+                </View>
+                <If when={c.current().grokCli.supported}>
+                  <Switch
+                    testID="takeover-grok-cli-switch"
+                    checked={c.current().grokCli.installed}
+                    label={c.current().grokCli.installed ? t("takeover.cli.uninstall") : t("takeover.cli.install")}
+                    disabled={c.busy() || c.loading()}
+                    onChange={({ checked }) => c.toggleGrokCli(checked)}
+                  />
+                </If>
+              </View>
+              <Text class="text-xs leading-relaxed text-muted-foreground">
+                {c.current().grokCli.supported
+                  ? c.current().grokCli.installed
+                    ? t("takeover.cli.body.installed", { rcPath: c.current().grokCli.rcPath ?? "~/.zshrc" })
+                    : t("takeover.cli.body.uninstalled", { rcPath: c.current().grokCli.rcPath ?? "~/.zshrc" })
+                  : t("takeover.cli.body.manual")}
+              </Text>
+              <If when={c.current().grokCli.directOverride}>
+                <Text class="text-xs leading-relaxed text-warning">{t("takeover.cli.directOverride")}</Text>
+              </If>
+              <If when={Boolean(c.current().grokCli.command)}>
+                <View class="flex-row items-center gap-2">
+                  <Button
+                    testID="takeover-grok-cli-copy"
+                    label={
+                      c.copiedCliCommand()
+                        ? t("common.copied")
+                        : c.current().grokCli.installed
+                          ? t("takeover.cli.copySource")
+                          : t("takeover.cli.copyEnv")
+                    }
+                    size="sm"
+                    onPress={() => void c.copyCliCommand()}
+                  />
+                </View>
               </If>
             </Surface>
           </If>

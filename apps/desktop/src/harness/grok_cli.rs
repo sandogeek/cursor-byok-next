@@ -1,0 +1,598 @@
+//! Managed `grokk` launcher for routing the native `grok` CLI through this
+//! app's local MITM proxy and HTTP/1.1 local loop without modifying `grok` itself.
+//!
+//! - macOS / Linux: installs executable `<data_dir>/cli/bin/grokk` and adds
+//!   `<data_dir>/cli/bin` to the user's shell rc `PATH` via a signed block.
+//! - Windows: installs `<data_dir>\cli\bin\grokk.cmd` (CMD + PowerShell) and
+//!   `<data_dir>\cli\bin\grokk` (Git Bash), and registers `<data_dir>\cli\bin`
+//!   in `HKCU\Environment\Path` with `WM_SETTINGCHANGE`.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde::Serialize;
+
+use super::{Error, Result, account};
+
+const BLOCK_START: &str = "# >>> cursor-byok-next grokk >>>";
+const BLOCK_END: &str = "# <<< cursor-byok-next grokk <<<";
+
+/// How `<data_dir>/cli/bin` is registered onto `PATH`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PathTarget {
+    /// macOS / Linux: add a signed `export PATH=...` block to the shell rc file.
+    ShellRc(PathBuf),
+    /// Windows: register the directory in `HKCU\Environment\Path`.
+    WindowsUserPath,
+    /// Unsupported platform: only copyable one-shot command is offered.
+    Unsupported,
+}
+
+/// Snapshot of native `grok` CLI integration reported to the UI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrokCliStatus {
+    /// Whether this platform supports installing the managed `grokk` launcher.
+    pub supported: bool,
+    /// Whether both the launcher script(s) and the `PATH` registration are in place.
+    pub installed: bool,
+    /// Where `PATH` is configured (e.g. `~/.zshrc` or `HKCU\Environment\Path`).
+    pub rc_path: Option<String>,
+    /// Copyable command: activate command when installed, or a one-shot run command.
+    pub command: String,
+    /// Whether `~/.grok/config.toml` configures a direct `base_url` override that
+    /// bypasses the local proxy via `privateInference`.
+    pub direct_override: bool,
+}
+
+/// Manages the `grokk` launcher scripts, `PATH` registration, and `config.toml` probe.
+#[derive(Clone, Debug)]
+pub struct GrokCliStore {
+    data_dir: PathBuf,
+    target: PathTarget,
+    grok_config: PathBuf,
+}
+
+impl GrokCliStore {
+    /// Production paths under `data_dir`, the platform `PATH` target, and `~/.grok/config.toml`.
+    pub fn managed(data_dir: PathBuf) -> Result<Self> {
+        let home = dirs::home_dir()
+            .ok_or_else(|| Error::Config("cannot resolve the user home directory".into()))?;
+        Ok(Self {
+            data_dir,
+            target: default_path_target(&home),
+            grok_config: home.join(".grok").join("config.toml"),
+        })
+    }
+
+    /// Explicit POSIX shell rc paths for unit tests, never touching the user's home directory.
+    #[cfg(test)]
+    pub(super) fn at(data_dir: PathBuf, rc_path: Option<PathBuf>, grok_config: PathBuf) -> Self {
+        Self {
+            data_dir,
+            target: rc_path.map_or(PathTarget::Unsupported, PathTarget::ShellRc),
+            grok_config,
+        }
+    }
+
+    fn bin_dir(&self) -> PathBuf {
+        self.data_dir.join("cli").join("bin")
+    }
+
+    fn posix_launcher(&self) -> PathBuf {
+        self.bin_dir().join("grokk")
+    }
+
+    fn cmd_launcher(&self) -> PathBuf {
+        self.bin_dir().join("grokk.cmd")
+    }
+
+    fn ca_cert_path(&self) -> PathBuf {
+        self.data_dir.join("ca").join("ca.crt")
+    }
+
+    /// Probes the current `grokk` launcher state without returning errors.
+    #[must_use]
+    pub fn status(&self, proxy_url: Option<&str>) -> GrokCliStatus {
+        let supported = !matches!(self.target, PathTarget::Unsupported);
+        let installed = self.is_installed();
+        let command = if installed {
+            self.activate_command()
+        } else {
+            self.one_shot_command(proxy_url)
+        };
+        let rc_path = match &self.target {
+            PathTarget::ShellRc(path) => Some(display_path(path)),
+            PathTarget::WindowsUserPath => Some("HKCU\\Environment\\Path".to_owned()),
+            PathTarget::Unsupported => None,
+        };
+        GrokCliStatus {
+            supported,
+            installed,
+            rc_path,
+            command,
+            direct_override: has_direct_base_url(&self.grok_config),
+        }
+    }
+
+    /// Installs or removes the managed `grokk` launcher and `PATH` entry.
+    pub fn set_installed(&self, intent: super::TakeoverIntent) -> Result<()> {
+        match intent {
+            super::TakeoverIntent::Enabled => self.install(),
+            super::TakeoverIntent::Disabled => self.uninstall(),
+        }
+    }
+
+    fn is_installed(&self) -> bool {
+        match &self.target {
+            PathTarget::ShellRc(rc_path) => {
+                self.posix_launcher().is_file()
+                    && fs::read_to_string(rc_path)
+                        .is_ok_and(|contents| has_managed_block(&contents))
+            }
+            PathTarget::WindowsUserPath => {
+                self.cmd_launcher().is_file()
+                    && self.posix_launcher().is_file()
+                    && windows_user_path_contains(&self.bin_dir())
+            }
+            PathTarget::Unsupported => false,
+        }
+    }
+
+    fn install(&self) -> Result<()> {
+        if matches!(self.target, PathTarget::Unsupported) {
+            return Err(Error::Config(
+                "automatic grokk installation is not supported on this platform".into(),
+            ));
+        }
+        let token = account::local_token()?;
+        let posix_script = render_posix_launcher(&self.data_dir, &token);
+        write_atomic(&self.posix_launcher(), &posix_script)?;
+        set_executable(&self.posix_launcher())?;
+
+        match &self.target {
+            PathTarget::ShellRc(rc_path) => {
+                let existing = match fs::read_to_string(rc_path) {
+                    Ok(content) => content,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(error) => return Err(error.into()),
+                };
+                let block = render_posix_rc_block(&self.bin_dir());
+                let updated = upsert_managed_block(&existing, &block);
+                write_atomic(rc_path, &updated)?;
+                tracing::info!(rc = %rc_path.display(), "installed managed grokk launcher");
+            }
+            PathTarget::WindowsUserPath => {
+                let cmd_script = render_windows_cmd_launcher(&self.data_dir, &token);
+                write_atomic(&self.cmd_launcher(), &cmd_script)?;
+                ensure_windows_user_path(&self.bin_dir())?;
+                tracing::info!(dir = %self.bin_dir().display(), "installed managed grokk launcher");
+            }
+            PathTarget::Unsupported => {}
+        }
+        Ok(())
+    }
+
+    fn uninstall(&self) -> Result<()> {
+        match &self.target {
+            PathTarget::ShellRc(rc_path) => match fs::read_to_string(rc_path) {
+                Ok(existing) => {
+                    if let Some(cleaned) = remove_managed_block(&existing) {
+                        write_atomic(rc_path, &cleaned)?;
+                        tracing::info!(rc = %rc_path.display(), "removed managed grokk PATH block");
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            },
+            PathTarget::WindowsUserPath => {
+                remove_windows_user_path(&self.bin_dir())?;
+                tracing::info!(dir = %self.bin_dir().display(), "removed managed grokk PATH entry");
+            }
+            PathTarget::Unsupported => {}
+        }
+        for path in [self.posix_launcher(), self.cmd_launcher()] {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn activate_command(&self) -> String {
+        match self.target {
+            PathTarget::WindowsUserPath => self.cmd_launcher().display().to_string(),
+            PathTarget::ShellRc(_) | PathTarget::Unsupported => {
+                format!("export PATH={}:\"$PATH\"", posix_quote(&self.bin_dir()))
+            }
+        }
+    }
+
+    fn one_shot_command(&self, proxy_url: Option<&str>) -> String {
+        let proxy = proxy_url.unwrap_or("http://127.0.0.1:<port>");
+        let ca = self.ca_cert_path();
+        let token = account::local_token().unwrap_or_default();
+        if matches!(self.target, PathTarget::WindowsUserPath) || cfg!(target_os = "windows") {
+            format!(
+                "$env:HTTPS_PROXY={}; $env:HTTP_PROXY={}; $env:NODE_USE_ENV_PROXY='1'; $env:NODE_USE_SYSTEM_CA='1'; $env:NODE_EXTRA_CA_CERTS={}; $env:GROK_HTTP_COMPATIBILITY='http1.1'; $env:CURSOR_AUTH_TOKEN={}; grok",
+                ps_quote_str(proxy),
+                ps_quote_str(proxy),
+                ps_quote(&ca),
+                ps_quote_str(&token),
+            )
+        } else {
+            format!(
+                "HTTPS_PROXY={} HTTP_PROXY={} NODE_USE_ENV_PROXY=1 NODE_USE_SYSTEM_CA=1 NODE_EXTRA_CA_CERTS={} GROK_HTTP_COMPATIBILITY=http1.1 CURSOR_AUTH_TOKEN={} grok",
+                posix_quote_str(proxy),
+                posix_quote_str(proxy),
+                posix_quote(&ca),
+                posix_quote_str(&token),
+            )
+        }
+    }
+}
+
+fn default_path_target(home: &Path) -> PathTarget {
+    if cfg!(target_os = "windows") {
+        return PathTarget::WindowsUserPath;
+    }
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return PathTarget::Unsupported;
+    }
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let name = Path::new(&shell)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let rc = match name {
+        "zsh" => home.join(".zshrc"),
+        "bash" => {
+            let bashrc = home.join(".bashrc");
+            let profile = home.join(".bash_profile");
+            if cfg!(target_os = "macos") && !bashrc.exists() && profile.exists() {
+                profile
+            } else {
+                bashrc
+            }
+        }
+        _ if cfg!(target_os = "macos") => home.join(".zshrc"),
+        _ => home.join(".profile"),
+    };
+    PathTarget::ShellRc(rc)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_user_path_contains(bin_dir: &Path) -> bool {
+    super::session_env::user_path_contains(&bin_dir.to_string_lossy())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_user_path_contains(_bin_dir: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_windows_user_path(bin_dir: &Path) -> Result<()> {
+    super::session_env::ensure_user_path_entry(&bin_dir.to_string_lossy())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Windows implementation writes HKCU\\Environment\\Path and can fail"
+)]
+fn ensure_windows_user_path(_bin_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn remove_windows_user_path(bin_dir: &Path) -> Result<()> {
+    super::session_env::remove_user_path_entry(&bin_dir.to_string_lossy())
+}
+
+#[cfg(not(target_os = "windows"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Windows implementation writes HKCU\\Environment\\Path and can fail"
+)]
+fn remove_windows_user_path(_bin_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_executable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)?.permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Unix implementation updates file mode bits and can fail"
+)]
+fn set_executable(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+fn display_path(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir()
+        && let Ok(relative) = path.strip_prefix(&home)
+    {
+        return format!("~/{}", relative.display());
+    }
+    path.display().to_string()
+}
+
+fn posix_quote(path: &Path) -> String {
+    posix_quote_str(&path.to_string_lossy())
+}
+
+fn posix_quote_str(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn ps_quote(path: &Path) -> String {
+    ps_quote_str(&path.to_string_lossy())
+}
+
+fn ps_quote_str(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn render_posix_rc_block(bin_dir: &Path) -> String {
+    let quoted = posix_quote(bin_dir);
+    format!("{BLOCK_START}\nexport PATH={quoted}:\"$PATH\"\n{BLOCK_END}")
+}
+
+fn render_posix_launcher(data_dir: &Path, local_token: &str) -> String {
+    let dir = posix_quote(data_dir);
+    let token = posix_quote_str(local_token);
+    format!(
+        r#"#!/bin/sh
+# Managed by Cursor-BYOK-Next. Changes are overwritten when reinstalled.
+_cbn_grok="$(command -v grok 2>/dev/null || true)"
+if [ -z "$_cbn_grok" ] && [ -x "$HOME/.local/bin/grok" ]; then
+  _cbn_grok="$HOME/.local/bin/grok"
+elif [ -z "$_cbn_grok" ] && [ -x "$HOME/.grok/bin/grok" ]; then
+  _cbn_grok="$HOME/.grok/bin/grok"
+fi
+if [ -z "$_cbn_grok" ]; then
+  echo "grokk: could not find 'grok' in PATH, ~/.local/bin, or ~/.grok/bin" >&2
+  exit 127
+fi
+_cbn_dir={dir}
+_cbn_state="$_cbn_dir/harness.json"
+_cbn_ca="$_cbn_dir/ca/ca.crt"
+_cbn_port=""
+if [ -f "$_cbn_state" ] && [ -f "$_cbn_ca" ]; then
+  if sed -n 's/.*"enabled"[[:space:]]*:[[:space:]]*true.*/1/p' "$_cbn_state" | head -n 1 | grep -q 1; then
+    _cbn_port="$(sed -n 's/.*"proxyPort"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$_cbn_state" | head -n 1)"
+  fi
+fi
+if [ -n "$_cbn_port" ]; then
+  _cbn_proxy="http://127.0.0.1:$_cbn_port"
+  if [ -z "${{CURSOR_AUTH_TOKEN:-}}" ] && [ -z "${{CURSOR_API_KEY:-}}" ]; then
+    exec env \
+      HTTPS_PROXY="$_cbn_proxy" \
+      HTTP_PROXY="$_cbn_proxy" \
+      NODE_USE_ENV_PROXY=1 \
+      NODE_USE_SYSTEM_CA=1 \
+      NODE_EXTRA_CA_CERTS="$_cbn_ca" \
+      GROK_HTTP_COMPATIBILITY=http1.1 \
+      CURSOR_AUTH_TOKEN={token} \
+      "$_cbn_grok" "$@"
+  fi
+  exec env \
+    HTTPS_PROXY="$_cbn_proxy" \
+    HTTP_PROXY="$_cbn_proxy" \
+    NODE_USE_ENV_PROXY=1 \
+    NODE_USE_SYSTEM_CA=1 \
+    NODE_EXTRA_CA_CERTS="$_cbn_ca" \
+    GROK_HTTP_COMPATIBILITY=http1.1 \
+    "$_cbn_grok" "$@"
+fi
+exec "$_cbn_grok" "$@"
+"#
+    )
+}
+
+fn render_windows_cmd_launcher(data_dir: &Path, local_token: &str) -> String {
+    let dir = data_dir.display();
+    format!(
+        "@echo off\r\n\
+setlocal EnableExtensions\r\n\
+rem Managed by Cursor-BYOK-Next. Changes are overwritten when reinstalled.\r\n\
+set \"_cbn_dir={dir}\"\r\n\
+set \"_cbn_state=%_cbn_dir%\\harness.json\"\r\n\
+set \"_cbn_ca=%_cbn_dir%\\ca\\ca.crt\"\r\n\
+set \"_cbn_port=\"\r\n\
+if exist \"%_cbn_state%\" if exist \"%_cbn_ca%\" (\r\n\
+  findstr /R /C:\"\\\"enabled\\\"[ \t]*:[ \t]*true\" \"%_cbn_state%\" >nul 2>&1\r\n\
+  if not errorlevel 1 (\r\n\
+    for /f \"tokens=2 delims=:,\" %%A in ('findstr /R /C:\"\\\"proxyPort\\\"[ \t]*:[ \t]*[0-9][0-9]*\" \"%_cbn_state%\"') do (\r\n\
+      for /f \"tokens=1\" %%B in (\"%%A\") do set \"_cbn_port=%%B\"\r\n\
+    )\r\n\
+  )\r\n\
+)\r\n\
+if defined _cbn_port (\r\n\
+  set \"HTTPS_PROXY=http://127.0.0.1:%_cbn_port%\"\r\n\
+  set \"HTTP_PROXY=http://127.0.0.1:%_cbn_port%\"\r\n\
+  set \"NODE_USE_ENV_PROXY=1\"\r\n\
+  set \"NODE_USE_SYSTEM_CA=1\"\r\n\
+  set \"NODE_EXTRA_CA_CERTS=%_cbn_ca%\"\r\n\
+  set \"GROK_HTTP_COMPATIBILITY=http1.1\"\r\n\
+  if not defined CURSOR_AUTH_TOKEN if not defined CURSOR_API_KEY (\r\n\
+    set \"CURSOR_AUTH_TOKEN={local_token}\"\r\n\
+  )\r\n\
+)\r\n\
+grok %*\r\n\
+exit /b %ERRORLEVEL%\r\n"
+    )
+}
+
+fn has_managed_block(contents: &str) -> bool {
+    find_block_span(contents).is_some()
+}
+
+fn find_block_span(contents: &str) -> Option<(usize, usize)> {
+    let start = contents.find(BLOCK_START)?;
+    let after_start = start + BLOCK_START.len();
+    let end_rel = contents[after_start..].find(BLOCK_END)?;
+    let mut end = after_start + end_rel + BLOCK_END.len();
+    if contents[end..].starts_with("\r\n") {
+        end += 2;
+    } else if contents[end..].starts_with('\n') {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn upsert_managed_block(existing: &str, block: &str) -> String {
+    if let Some((start, end)) = find_block_span(existing) {
+        let mut out = String::with_capacity(existing.len() + block.len());
+        out.push_str(&existing[..start]);
+        out.push_str(block);
+        out.push('\n');
+        out.push_str(&existing[end..]);
+        return out;
+    }
+    let mut out = existing.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(block);
+    out.push('\n');
+    out
+}
+
+fn remove_managed_block(existing: &str) -> Option<String> {
+    let (start, end) = find_block_span(existing)?;
+    let before = existing[..start].trim_end_matches('\n');
+    let after = existing[end..].trim_start_matches('\n');
+    let mut out = String::new();
+    if !before.is_empty() {
+        out.push_str(before);
+        out.push('\n');
+    }
+    if !after.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(after);
+    }
+    Some(out)
+}
+
+fn has_direct_base_url(config_path: &Path) -> bool {
+    let Ok(contents) = fs::read_to_string(config_path) else {
+        return false;
+    };
+    contents.lines().any(|line| {
+        let trimmed = line.split('#').next().unwrap_or_default().trim();
+        trimmed.strip_prefix("base_url").is_some_and(|rest| {
+            rest.trim_start()
+                .strip_prefix('=')
+                .is_some_and(|value| !value.trim().trim_matches('"').trim_matches('\'').is_empty())
+        })
+    })
+}
+
+fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let temp = path.with_file_name(format!(".{file_name}.cursor-byok-next.tmp"));
+    fs::write(&temp, content)?;
+    fs::rename(&temp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn install_and_uninstall_grokk_preserve_user_rc_lines() {
+        let dir = tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        let original = "export PATH=\"$HOME/.local/bin:$PATH\"\n# user comment\n";
+        fs::write(&rc, original).unwrap();
+
+        let store = GrokCliStore::at(
+            dir.path().join("data"),
+            Some(rc.clone()),
+            dir.path().join("config.toml"),
+        );
+        assert!(!store.status(Some("http://127.0.0.1:61234")).installed);
+
+        store
+            .set_installed(super::super::TakeoverIntent::Enabled)
+            .unwrap();
+        let installed = store.status(Some("http://127.0.0.1:61234"));
+        assert!(installed.installed);
+        assert!(installed.command.starts_with("export PATH='"));
+        assert!(store.posix_launcher().is_file());
+        let launcher = fs::read_to_string(store.posix_launcher()).unwrap();
+        assert!(launcher.starts_with("#!/bin/sh\n"));
+        assert!(launcher.contains("GROK_HTTP_COMPATIBILITY=http1.1"));
+
+        // Reinstalling is idempotent and does not duplicate the managed block.
+        store
+            .set_installed(super::super::TakeoverIntent::Enabled)
+            .unwrap();
+        let rc_after = fs::read_to_string(&rc).unwrap();
+        assert_eq!(rc_after.matches(BLOCK_START).count(), 1);
+        assert!(rc_after.contains("export PATH='"));
+        assert!(rc_after.contains(original.trim()));
+
+        store
+            .set_installed(super::super::TakeoverIntent::Disabled)
+            .unwrap();
+        assert!(!store.status(Some("http://127.0.0.1:61234")).installed);
+        assert!(!store.posix_launcher().exists());
+        assert_eq!(fs::read_to_string(&rc).unwrap(), original);
+    }
+
+    #[test]
+    fn renders_windows_cmd_launcher_with_setlocal_and_dynamic_port_lookup() {
+        let cmd = render_windows_cmd_launcher(
+            Path::new(r"C:\Users\demo\.cursor-byok-next"),
+            "demo-token",
+        );
+        assert!(cmd.contains("setlocal EnableExtensions"));
+        assert!(cmd.contains(r#"set "_cbn_dir=C:\Users\demo\.cursor-byok-next""#));
+        assert!(cmd.contains(r#"set "GROK_HTTP_COMPATIBILITY=http1.1""#));
+        assert!(cmd.contains(r#"set "CURSOR_AUTH_TOKEN=demo-token""#));
+        assert!(cmd.contains("grok %*"));
+    }
+
+    #[test]
+    fn detects_direct_base_url_override_in_grok_config_ignoring_comments() {
+        let dir = tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        fs::write(&config, "# base_url = \"http://127.0.0.1:8045/v1\"\n").unwrap();
+        assert!(!has_direct_base_url(&config));
+
+        fs::write(
+            &config,
+            "[model.\"demo\"]\nbase_url = \"http://127.0.0.1:8045/v1\"\n",
+        )
+        .unwrap();
+        assert!(has_direct_base_url(&config));
+    }
+}

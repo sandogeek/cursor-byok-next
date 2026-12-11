@@ -311,6 +311,19 @@ takeover:
       confirm: 复制命令
       hint: 将下方命令粘贴到终端执行，然后回到此页刷新状态。
       copied: 命令已复制
+  cli:
+    title: 原生 Grok CLI（grokk）
+    installed: 已安装
+    uninstalled: 未安装
+    install: 安装 grokk 命令
+    uninstall: 卸载 grokk 命令
+    body:
+      installed: "已在 %{rcPath} 注册 grokk 命令。新终端可直接运行 grokk（原版 grok 保持不变）。"
+      uninstalled: "开启后会在 %{rcPath} 注册 grokk 命令，通过本地代理与 HTTP/1.1 兼容模式启动原生 grok，不影响原版 grok。"
+      manual: 当前平台暂不支持自动注册 grokk，可复制下方环境变量命令在终端直接运行。
+    directOverride: 检测到 ~/.grok/config.toml 中配置了 base_url，直连模型会绕过本地代理。
+    copySource: 复制生效命令
+    copyEnv: 复制运行命令
 
 calls:
   error:

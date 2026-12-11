@@ -59,12 +59,20 @@ const state: HarnessState = {
   preferredProxyPort: null,
   dataDir: "/Users/test/.cursor-byok-next",
   caInstallCommand: "sudo security add-trusted-cert placeholder-ca.crt",
+  grokCli: {
+    supported: true,
+    installed: false,
+    rcPath: "~/.zshrc",
+    command: "HTTPS_PROXY='http://127.0.0.1:39831' grok",
+    directOverride: false,
+  },
 };
 const takeover = {
   status: async () => state,
   initializeCa: async () => state,
   setEnabled: async () => state,
   setPreferredPort: async (_port: number | null) => state,
+  setGrokCliEnabled: async (_enabled: boolean) => state,
 };
 const sampleCall: CallRecord = {
   callId: "call-1",

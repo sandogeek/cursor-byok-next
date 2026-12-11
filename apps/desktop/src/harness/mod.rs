@@ -15,6 +15,7 @@
 
 mod account;
 mod ca;
+mod grok_cli;
 mod process;
 mod proxy;
 mod session_env;
@@ -35,12 +36,14 @@ use crate::storage::{FileLock, LockHolder, LockOutcome, describe_holder};
 use self::{
     account::AccountStore,
     ca::{CaManager, LoadedCa},
+    grok_cli::GrokCliStore,
     proxy::{ProxyRuntime, Routing},
     settings::{ManagedSettings, SettingsStore},
     state::{HarnessState, HarnessStateStore, PortChoice},
 };
 
 pub use self::account::request_uses_local_cursor_token;
+pub use self::grok_cli::GrokCliStatus;
 pub use self::process::terminate_cursor as quit_cursor;
 #[cfg(feature = "cursor-capture")]
 pub use self::proxy::{ProxyCapture, ROUTE_HEADER};
@@ -146,6 +149,8 @@ pub struct HarnessStatus {
     /// Where this app keeps `harness.json`, the CA, providers and settings.
     pub data_dir: String,
     pub ca_install_command: Option<String>,
+    /// Native `grok` / `cursor-agent` CLI shell wrapper state.
+    pub grok_cli: GrokCliStatus,
 }
 
 /// Where takeover writes. Tests build one of these pointing at temporary files.
@@ -155,6 +160,7 @@ pub struct HarnessPaths {
     pub account: AccountStore,
     pub ca: CaManager,
     pub state: HarnessStateStore,
+    pub grok_cli: GrokCliStore,
     /// The app's own directory, shown in system settings.
     pub data_dir: PathBuf,
     takeover_lock: PathBuf,
@@ -178,6 +184,7 @@ impl HarnessPaths {
             account: AccountStore::managed()?,
             ca: CaManager::at(data_dir.join("ca")),
             state: HarnessStateStore::at(data_dir.join("harness.json")),
+            grok_cli: GrokCliStore::managed(data_dir.clone())?,
             data_dir,
             takeover_lock: crate::storage::takeover_lock_path(),
             allow_auto_restore: !crate::storage::data_dir_contended(),
@@ -388,6 +395,17 @@ impl CursorHarness {
         Ok(current)
     }
 
+    /// Installs or removes the managed shell wrapper for the native `grok` CLI.
+    pub async fn set_grok_cli(&self, intent: TakeoverIntent) -> Result<HarnessStatus> {
+        let _operation = self.operation.lock().await;
+        let paths = Arc::clone(&self.paths);
+        blocking("the grok CLI integration task failed", move || {
+            paths.grok_cli.set_installed(intent)
+        })
+        .await?;
+        Ok(self.report().await)
+    }
+
     /// The one read-modify-write of the intent. Callers hold `operation`.
     async fn update_intent(&self, change: impl FnOnce(&mut HarnessState)) -> Result<()> {
         let mut intent = *self.intent.read();
@@ -470,6 +488,7 @@ impl CursorHarness {
             };
             (settings_applied, integration)
         };
+        let grok_cli = self.grok_cli_status(proxy_url.as_deref()).await;
         HarnessStatus {
             platform: std::env::consts::OS.to_owned(),
             ca,
@@ -480,6 +499,23 @@ impl CursorHarness {
             preferred_proxy_port: self.intent.read().preferred_port.as_boundary(),
             data_dir: self.paths.data_dir.display().to_string(),
             ca_install_command: self.paths.ca.install_command(),
+            grok_cli,
+        }
+    }
+
+    async fn grok_cli_status(&self, proxy_url: Option<&str>) -> GrokCliStatus {
+        let paths = Arc::clone(&self.paths);
+        let url = proxy_url.map(str::to_owned);
+        match blocking("the grok CLI inspection task failed", move || {
+            Ok(paths.grok_cli.status(url.as_deref()))
+        })
+        .await
+        {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::warn!(%error, "could not inspect grok CLI integration");
+                self.paths.grok_cli.status(proxy_url)
+            }
         }
     }
 
@@ -878,6 +914,11 @@ mod tests {
             account: AccountStore::at(dir.path().join("state.vscdb")),
             ca: CaManager::at(dir.path().join("ca")),
             state: HarnessStateStore::at(dir.path().join("harness.json")),
+            grok_cli: GrokCliStore::at(
+                dir.path().to_path_buf(),
+                Some(dir.path().join(".zshrc")),
+                dir.path().join("grok-config.toml"),
+            ),
             data_dir: dir.path().to_path_buf(),
             takeover_lock,
             allow_auto_restore: matches!(auto_restore, AutoRestore::Allowed),

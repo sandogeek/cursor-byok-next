@@ -36,6 +36,93 @@ pub fn apply_managed_proxy(proxy_url: &str) -> Result<bool> {
     }
 }
 
+/// Whether the Windows user `Path` in `HKCU\Environment` already contains `entry`.
+#[cfg(target_os = "windows")]
+pub(super) fn user_path_contains(entry: &str) -> bool {
+    let Ok(Some(key)) = RegKey::open_read() else {
+        return false;
+    };
+    let Ok(Some(current)) = key.get_string("Path") else {
+        return false;
+    };
+    windows_path_contains(&current, entry)
+}
+
+/// Adds `entry` to `HKCU\Environment\Path` (as `REG_EXPAND_SZ`) if absent, and
+/// broadcasts `WM_SETTINGCHANGE`.
+#[cfg(target_os = "windows")]
+pub(super) fn ensure_user_path_entry(entry: &str) -> Result<()> {
+    let current = match RegKey::open_read()? {
+        Some(key) => key.get_string("Path")?.unwrap_or_default(),
+        None => String::new(),
+    };
+    if windows_path_contains(&current, entry) {
+        return Ok(());
+    }
+    let updated = add_windows_path_entry(&current, entry);
+    let key = RegKey::open_write()?;
+    key.set_expand_string("Path", &updated)?;
+    WindowsUserEnv.notify_changed();
+    Ok(())
+}
+
+/// Removes `entry` from `HKCU\Environment\Path` if present, and broadcasts
+/// `WM_SETTINGCHANGE`.
+#[cfg(target_os = "windows")]
+pub(super) fn remove_user_path_entry(entry: &str) -> Result<()> {
+    let current = match RegKey::open_read()? {
+        Some(key) => key.get_string("Path")?.unwrap_or_default(),
+        None => return Ok(()),
+    };
+    let Some(updated) = remove_windows_path_entry(&current, entry) else {
+        return Ok(());
+    };
+    let key = RegKey::open_write()?;
+    key.set_expand_string("Path", &updated)?;
+    WindowsUserEnv.notify_changed();
+    Ok(())
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn normalize_windows_path_entry(entry: &str) -> String {
+    entry.trim().trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn windows_path_contains(path_value: &str, entry: &str) -> bool {
+    let want = normalize_windows_path_entry(entry);
+    !want.is_empty()
+        && path_value
+            .split(';')
+            .any(|part| normalize_windows_path_entry(part) == want)
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn add_windows_path_entry(path_value: &str, entry: &str) -> String {
+    if windows_path_contains(path_value, entry) {
+        return path_value.to_owned();
+    }
+    let trimmed = path_value.trim_end_matches(';');
+    if trimmed.is_empty() {
+        entry.to_owned()
+    } else {
+        format!("{trimmed};{entry}")
+    }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn remove_windows_path_entry(path_value: &str, entry: &str) -> Option<String> {
+    if !windows_path_contains(path_value, entry) {
+        return None;
+    }
+    let want = normalize_windows_path_entry(entry);
+    let kept: Vec<&str> = path_value
+        .split(';')
+        .filter(|part| !part.trim().is_empty() && normalize_windows_path_entry(part) != want)
+        .collect();
+    Some(kept.join(";"))
+}
+
 /// Removes the managed session variables when they still name `proxy_url`.
 ///
 /// Returns whether anything was removed. A foreign proxy is not touched.
@@ -400,8 +487,18 @@ impl RegKey {
     }
 
     fn set_string(&self, name: &str, value: &str) -> Result<()> {
+        use windows_sys::Win32::System::Registry::REG_SZ;
+        self.set_typed_string(name, value, REG_SZ)
+    }
+
+    fn set_expand_string(&self, name: &str, value: &str) -> Result<()> {
+        use windows_sys::Win32::System::Registry::REG_EXPAND_SZ;
+        self.set_typed_string(name, value, REG_EXPAND_SZ)
+    }
+
+    fn set_typed_string(&self, name: &str, value: &str, value_type: u32) -> Result<()> {
         use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-        use windows_sys::Win32::System::Registry::{REG_SZ, RegSetValueExW};
+        use windows_sys::Win32::System::Registry::RegSetValueExW;
 
         let wide_name = encode_wide(name);
         let wide_value = encode_wide(value);
@@ -414,7 +511,7 @@ impl RegKey {
                 self.0,
                 wide_name.as_ptr(),
                 0,
-                REG_SZ,
+                value_type,
                 wide_value.as_ptr().cast(),
                 byte_len,
             )
@@ -618,5 +715,24 @@ mod tests {
         units = "   \0".encode_utf16().collect();
         assert_eq!(decode_reg_sz(&units), None);
         assert_eq!(decode_reg_sz(&[]), None);
+    }
+
+    #[test]
+    fn adds_and_removes_windows_path_entries_case_insensitively() {
+        let entry = r"C:\Users\demo\.cursor-byok-next\cli\bin";
+        let base = r"%USERPROFILE%\bin;C:\Tools";
+        assert!(!windows_path_contains(base, entry));
+
+        let added = add_windows_path_entry(base, entry);
+        assert!(windows_path_contains(&added, entry));
+        assert!(windows_path_contains(
+            &added,
+            r"c:\users\demo\.cursor-byok-next\cli\bin\"
+        ));
+        assert_eq!(add_windows_path_entry(&added, entry), added);
+
+        let removed = remove_windows_path_entry(&added, entry).unwrap();
+        assert_eq!(removed, base);
+        assert_eq!(remove_windows_path_entry(&removed, entry), None);
     }
 }

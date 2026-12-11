@@ -565,6 +565,27 @@ pub(crate) async fn read_body(body: Body) -> Result<Bytes> {
         .map_err(|error| crate::Error::Protocol(format!("cannot read request body: {error}")))
 }
 
+/// Wire encoding a Connect unary request expects in its response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConnectFormat {
+    Proto,
+    Json,
+}
+
+impl ConnectFormat {
+    pub(crate) fn from_headers(headers: &axum::http::HeaderMap) -> Self {
+        let is_json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|content_type| {
+                content_type.split(';').next().is_some_and(|media_type| {
+                    media_type.trim().eq_ignore_ascii_case("application/json")
+                })
+            });
+        if is_json { Self::Json } else { Self::Proto }
+    }
+}
+
 /// Encodes `message` as an `application/proto` response.
 pub(crate) fn proto_response(message: &impl prost::Message) -> Response<Body> {
     proto_bytes_response(message.encode_to_vec())
@@ -572,13 +593,26 @@ pub(crate) fn proto_response(message: &impl prost::Message) -> Response<Body> {
 
 /// Wraps an already-encoded protobuf body as an `application/proto` response.
 pub(crate) fn proto_bytes_response(body: impl Into<Bytes>) -> Response<Body> {
+    typed_bytes_response(body, "application/proto")
+}
+
+/// Encodes `value` as an `application/json` response.
+pub(crate) fn json_response(value: &impl serde::Serialize) -> Result<Response<Body>> {
+    Ok(json_bytes_response(serde_json::to_vec(value)?))
+}
+
+/// Wraps an already-encoded JSON body as an `application/json` response.
+pub(crate) fn json_bytes_response(body: impl Into<Bytes>) -> Response<Body> {
+    typed_bytes_response(body, "application/json")
+}
+
+fn typed_bytes_response(body: impl Into<Bytes>, content_type: &'static str) -> Response<Body> {
     let body = body.into();
     let length = body.len();
     let mut response = Response::new(Body::from(body));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/proto"),
-    );
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     response
         .headers_mut()
         .insert(header::CONTENT_LENGTH, HeaderValue::from(length));

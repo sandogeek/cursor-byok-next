@@ -26,6 +26,13 @@ const missing: HarnessState = {
   settingsApplied: false,
   preferredProxyPort: null,
   dataDir: "/Users/test/.cursor-byok-next",
+  grokCli: {
+    supported: true,
+    installed: false,
+    rcPath: "~/.zshrc",
+    command: "HTTPS_PROXY='http://127.0.0.1:39831' grok",
+    directOverride: false,
+  },
 };
 const untrusted: HarnessState = {
   ...missing,
@@ -241,6 +248,20 @@ function options(
         "cursor.setPreferredPort": ({ port }: { port: number | null }) => {
           calls.push(`port:${port}`);
           current = { ...current, preferredProxyPort: port };
+          return current;
+        },
+        "cursor.setGrokCliEnabled": ({ enabled: next }: { enabled: boolean }) => {
+          calls.push(next ? "grok-cli-on" : "grok-cli-off");
+          current = {
+            ...current,
+            grokCli: {
+              ...current.grokCli,
+              installed: next,
+              command: next
+                ? "export PATH='/Users/test/.cursor-byok-next/cli/bin':\"$PATH\""
+                : "HTTPS_PROXY='http://127.0.0.1:39831' grok",
+            },
+          };
           return current;
         },
         "desktop.snapshot": () => desktopSnap(),
