@@ -13,9 +13,13 @@ use sha2::{Digest, Sha256};
 use crate::{Error, Result, backend::proxy, protocol};
 
 pub const BOOTSTRAP_STATSIG_PATH: &str = "/aiserver.v1.AnalyticsService/BootstrapStatsig";
-/// The gates agent-host reads to route a turn to the local loop. Every gate
-/// here is forced on; a gate that must stay off does not belong in the list.
-const AGENT_GATES: [&str; 2] = ["nal_agent_retries", "agent_host_local_loop"];
+/// The gates Cursor and agent-host read to run turns on the local loop. Every
+/// gate here is forced on; a gate that must stay off does not belong in the list.
+const AGENT_GATES: [&str; 3] = [
+    "nal_agent_retries",
+    "agent_host_local_loop",
+    "cursor_agent_host",
+];
 
 #[derive(Clone, PartialEq, Message)]
 struct BootstrapStatsigResponse {
@@ -192,6 +196,7 @@ mod tests {
             config["feature_gates"]["agent_host_local_loop"]["value"],
             true
         );
+        assert_eq!(config["feature_gates"]["cursor_agent_host"]["value"], true);
     }
 
     #[test]
