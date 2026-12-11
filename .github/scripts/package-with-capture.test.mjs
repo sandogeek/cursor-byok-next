@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { wrapCargoArgs } from "./package-with-capture.mjs";
+import { runnerProfileEnv, wrapCargoArgs } from "./package-with-capture.mjs";
 
 const hostCwd = "/tmp/app/.nsh/rust";
 const appCwd = "/tmp/app";
@@ -159,5 +159,22 @@ test("skips +toolchain and flags that take a value before the subcommand", () =>
       "--features",
       "app_nsh_app_cursor_byok_next/cursor-capture",
     ],
+  );
+});
+
+test("runnerProfileEnv disables fat LTO by default and honors caller overrides", () => {
+  assert.deepEqual(runnerProfileEnv({}), {
+    CARGO_PROFILE_RUNNER_LTO: "false",
+    CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16",
+  });
+  assert.deepEqual(
+    runnerProfileEnv({
+      CARGO_PROFILE_RUNNER_LTO: "thin",
+      CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "8",
+    }),
+    {
+      CARGO_PROFILE_RUNNER_LTO: "thin",
+      CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "8",
+    },
   );
 });

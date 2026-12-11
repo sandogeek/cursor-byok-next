@@ -50,7 +50,13 @@
         "-o",
         "${workspaceFolder}/apps/desktop/.nsh/out"
       ],
-      "options": { "cwd": "${workspaceFolder}/apps/desktop" },
+      "options": {
+        "cwd": "${workspaceFolder}/apps/desktop",
+        "env": {
+          "CARGO_PROFILE_RUNNER_LTO": "false",
+          "CARGO_PROFILE_RUNNER_CODEGEN_UNITS": "16"
+        }
+      },
       "dependsOn": "Build: built-in Magpie",
       "dependsOrder": "sequence",
       "group": { "kind": "build", "isDefault": true },

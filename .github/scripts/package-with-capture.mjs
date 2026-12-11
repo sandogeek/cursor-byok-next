@@ -203,6 +203,16 @@ function appBinary(outDir, name) {
   return join(macos, files[0]);
 }
 
+export function runnerProfileEnv(baseEnv = process.env) {
+  // Local debug packages do not need nsh's fat-LTO release profile: disabling
+  // LTO and enabling parallel codegen avoids the 4–5 min single-threaded link
+  // while leaving CI's release builds untouched. Explicit env overrides win.
+  return {
+    CARGO_PROFILE_RUNNER_LTO: baseEnv.CARGO_PROFILE_RUNNER_LTO ?? "false",
+    CARGO_PROFILE_RUNNER_CODEGEN_UNITS: baseEnv.CARGO_PROFILE_RUNNER_CODEGEN_UNITS ?? "16",
+  };
+}
+
 export function packageWithCapture(root = ROOT, target = "macos") {
   const appDir = join(root, "apps/desktop");
   const name = JSON.parse(readFileSync(join(appDir, "nsh.json"), "utf8")).name;
@@ -212,6 +222,7 @@ export function packageWithCapture(root = ROOT, target = "macos") {
   const shim = writeCargoShim(shimDir);
   const env = {
     ...process.env,
+    ...runnerProfileEnv(process.env),
     PATH: `${shimDir}${delimiter}${process.env.PATH ?? ""}`,
     CARGO: shim,
     PACKAGE_WITH_CAPTURE_CARGO: realCargo,
