@@ -714,6 +714,7 @@ impl From<HarnessStatus> for HarnessState {
             proxy_url: value.proxy_url,
             proxy_port: value.proxy_port,
             preferred_proxy_port: value.preferred_proxy_port,
+            glass_session_proxy: value.glass_session_proxy,
             data_dir: value.data_dir,
             ca_install_command: value.ca_install_command,
             grok_cli: value.grok_cli.into(),
@@ -739,6 +740,9 @@ pub struct HarnessState {
     /// The port the user chose in system settings. `0` asks the OS to pick;
     /// `null` means no choice was saved, so the last bound port is reused.
     pub preferred_proxy_port: Option<u16>,
+    /// Whether takeover also writes `HTTPS_PROXY`/`HTTP_PROXY`/`NODE_USE_SYSTEM_CA`
+    /// into the GUI session environment for Cursor Glass's background daemon.
+    pub glass_session_proxy: bool,
     /// Where this app keeps its own files (`harness.json`, `ca/`, plugins).
     pub data_dir: String,
     /// The command that trusts the CA; the app cannot run it (it needs sudo).
@@ -846,6 +850,22 @@ impl Harness {
     ) -> Result<HarnessState, HarnessError> {
         this.with(|harness| Arc::clone(&harness.inner))
             .set_preferred_port(port)
+            .await
+            .map(Into::into)
+    }
+
+    /// Toggles mirroring the local proxy into the GUI session environment for
+    /// Cursor Glass (`launchctl setenv` / `HKCU\Environment`).
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the switch maps 1:1 to a TSX boolean; an enum would only move the translation to the screen"
+    )]
+    pub async fn set_glass_session_proxy(
+        this: Instance<Self>,
+        enabled: bool,
+    ) -> Result<HarnessState, HarnessError> {
+        this.with(|harness| Arc::clone(&harness.inner))
+            .set_glass_session_proxy(enabled.into())
             .await
             .map(Into::into)
     }

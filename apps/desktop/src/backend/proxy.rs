@@ -41,7 +41,7 @@ fn upstream_client(mode: ProxyMode) -> reqwest::Client {
         .timeout(UPSTREAM_TIMEOUT)
         .pool_idle_timeout(UPSTREAM_POOL_IDLE);
     let builder = match mode {
-        ProxyMode::System => builder,
+        ProxyMode::System => harness::configure_outbound_proxy(builder),
         #[cfg(test)]
         ProxyMode::Direct => builder.no_proxy(),
     };

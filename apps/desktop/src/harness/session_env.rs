@@ -123,6 +123,213 @@ fn remove_windows_path_entry(path_value: &str, entry: &str) -> Option<String> {
     Some(kept.join(";"))
 }
 
+/// Configures `builder` so outbound requests never route through the managed
+/// `HTTPS_PROXY` / `HTTP_PROXY` that this app itself wrote to the GUI session
+/// environment (`launchctl setenv` / `HKCU\Environment`) for Cursor Glass.
+///
+/// When this app restarts from Dock/Spotlight/Explorer, it inherits the
+/// previous run's managed loopback proxy (now closed -> `Connection refused`)
+/// or its own fixed port (proxy loop). Dropping env proxies and re-attaching
+/// only the real OS system proxy (when configured) avoids both failure modes
+/// without mutating process-wide environment variables.
+pub fn configure_outbound_proxy(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let tls_proxy = env_var_either(HTTPS_PROXY, "https_proxy");
+    let plain_proxy = env_var_either(HTTP_PROXY, "http_proxy");
+    let system_ca = std::env::var(NODE_USE_SYSTEM_CA).ok();
+    if !inherited_managed_proxy_env(
+        tls_proxy.as_deref(),
+        plain_proxy.as_deref(),
+        system_ca.as_deref(),
+    ) {
+        return builder;
+    }
+    tracing::info!(
+        https_proxy = tls_proxy.as_deref().unwrap_or(""),
+        http_proxy = plain_proxy.as_deref().unwrap_or(""),
+        "ignoring inherited managed session proxy on outbound HTTP client"
+    );
+    let builder = builder.no_proxy();
+    #[cfg(target_os = "macos")]
+    let builder = match read_macos_system_proxy() {
+        Some(system_proxy) => apply_system_proxy(builder, &system_proxy),
+        None => builder,
+    };
+    builder
+}
+
+fn env_var_either(upper: &str, lower: &str) -> Option<String> {
+    std::env::var(upper)
+        .or_else(|_| std::env::var(lower))
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn inherited_managed_proxy_env(
+    tls_proxy: Option<&str>,
+    plain_proxy: Option<&str>,
+    node_use_system_ca: Option<&str>,
+) -> bool {
+    node_use_system_ca == Some(SYSTEM_CA_ON)
+        && [tls_proxy, plain_proxy]
+            .into_iter()
+            .flatten()
+            .any(is_loopback_http_proxy)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct MacosSystemProxy {
+    http: Option<String>,
+    https: Option<String>,
+    no_proxy: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_system_proxy() -> Option<MacosSystemProxy> {
+    let output = std::process::Command::new("scutil")
+        .arg("--proxy")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    Some(parse_macos_scutil_proxy(&stdout))
+}
+
+#[cfg(target_os = "macos")]
+fn apply_system_proxy(
+    mut builder: reqwest::ClientBuilder,
+    system: &MacosSystemProxy,
+) -> reqwest::ClientBuilder {
+    let no_proxy = system
+        .no_proxy
+        .as_deref()
+        .and_then(reqwest::NoProxy::from_string);
+    if let Some(url) = &system.https {
+        match reqwest::Proxy::https(url) {
+            Ok(proxy) => builder = builder.proxy(proxy.no_proxy(no_proxy.clone())),
+            Err(error) => tracing::warn!(%error, url, "ignoring invalid macOS HTTPS system proxy"),
+        }
+    }
+    if let Some(url) = &system.http {
+        match reqwest::Proxy::http(url) {
+            Ok(proxy) => builder = builder.proxy(proxy.no_proxy(no_proxy)),
+            Err(error) => tracing::warn!(%error, url, "ignoring invalid macOS HTTP system proxy"),
+        }
+    }
+    builder
+}
+
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Default)]
+struct ScutilEndpoint<'a> {
+    enabled: bool,
+    host: Option<&'a str>,
+    port: Option<&'a str>,
+}
+
+#[cfg(any(test, target_os = "macos"))]
+impl ScutilEndpoint<'_> {
+    fn into_url(self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        Some(format!("http://{}:{}", self.host?, self.port?))
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn parse_macos_scutil_proxy(output: &str) -> MacosSystemProxy {
+    let mut plain = ScutilEndpoint::default();
+    let mut tls = ScutilEndpoint::default();
+    let mut in_exceptions = false;
+    let mut exceptions = Vec::new();
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if in_exceptions {
+            if line == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, value)) = line.split_once(':')
+                && let Some(entry) = normalize_macos_no_proxy_entry(value.trim())
+            {
+                exceptions.push(entry);
+            }
+            continue;
+        }
+        if line.starts_with("ExceptionsList") && line.contains('{') {
+            in_exceptions = true;
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "HTTPEnable" => plain.enabled = value == "1",
+            "HTTPProxy" if !value.is_empty() => plain.host = Some(value),
+            "HTTPPort" if !value.is_empty() => plain.port = Some(value),
+            "HTTPSEnable" => tls.enabled = value == "1",
+            "HTTPSProxy" if !value.is_empty() => tls.host = Some(value),
+            "HTTPSPort" if !value.is_empty() => tls.port = Some(value),
+            _ => {}
+        }
+    }
+
+    MacosSystemProxy {
+        http: plain.into_url(),
+        https: tls.into_url(),
+        no_proxy: (!exceptions.is_empty()).then(|| exceptions.join(",")),
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn normalize_macos_no_proxy_entry(entry: &str) -> Option<String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return None;
+    }
+    if trimmed == "127.*" {
+        return Some("127.0.0.0/8".into());
+    }
+    if trimmed == "10.*" {
+        return Some("10.0.0.0/8".into());
+    }
+    if trimmed == "192.168.*" {
+        return Some("192.168.0.0/16".into());
+    }
+    if let Some(rest) = trimmed.strip_prefix("*.") {
+        return (!rest.is_empty() && !rest.contains('*')).then(|| format!(".{rest}"));
+    }
+    if let Some(rest) = trimmed.strip_prefix('*') {
+        return (!rest.is_empty() && !rest.contains('*')).then(|| format!(".{rest}"));
+    }
+    (!trimmed.contains('*')).then(|| trimmed.to_owned())
+}
+
+/// Removes any managed session proxy signature (`HTTPS_PROXY` / `HTTP_PROXY`
+/// pointing at loopback HTTP together with `NODE_USE_SYSTEM_CA=1`), regardless
+/// of which local port wrote it. A foreign proxy is never touched.
+pub fn clear_any_managed_proxy() -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        clear_any_with(&Launchctl)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        clear_any_with(&WindowsUserEnv)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Ok(false)
+    }
+}
+
 /// Removes the managed session variables when they still name `proxy_url`.
 ///
 /// Returns whether anything was removed. A foreign proxy is not touched.
@@ -208,6 +415,33 @@ fn clear_with(env: &impl SessionVariables, proxy_url: &str) -> Result<bool> {
         env.notify_changed();
     }
     Ok(cleared_proxy)
+}
+
+fn clear_any_with(env: &impl SessionVariables) -> Result<bool> {
+    if env.get(NODE_USE_SYSTEM_CA)?.as_deref() != Some(SYSTEM_CA_ON) {
+        return Ok(false);
+    }
+    let tls_val = env.get(HTTPS_PROXY)?;
+    let plain_val = env.get(HTTP_PROXY)?;
+    if !tls_val.as_deref().is_some_and(is_loopback_http_proxy)
+        && !plain_val.as_deref().is_some_and(is_loopback_http_proxy)
+    {
+        return Ok(false);
+    }
+    let mut cleared = false;
+    if tls_val.as_deref().is_some_and(is_loopback_http_proxy) {
+        env.unset(HTTPS_PROXY)?;
+        cleared = true;
+    }
+    if plain_val.as_deref().is_some_and(is_loopback_http_proxy) {
+        env.unset(HTTP_PROXY)?;
+        cleared = true;
+    }
+    if cleared {
+        env.unset(NODE_USE_SYSTEM_CA)?;
+        env.notify_changed();
+    }
+    Ok(cleared)
 }
 
 fn is_loopback_http_proxy(proxy_url: &str) -> bool {
@@ -734,5 +968,104 @@ mod tests {
         let removed = remove_windows_path_entry(&added, entry).unwrap();
         assert_eq!(removed, base);
         assert_eq!(remove_windows_path_entry(&removed, entry), None);
+    }
+
+    #[test]
+    fn detects_only_inherited_managed_proxy_signature() {
+        assert!(inherited_managed_proxy_env(
+            Some("http://127.0.0.1:50229"),
+            Some("http://127.0.0.1:50229"),
+            Some("1"),
+        ));
+        // Foreign proxy with NODE_USE_SYSTEM_CA=1 is not ours.
+        assert!(!inherited_managed_proxy_env(
+            Some("http://corp-proxy.example:3128"),
+            Some("http://corp-proxy.example:3128"),
+            Some("1"),
+        ));
+        // User's own local proxy without NODE_USE_SYSTEM_CA=1 is not ours.
+        assert!(!inherited_managed_proxy_env(
+            Some("http://127.0.0.1:7890"),
+            Some("http://127.0.0.1:7890"),
+            None,
+        ));
+    }
+
+    #[test]
+    fn parses_macos_scutil_proxy_and_normalizes_exceptions() {
+        let sample = "\
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : *zhihu.com
+    1 : *.local
+    2 : localhost
+    3 : 127.*
+    4 : 172.2*
+    5 : 192.168.*
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+}";
+        assert_eq!(
+            parse_macos_scutil_proxy(sample),
+            MacosSystemProxy {
+                http: Some("http://127.0.0.1:7890".into()),
+                https: Some("http://127.0.0.1:7890".into()),
+                no_proxy: Some(".zhihu.com,.local,localhost,127.0.0.0/8,192.168.0.0/16".into()),
+            }
+        );
+
+        let disabled = "\
+<dictionary> {
+  HTTPEnable : 0
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 0
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+}";
+        assert_eq!(
+            parse_macos_scutil_proxy(disabled),
+            MacosSystemProxy::default()
+        );
+    }
+
+    #[test]
+    fn clear_any_removes_only_managed_loopback_signature() {
+        let managed = MapEnv::with(&[
+            (HTTPS_PROXY, "http://127.0.0.1:50229"),
+            (HTTP_PROXY, "http://127.0.0.1:50229"),
+            (NODE_USE_SYSTEM_CA, SYSTEM_CA_ON),
+        ]);
+        assert!(clear_any_with(&managed).unwrap());
+        assert_eq!(managed.get(HTTPS_PROXY).unwrap(), None);
+        assert_eq!(managed.get(HTTP_PROXY).unwrap(), None);
+        assert_eq!(managed.get(NODE_USE_SYSTEM_CA).unwrap(), None);
+        assert_eq!(managed.notified.get(), 1);
+
+        let foreign = MapEnv::with(&[
+            (HTTPS_PROXY, "http://corp-proxy.example:3128"),
+            (HTTP_PROXY, "http://corp-proxy.example:3128"),
+            (NODE_USE_SYSTEM_CA, SYSTEM_CA_ON),
+        ]);
+        assert!(!clear_any_with(&foreign).unwrap());
+        assert_eq!(
+            foreign.get(HTTPS_PROXY).unwrap().as_deref(),
+            Some("http://corp-proxy.example:3128")
+        );
+
+        let user_clash = MapEnv::with(&[
+            (HTTPS_PROXY, "http://127.0.0.1:7890"),
+            (HTTP_PROXY, "http://127.0.0.1:7890"),
+        ]);
+        assert!(!clear_any_with(&user_clash).unwrap());
+        assert_eq!(
+            user_clash.get(HTTPS_PROXY).unwrap().as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
     }
 }

@@ -80,13 +80,14 @@ impl HttpClients {
         if let Some(client) = cell.get() {
             return Ok(client.clone());
         }
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .connect_timeout(connect)
             .pool_idle_timeout(HTTP_POOL_IDLE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none());
-        if route == Route::Direct {
-            builder = builder.no_proxy();
-        }
+        let builder = match route {
+            Route::Proxied => crate::harness::configure_outbound_proxy(builder),
+            Route::Direct => builder.no_proxy(),
+        };
         let built = builder
             .build()
             .map_err(|error| Error::context("failed to build HTTP client".into(), error))?;

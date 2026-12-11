@@ -84,6 +84,12 @@ pub struct HarnessState {
     /// survives a run that could not bind it.
     #[serde(default)]
     pub preferred_port: PortChoice,
+    /// Whether to mirror the local proxy into the GUI session environment
+    /// (`launchctl setenv` on macOS / `HKCU\Environment` on Windows) so Cursor
+    /// Glass's background daemon inherits it. Off by default to avoid affecting
+    /// other GUI apps.
+    #[serde(default)]
+    pub glass_session_proxy: bool,
     /// Whether outbound Cursor API traffic should be recorded. Only present
     /// when the `cursor-capture` feature is compiled in; older files without
     /// the key load as `false`. The JSON key is `captureEnabled`.
@@ -176,6 +182,7 @@ mod tests {
             enabled: true,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Fixed(NonZeroU16::new(41000).unwrap()),
+            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -193,6 +200,7 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -217,6 +225,7 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             }
@@ -263,6 +272,7 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: choice,
+                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             };
@@ -295,6 +305,7 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                glass_session_proxy: false,
             })
             .unwrap();
         let raw = std::fs::read_to_string(&store.path).unwrap();
@@ -322,6 +333,7 @@ mod tests {
             enabled: false,
             proxy_port: None,
             preferred_port: PortChoice::Unset,
+            glass_session_proxy: false,
             capture_enabled: true,
         };
         store.save(state).unwrap();

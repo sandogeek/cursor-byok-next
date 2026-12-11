@@ -539,6 +539,8 @@ settings:
     current: "当前：%{port}"
     unbound: 未占用
     invalid: 请填写 0–65535 之间的整数
+    glassSessionProxy: Cursor Glass 会话代理
+    glassSessionProxyHint: 开启接管时将本地代理写入系统 GUI 会话环境变量（macOS launchctl / Windows 用户环境），让 Cursor Glass 后台守护进程继承代理。默认关闭，以免影响其他图形应用。
   debug:
     title: 调试
     capture_enabled: 捕获 upstream 流量

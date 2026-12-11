@@ -17,6 +17,7 @@ export interface CursorTakeover {
   initializeCa(): Promise<HarnessState>;
   setEnabled(enabled: boolean): Promise<HarnessState>;
   setPreferredPort(port: number | null): Promise<HarnessState>;
+  setGlassSessionProxy(enabled: boolean): Promise<HarnessState>;
   setGrokCliEnabled(enabled: boolean): Promise<HarnessState>;
   setGrokCliSettings(settings: GrokCliSettings): Promise<HarnessState>;
 }
@@ -27,6 +28,7 @@ export const initialHarnessState: HarnessState = {
   integration: "disabled",
   settingsApplied: false,
   preferredProxyPort: null,
+  glassSessionProxy: false,
   dataDir: "",
   grokCli: {
     supported: false,

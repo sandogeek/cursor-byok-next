@@ -48,6 +48,7 @@ pub use self::process::terminate_cursor as quit_cursor;
 #[cfg(feature = "cursor-capture")]
 pub use self::proxy::{ProxyCapture, ROUTE_HEADER};
 pub use self::proxy::{Routing as ProxyRouting, UPSTREAM_URL_HEADER, is_cursor_host};
+pub use self::session_env::configure_outbound_proxy;
 
 /// Errors from copying Cursor's files and from running the proxy.
 ///
@@ -146,6 +147,9 @@ pub struct HarnessStatus {
     /// The port the user chose in system settings. `0` asks the OS to pick;
     /// absent means no choice was saved, so the last bound port is reused.
     pub preferred_proxy_port: Option<u16>,
+    /// Whether takeover also writes `HTTPS_PROXY`/`HTTP_PROXY`/`NODE_USE_SYSTEM_CA`
+    /// into the GUI session environment for Cursor Glass's background daemon.
+    pub glass_session_proxy: bool,
     /// Where this app keeps `harness.json`, the CA, providers and settings.
     pub data_dir: String,
     pub ca_install_command: Option<String>,
@@ -363,6 +367,39 @@ impl CursorHarness {
         Ok(self.report().await)
     }
 
+    /// Toggles mirroring the local proxy into the GUI session environment for
+    /// Cursor Glass (`launchctl setenv` / `HKCU\Environment`). Off by default.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `harness.json` cannot be written; the in-memory intent then
+    /// keeps its previous value.
+    pub async fn set_glass_session_proxy(&self, intent: TakeoverIntent) -> Result<HarnessStatus> {
+        let _operation = self.operation.lock().await;
+        self.update_intent(|state| state.glass_session_proxy = intent.is_enabled())
+            .await?;
+        let running_url = self.proxy.lock().await.url();
+        match (intent, running_url) {
+            (TakeoverIntent::Enabled, Some(url)) => {
+                self.apply_session_proxy(&url).await;
+                self.recycle_cursor_processes().await;
+            }
+            (TakeoverIntent::Disabled, Some(_)) => {
+                self.recycle_cursor_processes().await;
+                self.clear_any_session_proxy().await;
+            }
+            (TakeoverIntent::Disabled, None) => {
+                if self.foreign_takeover_holder().await.is_none()
+                    && self.live_foreign_managed_proxy().await.is_none()
+                {
+                    self.clear_any_session_proxy().await;
+                }
+            }
+            (TakeoverIntent::Enabled, None) => {}
+        }
+        Ok(self.report().await)
+    }
+
     /// Whether outbound Cursor API traffic should be recorded.
     #[cfg(feature = "cursor-capture")]
     #[must_use]
@@ -437,6 +474,12 @@ impl CursorHarness {
             return;
         }
         if !self.intent.read().enabled || self.ca_state().await != CaState::Ready {
+            if !self.intent.read().glass_session_proxy
+                && self.foreign_takeover_holder().await.is_none()
+                && self.live_foreign_managed_proxy().await.is_none()
+            {
+                self.clear_any_session_proxy().await;
+            }
             return;
         }
         let proxy_url = {
@@ -509,6 +552,7 @@ impl CursorHarness {
             proxy_port,
             proxy_url,
             preferred_proxy_port: self.intent.read().preferred_port.as_boundary(),
+            glass_session_proxy: self.intent.read().glass_session_proxy,
             data_dir: self.paths.data_dir.display().to_string(),
             ca_install_command: self.paths.ca.install_command(),
             grok_cli,
@@ -779,13 +823,18 @@ impl CursorHarness {
     }
 
     /// Points Cursor at a running proxy: the local account when this app serves
-    /// the backend, then the proxy setting and the session env Glass needs.
+    /// the backend, then the proxy setting and (only when opted in) the session
+    /// env Glass needs.
     async fn apply(&self, proxy_url: &str) -> Result<()> {
         if self.routing.has_backend() {
             self.paths.account.inject_if_missing().await?;
         }
         self.write_proxy_settings(proxy_url).await?;
-        self.apply_session_proxy(proxy_url).await;
+        if self.intent.read().glass_session_proxy {
+            self.apply_session_proxy(proxy_url).await;
+        } else {
+            self.clear_any_session_proxy().await;
+        }
         Ok(())
     }
 
@@ -837,6 +886,24 @@ impl CursorHarness {
             Ok(false) => {}
             Err(error) => {
                 tracing::warn!(%error, "could not clear the session proxy env for Glass");
+            }
+        }
+    }
+
+    async fn clear_any_session_proxy(&self) {
+        if !self.paths.live_cursor_session {
+            return;
+        }
+        match blocking(
+            "the Glass session proxy env cleanup task failed",
+            session_env::clear_any_managed_proxy,
+        )
+        .await
+        {
+            Ok(true) => tracing::info!("cleared stale managed session proxy env"),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not clear stale managed session proxy env");
             }
         }
     }
@@ -981,6 +1048,7 @@ mod tests {
             enabled: true,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -1016,6 +1084,7 @@ mod tests {
                 enabled: false,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             })
@@ -1037,6 +1106,7 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -1069,6 +1139,7 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -1151,6 +1222,7 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             })
@@ -1173,6 +1245,7 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41001),
                 preferred_port: PortChoice::Unset,
+                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             })
@@ -1236,6 +1309,7 @@ mod tests {
             enabled: true,
             proxy_port: Some(port),
             preferred_port: PortChoice::Unset,
+            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };

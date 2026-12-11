@@ -25,6 +25,7 @@ const missing: HarnessState = {
   integration: "disabled",
   settingsApplied: false,
   preferredProxyPort: null,
+  glassSessionProxy: false,
   dataDir: "/Users/test/.cursor-byok-next",
   grokCli: {
     supported: true,
@@ -258,6 +259,11 @@ function options(
         "cursor.setPreferredPort": ({ port }: { port: number | null }) => {
           calls.push(`port:${port}`);
           current = { ...current, preferredProxyPort: port };
+          return current;
+        },
+        "cursor.setGlassSessionProxy": ({ enabled: next }: { enabled: boolean }) => {
+          calls.push(next ? "glass-session-proxy-on" : "glass-session-proxy-off");
+          current = { ...current, glassSessionProxy: next };
           return current;
         },
         "cursor.setGrokCliEnabled": ({ enabled: next }: { enabled: boolean }) => {

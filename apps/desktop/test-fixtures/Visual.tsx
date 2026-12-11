@@ -57,6 +57,7 @@ const state: HarnessState = {
   integration: "disabled",
   settingsApplied: false,
   preferredProxyPort: null,
+  glassSessionProxy: false,
   dataDir: "/Users/test/.cursor-byok-next",
   caInstallCommand: "sudo security add-trusted-cert placeholder-ca.crt",
   grokCli: {
@@ -80,6 +81,7 @@ const takeover = {
   initializeCa: async () => state,
   setEnabled: async () => state,
   setPreferredPort: async (_port: number | null) => state,
+  setGlassSessionProxy: async (_enabled: boolean) => state,
   setGrokCliEnabled: async (_enabled: boolean) => state,
   setGrokCliSettings: async () => state,
 };

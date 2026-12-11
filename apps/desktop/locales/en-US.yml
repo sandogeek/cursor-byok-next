@@ -539,6 +539,8 @@ settings:
     current: "Now: %{port}"
     unbound: not bound
     invalid: Enter a whole number from 0 to 65535
+    glassSessionProxy: Cursor Glass session proxy
+    glassSessionProxyHint: Mirror the local proxy into the GUI session environment (macOS launchctl / Windows user environment) while takeover is on so Cursor Glass's background daemon inherits it. Off by default to avoid affecting other GUI apps.
   debug:
     title: Debug
     capture_enabled: Capture upstream traffic
