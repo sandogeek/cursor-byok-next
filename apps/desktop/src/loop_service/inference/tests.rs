@@ -433,6 +433,12 @@ fn run_setup<'a>(
     models: &'a [CatalogModel],
     ask_question: &'a AskQuestionSettings,
 ) -> RunSetup<'a> {
+    static DEFAULT_SIDE_CALLS: GrokSideCallModels = GrokSideCallModels {
+        session_summary: None,
+        session_summary_reasoning_effort: None,
+        prompt_suggestions: None,
+        prompt_suggestions_reasoning_effort: None,
+    };
     RunSetup {
         run_id: "run",
         conversation_id: "conversation",
@@ -442,6 +448,7 @@ fn run_setup<'a>(
         auto_review_active: false,
         ask_question,
         subagent_mode: SubagentMode::default(),
+        grok_side_call_models: &DEFAULT_SIDE_CALLS,
     }
 }
 

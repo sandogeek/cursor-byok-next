@@ -77,10 +77,12 @@ const state: HarnessState = {
     settings: {
       promptSuggestions: true,
       promptSuggestionsModel: null,
+      promptSuggestionsReasoningEffort: null,
       turnSummary: true,
       titleRefresh: true,
       sessionRecap: true,
       sessionSummaryModel: null,
+      sessionSummaryReasoningEffort: null,
     },
   },
 };

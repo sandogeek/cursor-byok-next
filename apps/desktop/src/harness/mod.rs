@@ -53,7 +53,9 @@ use self::{
 
 pub use self::account::request_uses_local_cursor_token;
 pub use self::glass::{GlassHealth, GlassStatus};
-pub use self::grok_cli::{GrokCliSettings, GrokCliStatus};
+pub use self::grok_cli::{
+    GrokCliSettings, GrokCliStatus, GrokSideCallModels, subscribe_grok_side_call_models,
+};
 pub use self::process::terminate_cursor as quit_cursor;
 #[cfg(feature = "cursor-capture")]
 pub use self::proxy::{ProxyCapture, ROUTE_HEADER};

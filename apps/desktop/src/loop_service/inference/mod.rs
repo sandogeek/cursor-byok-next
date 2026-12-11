@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     Error, Result,
     calls::{CallRecorder, CallStore, NewLlmCall, provider_request_url},
+    harness::GrokSideCallModels,
     loop_service::{
         handshake::{AskQuestionSettings, SubagentMode, agent_mode_configs},
         knowledge::KnowledgeService,
@@ -74,6 +75,7 @@ pub(crate) struct InferenceService {
     auto_review_model: watch::Receiver<Option<String>>,
     ask_question: watch::Receiver<AskQuestionSettings>,
     subagent_mode: watch::Receiver<SubagentMode>,
+    grok_side_call_models: watch::Receiver<GrokSideCallModels>,
 }
 
 type RouteDecision = Shared<tokio::sync::oneshot::Receiver<Result<InferenceRoute, Arc<Error>>>>;
@@ -199,6 +201,7 @@ struct ServeContext {
     auto_review_active: bool,
     ask_question: AskQuestionSettings,
     subagent_mode: SubagentMode,
+    grok_side_call_models: GrokSideCallModels,
     knowledge: KnowledgeService,
     state: Arc<Mutex<HashMap<String, InferenceRoute>>>,
     run: Weak<Run>,
@@ -212,6 +215,7 @@ impl InferenceService {
         let (_, auto_review_model) = watch::channel(None);
         let (_, ask_question) = watch::channel(AskQuestionSettings::default());
         let (_, subagent_mode) = watch::channel(SubagentMode::default());
+        let (_, grok_side_call_models) = watch::channel(GrokSideCallModels::default());
         Self::with_settings(
             providers,
             knowledge,
@@ -219,11 +223,13 @@ impl InferenceService {
             auto_review_model,
             ask_question,
             subagent_mode,
+            grok_side_call_models,
         )
     }
 
     /// The service over custom providers, the rule store, the call log, and
-    /// live subscriptions to the Auto-Review model, `AskQuestion`, and subagent mode.
+    /// live subscriptions to the Auto-Review model, `AskQuestion`, subagent mode,
+    /// and Grok CLI side-call model overrides.
     pub fn with_settings(
         providers: ProviderStore,
         knowledge: KnowledgeService,
@@ -231,6 +237,7 @@ impl InferenceService {
         auto_review_model: watch::Receiver<Option<String>>,
         ask_question: watch::Receiver<AskQuestionSettings>,
         subagent_mode: watch::Receiver<SubagentMode>,
+        grok_side_call_models: watch::Receiver<GrokSideCallModels>,
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
@@ -242,6 +249,7 @@ impl InferenceService {
             auto_review_model,
             ask_question,
             subagent_mode,
+            grok_side_call_models,
         }
     }
 
@@ -429,6 +437,7 @@ impl InferenceService {
                     auto_review_active,
                     ask_question: self.ask_question.borrow().clone().normalize(),
                     subagent_mode: *self.subagent_mode.borrow(),
+                    grok_side_call_models: self.grok_side_call_models.borrow().clone(),
                     knowledge: self.knowledge.clone(),
                     state: Arc::clone(&self.state),
                     run: Arc::downgrade(&run),
@@ -700,6 +709,7 @@ async fn serve(
         auto_review_active,
         ask_question,
         subagent_mode,
+        grok_side_call_models,
         knowledge,
         state,
         run,
@@ -716,6 +726,7 @@ async fn serve(
         auto_review_active,
         ask_question: &ask_question,
         subagent_mode,
+        grok_side_call_models: &grok_side_call_models,
     };
     let mut loop_state = LoopState {
         output: Arc::clone(&output),
@@ -915,12 +926,12 @@ impl LoopState {
             );
             return;
         }
-        let Some(request) = invoke.request else {
+        let Some(input) = invoke.request else {
             invocation_error(&self.output, id, "RunInference model request is missing");
             return;
         };
-        let request = match project::project(
-            &request,
+        let mut request = match project::project(
+            &input,
             setup.model_id,
             self.run_requested_model.as_ref(),
             models,
@@ -932,6 +943,13 @@ impl LoopState {
                 return;
             }
         };
+        project::apply_grok_side_call_override(
+            &mut request,
+            &input,
+            setup.run_id,
+            setup.grok_side_call_models,
+            models,
+        );
         let context_window_tokens = request.model.context_window_tokens;
         let cancellation = self.cancellation.child_token();
         self.invocations
@@ -1013,6 +1031,7 @@ struct RunSetup<'a> {
     auto_review_active: bool,
     ask_question: &'a AskQuestionSettings,
     subagent_mode: SubagentMode,
+    grok_side_call_models: &'a GrokSideCallModels,
 }
 
 impl RunSetup<'_> {

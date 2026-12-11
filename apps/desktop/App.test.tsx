@@ -44,10 +44,12 @@ const missing: HarnessState = {
     settings: {
       promptSuggestions: true,
       promptSuggestionsModel: null,
+      promptSuggestionsReasoningEffort: null,
       turnSummary: true,
       titleRefresh: true,
       sessionRecap: true,
       sessionSummaryModel: null,
+      sessionSummaryReasoningEffort: null,
     },
   },
 };
@@ -317,7 +319,7 @@ function options(
           settings: HarnessState["grokCli"]["settings"];
         }) => {
           calls.push(
-            `grok-cli-settings:${settings.promptSuggestions ? 1 : 0}:${settings.turnSummary ? 1 : 0}:${settings.titleRefresh ? 1 : 0}:${settings.sessionRecap ? 1 : 0}:${settings.promptSuggestionsModel ?? ""}:${settings.sessionSummaryModel ?? ""}`,
+            `grok-cli-settings:${settings.promptSuggestions ? 1 : 0}:${settings.turnSummary ? 1 : 0}:${settings.titleRefresh ? 1 : 0}:${settings.sessionRecap ? 1 : 0}:${settings.promptSuggestionsModel ?? ""}:${settings.promptSuggestionsReasoningEffort ?? ""}:${settings.sessionSummaryModel ?? ""}:${settings.sessionSummaryReasoningEffort ?? ""}`,
           );
           current = {
             ...current,
@@ -3505,17 +3507,32 @@ test("系统设置中可配置 Grok CLI 辅助调用开关与模型", async () =
   expect(app.texts()).not.toContain("代理端口");
 
   await app.press("id:settings-grok-prompt-suggestions");
-  await app.waitUntil(() => calls.includes("grok-cli-settings:0:1:1:1::"));
+  await app.waitUntil(() => calls.includes("grok-cli-settings:0:1:1:1::::"));
 
   await app.press("id:settings-grok-turn-summary");
-  await app.waitUntil(() => calls.includes("grok-cli-settings:0:0:1:1::"));
+  await app.waitUntil(() => calls.includes("grok-cli-settings:0:0:1:1::::"));
 
+  expect(app.shows("id:settings-grok-session-summary-effort")).toBe(false);
   await app.press("id:settings-grok-session-summary-model");
   await app.waitUntil(() => app.texts().includes("GPT-4o Mini · acme"));
   await app.press("GPT-4o Mini · acme");
   await app.waitUntil(() =>
-    calls.includes("grok-cli-settings:0:0:1:1::custom:acme/gpt-4o-mini"),
+    calls.includes("grok-cli-settings:0:0:1:1:::custom:acme/gpt-4o-mini:"),
   );
+
+  await app.waitUntil(() => app.shows("id:settings-grok-session-summary-effort"));
+  await app.press("id:settings-grok-session-summary-effort");
+  await app.waitUntil(() => app.texts().includes("思考：低"));
+  await app.press("思考：低");
+  await app.waitUntil(() =>
+    calls.includes("grok-cli-settings:0:0:1:1:::custom:acme/gpt-4o-mini:low"),
+  );
+
+  await app.press("id:settings-grok-session-summary-model");
+  await app.waitUntil(() => app.texts().includes("跟随当前会话模型"));
+  await app.press("跟随当前会话模型");
+  await app.waitUntil(() => calls.includes("grok-cli-settings:0:0:1:1::::"));
+  await app.waitUntil(() => !app.shows("id:settings-grok-session-summary-effort"));
 });
 
 test("takeover detail dialog surfaces Glass daemon state, relaunch button, and desktop shortcut switch", async () => {

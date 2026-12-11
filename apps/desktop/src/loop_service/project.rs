@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use super::handshake::SubagentMode;
 use crate::{
     Error, Result,
+    harness::GrokSideCallModels,
     model::{
         CatalogModel, ContentPart, ModelLatency, ModelRequest, ModelSpec, NativeWebSearch,
         ProjectedContent, ProjectedMessage, PromptSpec, ProviderReplayState, Reasoning, Role,
@@ -24,6 +25,127 @@ const ROLE_USER: i32 = 1;
 const ROLE_ASSISTANT: i32 = 2;
 const ROLE_TOOL: i32 = 3;
 const ROLE_SYSTEM_MESSAGE: i32 = 4;
+
+/// System prompt prefixes emitted by Grok CLI's `xai-grok-agent-host` daemon
+/// side-call services (`createGrokSessionTitleService`,
+/// `createGrokTurnSummaryService`, `createGrokConversationRecapService`,
+/// `createGrokPromptSuggestionService`).
+const GROK_SESSION_TITLE_SYSTEM_PREFIX: &str = "You are tasked with generating the session title.";
+const GROK_TITLE_REFRESH_SYSTEM_PREFIX: &str =
+    "Generate a session title for the conversation in <conversation></conversation>.";
+const GROK_TURN_SUMMARY_SYSTEM_PREFIX: &str =
+    "Write an ultra-short dashboard line that captures the AGENT'S REPLY to the user's message.";
+const GROK_RECAP_SYSTEM_PREFIX: &str =
+    "Write ONE sentence recap body for a user returning from idle,";
+const GROK_PROMPT_SUGGESTION_SYSTEM_PREFIX: &str =
+    "You predict the next line the USER will type into their coding agent.";
+const GROK_PROMPT_SUGGESTION_RUN_PREFIX: &str = "xai-promptsuggest-";
+const GROK_SESSION_TITLE_TOOL: &str = "session_title";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrokSideCallKind {
+    SessionSummary,
+    PromptSuggestion,
+}
+
+impl GrokSideCallKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::SessionSummary => "session_summary",
+            Self::PromptSuggestion => "prompt_suggestion",
+        }
+    }
+}
+
+fn classify_grok_side_call(
+    run_id: &str,
+    instructions: &str,
+    tools: &[ToolDefinition],
+) -> Option<GrokSideCallKind> {
+    let trimmed = instructions.trim_start();
+    if run_id.starts_with(GROK_PROMPT_SUGGESTION_RUN_PREFIX)
+        || trimmed.starts_with(GROK_PROMPT_SUGGESTION_SYSTEM_PREFIX)
+    {
+        return Some(GrokSideCallKind::PromptSuggestion);
+    }
+    let is_first_prompt_title = trimmed.starts_with(GROK_SESSION_TITLE_SYSTEM_PREFIX)
+        && tools
+            .iter()
+            .any(|tool| tool.name == GROK_SESSION_TITLE_TOOL);
+    if is_first_prompt_title
+        || trimmed.starts_with(GROK_TITLE_REFRESH_SYSTEM_PREFIX)
+        || trimmed.starts_with(GROK_TURN_SUMMARY_SYSTEM_PREFIX)
+        || trimmed.starts_with(GROK_RECAP_SYSTEM_PREFIX)
+    {
+        return Some(GrokSideCallKind::SessionSummary);
+    }
+    None
+}
+
+/// Reroutes a projected Grok CLI daemon side-call onto the user's configured
+/// auxiliary model when `xai-grok-agent-host` omitted `requestedModel`.
+///
+/// The replacement model keeps the side-call's own `model_config` (max tokens,
+/// temperature, top-p, stop sequences) while dropping main-session parameters
+/// such as reasoning effort, `max_mode`, fast tier, and context override so a
+/// lightweight summary model does not inherit incompatible main-model flags.
+pub(crate) fn apply_grok_side_call_override(
+    request: &mut ModelRequest,
+    input: &pb::InferenceStreamRequest,
+    run_id: &str,
+    overrides: &GrokSideCallModels,
+    models: &[CatalogModel],
+) {
+    let Some(kind) =
+        classify_grok_side_call(run_id, &request.prompt.instructions, &request.prompt.tools)
+    else {
+        return;
+    };
+    let (configured, configured_effort) = match kind {
+        GrokSideCallKind::SessionSummary => (
+            overrides.session_summary.as_deref(),
+            overrides.session_summary_reasoning_effort.as_deref(),
+        ),
+        GrokSideCallKind::PromptSuggestion => (
+            overrides.prompt_suggestions.as_deref(),
+            overrides.prompt_suggestions_reasoning_effort.as_deref(),
+        ),
+    };
+    let Some(target_id) = configured.map(str::trim).filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let Some(target) = models.iter().find(|model| model.id == target_id) else {
+        tracing::warn!(
+            run_id,
+            side_call = kind.label(),
+            configured_model = target_id,
+            fallback_model = %request.model.model_id,
+            "configured Grok CLI side-call model is unavailable; keeping session model"
+        );
+        return;
+    };
+    let mut model = ModelSpec::new(&target.id);
+    model.display_name = Some(target.display_name.clone());
+    model.context_window_tokens = target.context_window;
+    if let Some(effort) = configured_effort
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        model.reasoning = Reasoning::Effort(effort.to_owned());
+    }
+    if let Some(config) = &input.model_config {
+        apply_model_config(&mut model, config);
+    }
+    tracing::info!(
+        run_id,
+        side_call = kind.label(),
+        from_model = %request.model.model_id,
+        to_model = %target.id,
+        reasoning_effort = model.reasoning.effort(),
+        "rerouted Grok CLI side-call to configured auxiliary model"
+    );
+    request.model = model;
+}
 
 /// Projects one Cursor `RunInference` request onto the provider-independent model request.
 pub(crate) fn project(
@@ -59,18 +181,7 @@ fn project_model(
 ) -> Result<ModelSpec> {
     let mut model = ModelSpec::new(model_id);
     if let Some(config) = &input.model_config {
-        model.max_output_tokens = config
-            .max_tokens
-            .and_then(|value| u64::try_from(value).ok());
-        model.stop_sequences.clone_from(&config.stop_sequences);
-        let mut extra = Map::new();
-        if let Some(value) = config.temperature {
-            extra.insert("temperature".into(), Value::from(value));
-        }
-        if let Some(value) = config.top_p {
-            extra.insert("top_p".into(), Value::from(value));
-        }
-        model.extra_params = Value::Object(extra);
+        apply_model_config(&mut model, config);
     }
     if let Some(requested) = run_requested_model {
         apply_requested_model(&mut model, requested)?;
@@ -79,6 +190,21 @@ fn project_model(
         apply_requested_model(&mut model, requested)?;
     }
     Ok(model)
+}
+
+fn apply_model_config(model: &mut ModelSpec, config: &pb::InferenceModelConfig) {
+    model.max_output_tokens = config
+        .max_tokens
+        .and_then(|value| u64::try_from(value).ok());
+    model.stop_sequences.clone_from(&config.stop_sequences);
+    let mut extra = Map::new();
+    if let Some(value) = config.temperature {
+        extra.insert("temperature".into(), Value::from(value));
+    }
+    if let Some(value) = config.top_p {
+        extra.insert("top_p".into(), Value::from(value));
+    }
+    model.extra_params = Value::Object(extra);
 }
 
 fn apply_requested_model(
@@ -871,6 +997,246 @@ mod tests {
                 .description
                 .contains("When an agent runs in the background,")
         );
+    }
+
+    fn sample_grok_title_input() -> (
+        Vec<CatalogModel>,
+        pb::InferenceRequestedModel,
+        pb::InferenceStreamRequest,
+    ) {
+        let models = vec![
+            CatalogModel {
+                id: "custom:p/main".into(),
+                model_id: "main".into(),
+                display_name: "Main Model".into(),
+                description: None,
+                provider_type: "openai".into(),
+                max_output_tokens: None,
+                images: false,
+                context_window: Some(200_000),
+                efforts: None,
+                fast: true,
+            },
+            CatalogModel {
+                id: "custom:p/free".into(),
+                model_id: "free".into(),
+                display_name: "Free Summary".into(),
+                description: None,
+                provider_type: "openai".into(),
+                max_output_tokens: None,
+                images: false,
+                context_window: Some(32_000),
+                efforts: None,
+                fast: false,
+            },
+        ];
+        let run_requested = pb::InferenceRequestedModel {
+            model_id: "custom:p/main".into(),
+            max_mode: true,
+            parameters: vec![
+                pb::InferenceModelParameterValue {
+                    id: "effort".into(),
+                    value: "high".into(),
+                },
+                pb::InferenceModelParameterValue {
+                    id: "fast".into(),
+                    value: "true".into(),
+                },
+                pb::InferenceModelParameterValue {
+                    id: "context".into(),
+                    value: "200k".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let input = pb::InferenceStreamRequest {
+            messages: vec![
+                text(
+                    ROLE_SYSTEM_MESSAGE,
+                    "You are tasked with generating the session title. The user is asking...",
+                ),
+                text(ROLE_USER, "<user_query>\nhello\n</user_query>"),
+            ],
+            tools: vec![pb::InferenceAgentTool {
+                name: "session_title".into(),
+                description: "Final session title".into(),
+                parameters: None,
+                ..Default::default()
+            }],
+            model_config: Some(pb::InferenceModelConfig {
+                max_tokens: Some(128),
+                temperature: Some(0.5),
+                top_p: None,
+                stop_sequences: vec!["\n".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        (models, run_requested, input)
+    }
+
+    #[test]
+    fn grok_side_call_override_reroutes_session_title_and_drops_main_model_flags() {
+        let (models, run_requested, input) = sample_grok_title_input();
+        let mut request = project(
+            &input,
+            "custom:p/main",
+            Some(&run_requested),
+            &models,
+            SubagentMode::Sync,
+        )
+        .unwrap();
+        let overrides = GrokSideCallModels {
+            session_summary: Some("custom:p/free".into()),
+            session_summary_reasoning_effort: None,
+            prompt_suggestions: None,
+            prompt_suggestions_reasoning_effort: None,
+        };
+
+        apply_grok_side_call_override(
+            &mut request,
+            &input,
+            "7c282ec7-531d-47f4-ab1a-a2b395b31132",
+            &overrides,
+            &models,
+        );
+
+        assert_eq!(request.model.model_id, "custom:p/free");
+        assert_eq!(request.model.display_name.as_deref(), Some("Free Summary"));
+        assert_eq!(request.model.context_window_tokens, Some(32_000));
+        assert_eq!(request.model.reasoning, Reasoning::Off);
+        assert_eq!(request.model.latency, ModelLatency::Standard);
+        assert_eq!(request.model.max_output_tokens, Some(128));
+        assert_eq!(request.model.stop_sequences, vec!["\n"]);
+        assert_eq!(request.model.extra_params["temperature"], 0.5);
+    }
+
+    #[test]
+    fn grok_side_call_override_applies_reasoning_effort_even_on_same_model() {
+        let (models, run_requested, input) = sample_grok_title_input();
+        let mut request = project(
+            &input,
+            "custom:p/main",
+            Some(&run_requested),
+            &models,
+            SubagentMode::Sync,
+        )
+        .unwrap();
+        let overrides = GrokSideCallModels {
+            session_summary: Some("custom:p/main".into()),
+            session_summary_reasoning_effort: Some("low".into()),
+            prompt_suggestions: None,
+            prompt_suggestions_reasoning_effort: None,
+        };
+
+        apply_grok_side_call_override(
+            &mut request,
+            &input,
+            "7c282ec7-531d-47f4-ab1a-a2b395b31132",
+            &overrides,
+            &models,
+        );
+
+        assert_eq!(request.model.model_id, "custom:p/main");
+        assert_eq!(request.model.reasoning, Reasoning::Effort("low".into()));
+    }
+
+    #[test]
+    fn grok_side_call_override_covers_all_daemon_side_calls_and_leaves_main_turns_alone() {
+        let models = vec![
+            CatalogModel {
+                id: "custom:p/summary".into(),
+                model_id: "summary".into(),
+                display_name: "Summary".into(),
+                description: None,
+                provider_type: "openai".into(),
+                max_output_tokens: None,
+                images: false,
+                context_window: None,
+                efforts: None,
+                fast: false,
+            },
+            CatalogModel {
+                id: "custom:p/suggest".into(),
+                model_id: "suggest".into(),
+                display_name: "Suggest".into(),
+                description: None,
+                provider_type: "openai".into(),
+                max_output_tokens: None,
+                images: false,
+                context_window: None,
+                efforts: None,
+                fast: false,
+            },
+        ];
+        let overrides = GrokSideCallModels {
+            session_summary: Some("custom:p/summary".into()),
+            session_summary_reasoning_effort: None,
+            prompt_suggestions: Some("custom:p/suggest".into()),
+            prompt_suggestions_reasoning_effort: Some("medium".into()),
+        };
+
+        for (run_id, system, expected) in [
+            (
+                "run-1",
+                "Generate a session title for the conversation in <conversation></conversation>.",
+                "custom:p/summary",
+            ),
+            (
+                "run-2",
+                "Write an ultra-short dashboard line that captures the AGENT'S REPLY to the user's message.",
+                "custom:p/summary",
+            ),
+            (
+                "run-3",
+                "Write ONE sentence recap body for a user returning from idle, based on the session.",
+                "custom:p/summary",
+            ),
+            (
+                "xai-promptsuggest-1234",
+                "You predict the next line the USER will type into their coding agent.",
+                "custom:p/suggest",
+            ),
+            (
+                "run-main",
+                "You are a helpful coding assistant.",
+                "custom:p/main",
+            ),
+        ] {
+            let input = pb::InferenceStreamRequest {
+                messages: vec![text(ROLE_SYSTEM_MESSAGE, system), text(ROLE_USER, "hi")],
+                ..Default::default()
+            };
+            let mut request =
+                project(&input, "custom:p/main", None, &models, SubagentMode::Sync).unwrap();
+            apply_grok_side_call_override(&mut request, &input, run_id, &overrides, &models);
+            assert_eq!(request.model.model_id, expected, "run_id={run_id}");
+        }
+    }
+
+    #[test]
+    fn grok_side_call_override_keeps_session_model_when_configured_model_missing() {
+        let input = pb::InferenceStreamRequest {
+            messages: vec![
+                text(
+                    ROLE_SYSTEM_MESSAGE,
+                    "Write an ultra-short dashboard line that captures the AGENT'S REPLY to the user's message.",
+                ),
+                text(ROLE_USER, "hi"),
+            ],
+            ..Default::default()
+        };
+        let mut request = project(&input, "custom:p/main", None, &[], SubagentMode::Sync).unwrap();
+        let overrides = GrokSideCallModels {
+            session_summary: Some("custom:p/deleted".into()),
+            session_summary_reasoning_effort: Some("low".into()),
+            prompt_suggestions: None,
+            prompt_suggestions_reasoning_effort: None,
+        };
+
+        apply_grok_side_call_override(&mut request, &input, "run-1", &overrides, &[]);
+
+        assert_eq!(request.model.model_id, "custom:p/main");
     }
 
     fn text(role: i32, content: &str) -> pb::InferenceCoreMessage {

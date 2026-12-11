@@ -11,15 +11,38 @@ use std::{
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use nsh_core::prelude::JsObject;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use super::{Error, Result, account};
 
+/// Optional BYOK model overrides for Grok CLI daemon-route side-calls.
+///
+/// On Grok CLI's daemon (`local-loop`) route, `xai-grok-agent-host` omits
+/// `requestedModel` on session-title, title-refresh, turn-summary,
+/// conversation-recap, and prompt-suggestion calls, falling back to the
+/// session's main model. Subscribing to this value from `InferenceService`
+/// routes those side-calls to the user's chosen models without requiring a
+/// `grokk` restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrokSideCallModels {
+    /// Model for session titles, title refresh, turn summaries, and conversation recaps.
+    pub session_summary: Option<String>,
+    /// Optional reasoning effort override for session titles and summaries.
+    pub session_summary_reasoning_effort: Option<String>,
+    /// Model for next-prompt ghost text suggestions.
+    pub prompt_suggestions: Option<String>,
+    /// Optional reasoning effort override for prompt suggestions.
+    pub prompt_suggestions_reasoning_effort: Option<String>,
+}
+
 const BLOCK_START: &str = "# >>> cursor-byok-next grokk >>>";
 const BLOCK_END: &str = "# <<< cursor-byok-next grokk <<<";
+const REASONING_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 const fn default_true() -> bool {
     true
@@ -29,6 +52,13 @@ fn normalize_optional_model(model: Option<String>) -> Option<String> {
     model
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
+}
+
+fn normalize_optional_effort(effort: Option<String>) -> Option<String> {
+    let effort = effort?.trim().to_ascii_lowercase();
+    REASONING_EFFORTS
+        .contains(&effort.as_str())
+        .then_some(effort)
 }
 
 /// User-configured auxiliary call policy injected by the managed `grokk` launcher.
@@ -46,6 +76,10 @@ pub struct GrokCliSettings {
     /// (`GROK_PROMPT_SUGGESTIONS_MODEL`). `None` follows the session model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions_model: Option<String>,
+    /// Optional reasoning effort override (`low`/`medium`/`high`/`xhigh`/`max`)
+    /// for prompt suggestions. `None` uses the model's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestions_reasoning_effort: Option<String>,
     /// Whether Grok generates a short summary after each turn (`GROK_TURN_SUMMARY`).
     #[serde(default = "default_true")]
     pub turn_summary: bool,
@@ -59,6 +93,10 @@ pub struct GrokCliSettings {
     /// (`GROK_SESSION_SUMMARY_MODEL`). `None` follows the session model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_summary_model: Option<String>,
+    /// Optional reasoning effort override (`low`/`medium`/`high`/`xhigh`/`max`)
+    /// for session titles and summaries. `None` uses the model's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_summary_reasoning_effort: Option<String>,
 }
 
 impl Default for GrokCliSettings {
@@ -66,10 +104,12 @@ impl Default for GrokCliSettings {
         Self {
             prompt_suggestions: true,
             prompt_suggestions_model: None,
+            prompt_suggestions_reasoning_effort: None,
             turn_summary: true,
             title_refresh: true,
             session_recap: true,
             session_summary_model: None,
+            session_summary_reasoning_effort: None,
         }
     }
 }
@@ -77,8 +117,25 @@ impl Default for GrokCliSettings {
 impl GrokCliSettings {
     fn normalize(mut self) -> Self {
         self.prompt_suggestions_model = normalize_optional_model(self.prompt_suggestions_model);
+        self.prompt_suggestions_reasoning_effort = self
+            .prompt_suggestions_model
+            .as_ref()
+            .and_then(|_| normalize_optional_effort(self.prompt_suggestions_reasoning_effort));
         self.session_summary_model = normalize_optional_model(self.session_summary_model);
+        self.session_summary_reasoning_effort = self
+            .session_summary_model
+            .as_ref()
+            .and_then(|_| normalize_optional_effort(self.session_summary_reasoning_effort));
         self
+    }
+
+    fn side_call_models(&self) -> GrokSideCallModels {
+        GrokSideCallModels {
+            session_summary: self.session_summary_model.clone(),
+            session_summary_reasoning_effort: self.session_summary_reasoning_effort.clone(),
+            prompt_suggestions: self.prompt_suggestions_model.clone(),
+            prompt_suggestions_reasoning_effort: self.prompt_suggestions_reasoning_effort.clone(),
+        }
     }
 
     fn env_overrides(&self) -> Vec<(&'static str, String)> {
@@ -135,11 +192,54 @@ pub struct GrokCliStatus {
 }
 
 /// Manages the `grokk` launcher scripts, `PATH` registration, and `config.toml` probe.
+fn side_call_models_channel() -> &'static watch::Sender<GrokSideCallModels> {
+    static CHANNEL: OnceLock<watch::Sender<GrokSideCallModels>> = OnceLock::new();
+    CHANNEL.get_or_init(|| {
+        let initial = crate::storage::data_dir()
+            .ok()
+            .map(|dir| load_settings_from(&dir.join("grok_cli.json")).side_call_models())
+            .unwrap_or_default();
+        let (tx, _rx) = watch::channel(initial);
+        tx
+    })
+}
+
+/// Live subscription to the user's configured Grok CLI side-call model overrides.
+pub fn subscribe_grok_side_call_models() -> watch::Receiver<GrokSideCallModels> {
+    side_call_models_channel().subscribe()
+}
+
+fn load_settings_from(path: &Path) -> GrokCliSettings {
+    match fs::read_to_string(path) {
+        Ok(data) => match serde_json::from_str::<GrokCliSettings>(&data) {
+            Ok(settings) => settings.normalize(),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "grok_cli.json is not valid JSON; using default Grok CLI settings"
+                );
+                GrokCliSettings::default()
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => GrokCliSettings::default(),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                path = %path.display(),
+                "cannot read grok_cli.json; using default Grok CLI settings"
+            );
+            GrokCliSettings::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GrokCliStore {
     data_dir: PathBuf,
     target: PathTarget,
     grok_config: PathBuf,
+    publish_live: bool,
 }
 
 impl GrokCliStore {
@@ -151,6 +251,7 @@ impl GrokCliStore {
             data_dir,
             target: default_path_target(&home),
             grok_config: home.join(".grok").join("config.toml"),
+            publish_live: true,
         })
     }
 
@@ -161,6 +262,7 @@ impl GrokCliStore {
             data_dir,
             target: rc_path.map_or(PathTarget::Unsupported, PathTarget::ShellRc),
             grok_config,
+            publish_live: false,
         }
     }
 
@@ -185,31 +287,7 @@ impl GrokCliStore {
     }
 
     fn load_settings(&self) -> GrokCliSettings {
-        let path = self.settings_path();
-        match fs::read_to_string(&path) {
-            Ok(data) => match serde_json::from_str::<GrokCliSettings>(&data) {
-                Ok(settings) => settings.normalize(),
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        path = %path.display(),
-                        "grok_cli.json is not valid JSON; using default Grok CLI settings"
-                    );
-                    GrokCliSettings::default()
-                }
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                GrokCliSettings::default()
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    path = %path.display(),
-                    "cannot read grok_cli.json; using default Grok CLI settings"
-                );
-                GrokCliSettings::default()
-            }
-        }
+        load_settings_from(&self.settings_path())
     }
 
     /// Probes the current `grokk` launcher state without returning errors.
@@ -253,6 +331,9 @@ impl GrokCliStore {
             Error::Config(format!("failed to serialize grok CLI settings: {error}"))
         })?;
         write_atomic(&self.settings_path(), &json)?;
+        if self.publish_live {
+            side_call_models_channel().send_replace(normalized.side_call_models());
+        }
         if self.is_installed() {
             self.write_launchers(&normalized)?;
         }
@@ -800,10 +881,12 @@ mod tests {
         let custom = GrokCliSettings {
             prompt_suggestions: false,
             prompt_suggestions_model: Some("  custom:acme/fast-suggest  ".to_owned()),
+            prompt_suggestions_reasoning_effort: Some(" LOW ".to_owned()),
             turn_summary: false,
             title_refresh: false,
             session_recap: false,
             session_summary_model: Some("  custom:acme/fast-summary  ".to_owned()),
+            session_summary_reasoning_effort: Some("High".to_owned()),
         };
         store.set_settings(custom).unwrap();
 
@@ -814,8 +897,22 @@ mod tests {
             Some("custom:acme/fast-suggest")
         );
         assert_eq!(
+            after_save
+                .settings
+                .prompt_suggestions_reasoning_effort
+                .as_deref(),
+            Some("low")
+        );
+        assert_eq!(
             after_save.settings.session_summary_model.as_deref(),
             Some("custom:acme/fast-summary")
+        );
+        assert_eq!(
+            after_save
+                .settings
+                .session_summary_reasoning_effort
+                .as_deref(),
+            Some("high")
         );
         assert!(after_save.command.contains("GROK_PROMPT_SUGGESTIONS='0'"));
         assert!(!after_save.command.contains("GROK_PROMPT_SUGGESTIONS_MODEL"));
@@ -842,12 +939,23 @@ mod tests {
             .set_settings(GrokCliSettings {
                 prompt_suggestions: true,
                 prompt_suggestions_model: Some("custom:acme/fast-suggest".to_owned()),
+                prompt_suggestions_reasoning_effort: Some("invalid".to_owned()),
                 turn_summary: true,
                 title_refresh: true,
                 session_recap: true,
                 session_summary_model: None,
+                session_summary_reasoning_effort: Some("low".to_owned()),
             })
             .unwrap();
+        let after_refresh = store.status(Some("http://127.0.0.1:61234"));
+        assert_eq!(
+            after_refresh.settings.prompt_suggestions_reasoning_effort,
+            None
+        );
+        assert_eq!(
+            after_refresh.settings.session_summary_reasoning_effort,
+            None
+        );
         let refreshed = fs::read_to_string(store.posix_launcher()).unwrap();
         assert!(!refreshed.contains("GROK_PROMPT_SUGGESTIONS="));
         assert!(
@@ -865,10 +973,12 @@ mod tests {
             &GrokCliSettings {
                 prompt_suggestions: false,
                 prompt_suggestions_model: None,
+                prompt_suggestions_reasoning_effort: None,
                 turn_summary: false,
                 title_refresh: true,
                 session_recap: true,
                 session_summary_model: Some("custom:acme/fast-summary".to_owned()),
+                session_summary_reasoning_effort: Some("low".to_owned()),
             },
         );
         assert!(

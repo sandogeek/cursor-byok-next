@@ -72,6 +72,8 @@ fn setup_test_service() -> TestHarness {
     let (auto_review_tx, rx) = tokio::sync::watch::channel(Some(full_id.clone()));
     let (ask_tx, ask_rx) = tokio::sync::watch::channel(AskQuestionSettings::default());
     let (subagent_tx, subagent_rx) = tokio::sync::watch::channel(SubagentMode::default());
+    let (_side_tx, side_rx) =
+        tokio::sync::watch::channel(crate::harness::GrokSideCallModels::default());
     let service = InferenceService::with_settings(
         providers.clone(),
         KnowledgeService::with_root(root.path().join("rules")).unwrap(),
@@ -79,6 +81,7 @@ fn setup_test_service() -> TestHarness {
         rx,
         ask_rx,
         subagent_rx,
+        side_rx,
     );
     TestHarness {
         _root: root,

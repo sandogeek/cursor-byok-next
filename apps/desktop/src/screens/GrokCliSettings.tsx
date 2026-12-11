@@ -8,17 +8,90 @@ import { Switch } from "../ui/Switch";
 export const defaultGrokCliSettings: GrokCliConfig = {
   promptSuggestions: true,
   promptSuggestionsModel: null,
+  promptSuggestionsReasoningEffort: null,
   turnSummary: true,
   titleRefresh: true,
   sessionRecap: true,
   sessionSummaryModel: null,
+  sessionSummaryReasoningEffort: null,
 };
 
 const FOLLOW_SESSION_MODEL = "__follow_session__";
+const EFFORT_DEFAULT = "__default__";
+const CANONICAL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+type CallableModelOption = {
+  value: string;
+  title: string;
+  efforts?: string[] | null;
+};
+
+function effortTitle(effort: string): string {
+  switch (effort) {
+    case "low":
+    case "medium":
+    case "high":
+    case "xhigh":
+    case "max":
+      return t(`providers.models.settings.effort.${effort}`);
+    default:
+      return effort;
+  }
+}
+
+function allowedEffortsFor(
+  modelId: string | null | undefined,
+  candidates: CallableModelOption[],
+): string[] | null {
+  if (!modelId) return null;
+  const entry = candidates.find((item) => item.value === modelId);
+  if (!entry) return null;
+  return entry.efforts && entry.efforts.length > 0
+    ? entry.efforts
+    : [...CANONICAL_EFFORTS];
+}
+
+function effortSelectView(
+  modelId: string | null | undefined,
+  savedEffort: string | null | undefined,
+  candidates: CallableModelOption[],
+) {
+  const allowed = allowedEffortsFor(modelId, candidates);
+  if (!allowed) {
+    return {
+      visible: false,
+      value: EFFORT_DEFAULT,
+      items: [] as { value: string; title: string }[],
+    };
+  }
+  const current = savedEffort ?? null;
+  const items = [
+    { value: EFFORT_DEFAULT, title: t("settings.reasoningEffort.inlineDefault") },
+    ...allowed.map((effort) => ({
+      value: effort,
+      title: t("settings.reasoningEffort.inlineOption", {
+        level: effortTitle(effort),
+      }),
+    })),
+  ];
+  if (current && !items.some((item) => item.value === current)) {
+    items.push({
+      value: current,
+      title: t("settings.reasoningEffort.inlineOption", {
+        level: effortTitle(current),
+      }),
+    });
+  }
+  return {
+    visible: true,
+    value: current ?? EFFORT_DEFAULT,
+    items,
+  };
+}
 
 function modelSelectView(
   saved: string | null | undefined,
-  candidates: { value: string; title: string }[],
+  candidates: CallableModelOption[],
   providersLoaded: boolean,
 ) {
   const current = saved ?? null;
@@ -54,7 +127,7 @@ function modelSelectView(
 
 export function GrokCliSettings(props: {
   value: () => GrokCliConfig;
-  callableModels: () => { value: string; title: string }[];
+  callableModels: () => CallableModelOption[];
   providersLoaded: () => boolean;
   disabled: () => boolean;
   staggerIndex?: number;
@@ -73,6 +146,13 @@ export function GrokCliSettings(props: {
       props.providersLoaded(),
     );
 
+  const promptSuggestionsEffort = () =>
+    effortSelectView(
+      current().promptSuggestionsModel,
+      current().promptSuggestionsReasoningEffort,
+      props.callableModels(),
+    );
+
   const sessionSummaryModel = () =>
     modelSelectView(
       current().sessionSummaryModel,
@@ -80,11 +160,41 @@ export function GrokCliSettings(props: {
       props.providersLoaded(),
     );
 
+  const sessionSummaryEffort = () =>
+    effortSelectView(
+      current().sessionSummaryModel,
+      current().sessionSummaryReasoningEffort,
+      props.callableModels(),
+    );
+
   const chooseModel = (
     field: "promptSuggestionsModel" | "sessionSummaryModel",
+    effortField:
+      | "promptSuggestionsReasoningEffort"
+      | "sessionSummaryReasoningEffort",
     value: string,
   ) => {
     const next = value === FOLLOW_SESSION_MODEL || value === "" ? null : value;
+    const saved = current()[field] ?? null;
+    if (next === saved) return;
+    const savedEffort = current()[effortField] ?? null;
+    const allowed = allowedEffortsFor(next, props.callableModels());
+    const clearEffort = Boolean(
+      savedEffort && (!allowed || !allowed.includes(savedEffort)),
+    );
+    patch({
+      [field]: next,
+      ...(clearEffort ? { [effortField]: null } : {}),
+    });
+  };
+
+  const chooseEffort = (
+    field:
+      | "promptSuggestionsReasoningEffort"
+      | "sessionSummaryReasoningEffort",
+    value: string,
+  ) => {
+    const next = value === EFFORT_DEFAULT || value === "" ? null : value;
     const saved = current()[field] ?? null;
     if (next === saved) return;
     patch({ [field]: next });
@@ -124,19 +234,47 @@ export function GrokCliSettings(props: {
         statusTone={promptSuggestionsModel().status.tone}
         divided
       >
-        <View class="w-60">
-          <SelectField
-            accessibilityLabel={t("settings.grokCli.promptSuggestionsModel")}
-            testID="settings-grok-prompt-suggestions-model"
-            value={promptSuggestionsModel().value}
-            items={promptSuggestionsModel().items}
-            muted={
-              !current().promptSuggestions ||
-              promptSuggestionsModel().value === FOLLOW_SESSION_MODEL
-            }
-            disabled={props.disabled() || !current().promptSuggestions}
-            onChange={(value) => chooseModel("promptSuggestionsModel", value)}
-          />
+        <View class="flex-row items-center">
+          <View class="w-56">
+            <SelectField
+              accessibilityLabel={t("settings.grokCli.promptSuggestionsModel")}
+              testID="settings-grok-prompt-suggestions-model"
+              value={promptSuggestionsModel().value}
+              items={promptSuggestionsModel().items}
+              muted={
+                !current().promptSuggestions ||
+                promptSuggestionsModel().value === FOLLOW_SESSION_MODEL
+              }
+              disabled={props.disabled() || !current().promptSuggestions}
+              joined={promptSuggestionsEffort().visible ? "start" : undefined}
+              onChange={(value) =>
+                chooseModel(
+                  "promptSuggestionsModel",
+                  "promptSuggestionsReasoningEffort",
+                  value,
+                )
+              }
+            />
+          </View>
+          <If when={promptSuggestionsEffort().visible}>
+            <View class="w-32">
+              <SelectField
+                accessibilityLabel={t("settings.reasoningEffort.label")}
+                testID="settings-grok-prompt-suggestions-effort"
+                value={promptSuggestionsEffort().value}
+                items={promptSuggestionsEffort().items}
+                muted={
+                  !current().promptSuggestions ||
+                  promptSuggestionsEffort().value === EFFORT_DEFAULT
+                }
+                disabled={props.disabled() || !current().promptSuggestions}
+                joined="end"
+                onChange={(value) =>
+                  chooseEffort("promptSuggestionsReasoningEffort", value)
+                }
+              />
+            </View>
+          </If>
         </View>
       </SettingRow>
 
@@ -190,16 +328,41 @@ export function GrokCliSettings(props: {
         statusTone={sessionSummaryModel().status.tone}
         divided
       >
-        <View class="w-60">
-          <SelectField
-            accessibilityLabel={t("settings.grokCli.sessionSummaryModel")}
-            testID="settings-grok-session-summary-model"
-            value={sessionSummaryModel().value}
-            items={sessionSummaryModel().items}
-            muted={sessionSummaryModel().value === FOLLOW_SESSION_MODEL}
-            disabled={props.disabled()}
-            onChange={(value) => chooseModel("sessionSummaryModel", value)}
-          />
+        <View class="flex-row items-center">
+          <View class="w-56">
+            <SelectField
+              accessibilityLabel={t("settings.grokCli.sessionSummaryModel")}
+              testID="settings-grok-session-summary-model"
+              value={sessionSummaryModel().value}
+              items={sessionSummaryModel().items}
+              muted={sessionSummaryModel().value === FOLLOW_SESSION_MODEL}
+              disabled={props.disabled()}
+              joined={sessionSummaryEffort().visible ? "start" : undefined}
+              onChange={(value) =>
+                chooseModel(
+                  "sessionSummaryModel",
+                  "sessionSummaryReasoningEffort",
+                  value,
+                )
+              }
+            />
+          </View>
+          <If when={sessionSummaryEffort().visible}>
+            <View class="w-32">
+              <SelectField
+                accessibilityLabel={t("settings.reasoningEffort.label")}
+                testID="settings-grok-session-summary-effort"
+                value={sessionSummaryEffort().value}
+                items={sessionSummaryEffort().items}
+                muted={sessionSummaryEffort().value === EFFORT_DEFAULT}
+                disabled={props.disabled()}
+                joined="end"
+                onChange={(value) =>
+                  chooseEffort("sessionSummaryReasoningEffort", value)
+                }
+              />
+            </View>
+          </If>
         </View>
       </SettingRow>
     </SettingGroup>

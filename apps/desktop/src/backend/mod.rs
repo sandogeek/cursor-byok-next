@@ -102,6 +102,7 @@ impl Backend {
             catalog.subscribe_auto_review(),
             catalog.subscribe_ask_question(),
             catalog.subscribe_subagent_mode(),
+            harness::subscribe_grok_side_call_models(),
         );
         let proxy = proxy::CursorProxy::default();
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -657,6 +658,8 @@ pub(crate) fn router_for_test(knowledge: KnowledgeService, proxy: proxy::CursorP
     let web_tools_settings = web_tools::WebToolsSettings::at(directory.join("web-tools.json"));
     let web_tools_runtime = web_tools::WebToolsRuntime::new().expect("temporary web tools runtime");
     let image_gen_settings = image_gen::ImageGenSettings::at(directory.join("image-gen.json"));
+    let (_, grok_side_call_models) =
+        tokio::sync::watch::channel(harness::GrokSideCallModels::default());
     let inference = InferenceService::with_settings(
         providers.clone(),
         knowledge.clone(),
@@ -664,6 +667,7 @@ pub(crate) fn router_for_test(knowledge: KnowledgeService, proxy: proxy::CursorP
         catalog.subscribe_auto_review(),
         catalog.subscribe_ask_question(),
         catalog.subscribe_subagent_mode(),
+        grok_side_call_models,
     );
     router(
         RouterServices {
