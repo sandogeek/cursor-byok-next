@@ -149,9 +149,11 @@ jobs:
           restore-keys: |
             nsh-check-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ env.NSH_VERSION }}-
 
-      # `nsh test` runs `cargo test` of the app's crate *and* its TSX tests;
-      # it builds the crate in `.nsh/rust`, so install the CLI first.
-      - uses: ./.github/actions/install-nsh
+      # Exact version: setup-nsh skips GitHub API resolution and restores the
+      # CLI from RUNNER_TOOL_CACHE / actions/cache instead of downloading it
+      # on every job. `nsh test` builds the crate in `.nsh/rust`, so the CLI
+      # must be on PATH before the app steps.
+      - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
         with:
           version: ${{ env.NSH_VERSION }}
 

@@ -53,14 +53,13 @@ assert.equal(locked, crateVersion, "Cargo.lock must name the desktop crate at it
 
 // One pin for CI and the app: `nsh` rewrites `.nsh/rust`'s crates to its own
 // version, so a workflow on one `nsh` and Cargo on another would retarget the
-// app on one runner only. All three places must agree.
-const nshVersion = read(".github/actions/install-nsh/action.yml").match(/default: (\d+\.\d+\.\d+)/)?.[1];
-assert.match(String(nshVersion), /^\d+\.\d+\.\d+$/, "the install-nsh action must default to a version");
+// app on one runner only. Cargo.toml and both workflows must agree; setup-nsh
+// only receives the version the workflow already pinned.
 const cargoNsh = read("apps/desktop/Cargo.toml").match(/^nsh-core = "=?([^"]+)"/m)?.[1];
-assert.equal(cargoNsh, nshVersion, "apps/desktop Cargo.toml must depend on the nsh the workflows install");
+assert.match(String(cargoNsh), /^\d+\.\d+\.\d+$/, "apps/desktop Cargo.toml must pin nsh-core");
 for (const workflow of ["ci.yml", "release.yml"]) {
   const pinned = read(`.github/workflows/${workflow}`).match(/NSH_VERSION: "([^"]+)"/)?.[1];
-  assert.equal(pinned, nshVersion, `.github/workflows/${workflow} must pin NSH_VERSION to ${nshVersion}`);
+  assert.equal(pinned, cargoNsh, `.github/workflows/${workflow} must pin NSH_VERSION to ${cargoNsh}`);
 }
 
 for (const name of ["agent_v1.proto", "aiserver_v1.proto"]) {

@@ -9,9 +9,9 @@
 
 ```text
 cursor-byok/.github/                          cursor-byok-nsh/.github/
-├── workflows/ci.yml            127  4 个 job   workflows/ci.yml       238  3 个 job（repository / rust / 5 平台 package）
-├── workflows/release.yml       355  Tauri     workflows/release.yml  411  5 平台并行 nsh package + 复用 CI 产物 + 签名清单
-├── scripts/check-release.mjs    55             scripts/check-release.mjs            77  版本/密钥/nsh 版本三方对齐
+├── workflows/ci.yml            127  4 个 job   workflows/ci.yml       242  3 个 job（repository / rust / 5 平台 package）
+├── workflows/release.yml       355  Tauri     workflows/release.yml  424  5 平台并行 nsh package + 复用 CI 产物 + 签名清单
+├── scripts/check-release.mjs    55             scripts/check-release.mjs            76  版本/密钥/nsh 版本对齐
 ├── scripts/*.test.mjs           41             scripts/check-updater-manifest.test.mjs 168  manifest 校验规则
 │                                               scripts/clean-nsh-target.test.mjs      97  apps/desktop/target 缓存裁剪测试
 ├── scripts/generate-portable-update.mjs   71   ─   Windows 便携包，nsh 没有对应概念
@@ -23,8 +23,7 @@ cursor-byok/.github/                          cursor-byok-nsh/.github/
 └── release-notes/1.0.1、1.1.0      ─            release-notes/0.0.1.md 23  本仓库首个版本
 
 新增（上游没有的对应物）：
-  .github/actions/install-nsh/action.yml       80  按 runner 平台下载 nsh release + 校验 SHA-256
-  .github/actions/package-desktop/action.yml  123  共用桌面打包 composite action（缓存 + 裁剪 + 校验）
+  .github/actions/package-desktop/action.yml  120  共用桌面打包 composite action（缓存 + 裁剪 + 校验）
   .github/scripts/clean-nsh-target.mjs        104  保存 cache 前裁剪 apps/desktop/target 中的自研 crate 与产物
   .github/scripts/check-updater-manifest.mjs  132  清单 ↔ 归档 的一致性（上游由 Tauri 保证）
   .github/scripts/local-release-probe.sh       54  本机跑 finalize 的清单半步
@@ -59,15 +58,14 @@ push / PR
     │   │   ├── .github/release-notes/<version>.md 存在且首行是 "# Cursor-BYOK-Next v<version>"
     │   │   ├── nsh.json name / id 固定；updater.github / updater.publicKey 形状正确
     │   │   ├── apps/desktop/Cargo.toml 版本 == Cargo.lock 里 nsh-app-cursor-byok-next 的版本
-    │   │   ├── install-nsh action 默认版本 == apps/desktop/Cargo.toml 的 nsh-core 版本
-    │   │   │                              == ci.yml / release.yml 的 NSH_VERSION
+    │   │   ├── apps/desktop/Cargo.toml 的 nsh-core 版本 == ci.yml / release.yml 的 NSH_VERSION
     │   │   └── protocols/cursor/{agent_v1,aiserver_v1}.proto 非空
     │   └── node --test .github/scripts/*.test.mjs
     ├── rust（ubuntu-24.04 / macos-15 / windows-latest，45 min）
     │   ├── Rust 1.100.0 + rustfmt（三个 job 同一版本）
     │   ├── Linux 装 cmake + mold（RUSTFLAGS=-C link-arg=-fuse-ld=mold）；Windows 关闭 Defender 实时监控
     │   ├── Swatinem/rust-cache（cache-all-crates: true，覆盖根工作区）+ actions/cache（nsh-check-v2-*，按 nsh-deps-hash.mjs 归一化依赖哈希缓存 apps/desktop/.nsh/rust 与 apps/desktop/target）
-    │   ├── install-nsh（固定版本 0.9.0）
+    │   ├── native-shell/setup-nsh@v1.0.0（精确版本 0.9.0；RUNNER_TOOL_CACHE + actions/cache）
     │   ├── cargo fmt --all -- --check
     │   ├── cargo clippy --locked --workspace --all-targets --all-features -- -D warnings（已覆盖 cursor-capture feature）
     │   ├── cargo test --locked --workspace --all-targets --exclude nsh-app-cursor-byok-next（仅 Linux；桌面 crate 交给 nsh test）
@@ -114,7 +112,8 @@ tag v<version> / workflow_dispatch(tag, force_rebuild)
 | Rust 工具链 | 跟随 `stable` | 根 `rust-toolchain.toml` + 三个 job 都钉 `1.100.0` | 首次公开跑时 CI 的 stable 已到 1.100，新增 `clippy::assert_is_empty` 让 `-D warnings` 失败，而本机 1.98 看不到。工具链不钉就等于让 CI 结论随上游发版漂移；只钉在 workflow 里也不行——本地 `cargo clippy` 会继续走 rustup 默认 stable，于是同一个提交本地绿、CI 红。现在本地与 CI 共用 `rust-toolchain.toml` 的 `channel`，workflow 的 `RUST_TOOLCHAIN` 只负责缓存 key 与 `dtolnay/rust-toolchain` 的显式安装，改版本要一起改。`rust-version` 仍是最低支持版本（`1.97`），钉住的是检查用的那一个。 |
 | `ci.yml` 新增 package job | 无 | 三平台 `nsh package` 各一次 | 上游由 release 一次性验证；这里 PR 阶段就证明 `nsh.json` + 入口仍能打包，失败在合并前暴露。 |
 | `ci.yml` 的 release 依赖 | release 调 `ci.yml` | 同 | 保留：发布必须跑同一套检查。 |
-| nsh 版本 | Tauri 版本由 `Cargo.toml` 决定 | `NSH_VERSION` 一处 + `install-nsh` action | nsh 会按 CLI 版本重写 `.nsh/rust` 的 `nsh-*` 依赖；CLI 与 Cargo 不一致时行为在同一 runner 上静默改变，所以 `check-release.mjs` 三方对齐。 |
+| nsh 版本 | Tauri 版本由 `Cargo.toml` 决定 | `ci.yml` / `release.yml` 的 `NSH_VERSION` == `apps/desktop/Cargo.toml` 的 `nsh-core` | nsh 会按 CLI 版本重写 `.nsh/rust` 的 `nsh-*` 依赖；CLI 与 Cargo 不一致时行为在同一 runner 上静默改变，所以 `check-release.mjs` 对齐 Cargo 与两个 workflow。精确版本交给 `setup-nsh`，不再自维护一份 action 默认值。 |
+| nsh CLI 安装 | 无对应（Tauri 不装 nsh） | `native-shell/setup-nsh@1c198b17`（v1.0.0，SHA 钉住）；删掉本地 `install-nsh` | 自写安装器每个 job 都 curl 同一份 release 且不缓存。官方 action 是零 Node 启动的 composite：精确版本零次 GitHub API、`RUNNER_TOOL_CACHE` + `actions/cache@v6` 两级缓存、并发下归档与 `.sha256`、Unix 上 pigz / Windows 上 `tar.exe`。 |
 | `check-release.mjs` | 校验 `package.json` / `package-lock.json` / `tauri.conf.json` / `src-tauri/Cargo.toml` / updater endpoints / `bundle.resources` | 校验 `nsh.json`（version/build/name/id/updater）+ crate 版本 + nsh 版本对齐 + proto 存在 + release-notes | Tauri 的版本载体与 updater 地址在本仓库都不存在；版本唯一来源变成 `nsh.json`，release-notes 由 workflow 直接读文件。 |
 | `generate-portable-update.mjs` | 为 Windows 便携包签名并写 `portable-latest.json` | 删除 | NSH 的 updater 用一份 `latest.json` 覆盖所有平台，`nsh update-manifest` 自己算 sha256/size；没有“便携包另一条清单”这个第二来源。 |
 | `normalize-tauri-update.mjs` | 把 Tauri 写的 API asset URL 改写成公开下载 URL | 删除 | nsh 写清单时直接使用归档文件名（相对 `latest.json`），不存在需要改写的 API URL。 |

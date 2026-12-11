@@ -91,10 +91,9 @@ pass(`${app.name} ${version} build ${app.build}, ${tag} does not exist`);
 // Cargo resolves `nsh-*` by these versions, so a local mismatch makes this
 // gate prove something CI will not build.
 say("checking the host toolchain");
-const pinnedNsh = readFileSync(
-  resolve(REPO_ROOT, ".github/actions/install-nsh/action.yml"),
-  "utf8",
-).match(/default: (\d+\.\d+\.\d+)/)?.[1];
+const pinnedNsh = readFileSync(resolve(APP_ROOT, "Cargo.toml"), "utf8").match(
+  /^nsh-core = "=?([^"]+)"/m,
+)?.[1];
 const pinnedRust = readFileSync(resolve(REPO_ROOT, "rust-toolchain.toml"), "utf8").match(
   /channel = "([^"]+)"/,
 )?.[1];
