@@ -453,9 +453,7 @@ async fn run_inference_sse(
     let request: agent::BidiRequestId = protocol::decode_unary(&body)?;
     let request_id = request.request_id;
     match inference_service.wait_route(&request_id).await? {
-        InferenceRoute::Upstream => {
-            proxy::forward_request(&proxy, Request::from_parts(parts, Body::from(body))).await
-        }
+        InferenceRoute::Upstream => proxy::forward_bytes(&proxy, parts, body).await,
         InferenceRoute::Local(run) => {
             let (mut receiver, subscription) = inference_service.subscribe(request_id, run);
             let stream = async_stream::stream! {
@@ -538,9 +536,7 @@ async fn bidi_append(
                         _
                     ))
                 );
-                let response =
-                    proxy::forward_request(&proxy, Request::from_parts(parts, Body::from(body)))
-                        .await;
+                let response = proxy::forward_bytes(&proxy, parts, body).await;
                 if finished {
                     inference_service.finish(&request_id);
                 }
@@ -548,7 +544,7 @@ async fn bidi_append(
             }
         }
     }
-    proxy::forward_request(&proxy, Request::from_parts(parts, Body::from(body))).await
+    proxy::forward_bytes(&proxy, parts, body).await
 }
 
 pub(crate) async fn buffered(

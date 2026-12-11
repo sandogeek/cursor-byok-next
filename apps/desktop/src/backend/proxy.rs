@@ -14,7 +14,9 @@ const CURSOR_UPSTREAM: &str = "https://api2.cursor.sh";
 /// task for the app's whole lifetime.
 const UPSTREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// How long the shared client keeps an idle connection to Cursor's API.
-const UPSTREAM_POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(90);
+/// Kept under Envoy/ALB's typical 60s idle timeout so pooled sockets are
+/// retired locally before the remote closes them.
+const UPSTREAM_POOL_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub struct CursorProxy {
@@ -22,17 +24,28 @@ pub struct CursorProxy {
     upstream: String,
 }
 
+#[derive(Clone, Copy)]
+enum ProxyMode {
+    System,
+    #[cfg(test)]
+    Direct,
+}
+
 /// One client for every forwarded call: timeouts on connect and response, and
 /// pooled connections to the single upstream host. A builder failure is fatal
 /// rather than silently falling back to a client with no timeouts.
-fn upstream_client() -> reqwest::Client {
+fn upstream_client(mode: ProxyMode) -> reqwest::Client {
     const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-    match reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(UPSTREAM_TIMEOUT)
-        .pool_idle_timeout(UPSTREAM_POOL_IDLE)
-        .build()
-    {
+        .pool_idle_timeout(UPSTREAM_POOL_IDLE);
+    let builder = match mode {
+        ProxyMode::System => builder,
+        #[cfg(test)]
+        ProxyMode::Direct => builder.no_proxy(),
+    };
+    match builder.build() {
         Ok(client) => client,
         Err(error) => {
             // `Client::builder()` cannot fail on this platform with these
@@ -47,7 +60,7 @@ impl CursorProxy {
     #[cfg(test)]
     pub(crate) fn at(upstream: &str) -> Self {
         Self {
-            client: upstream_client(),
+            client: upstream_client(ProxyMode::Direct),
             upstream: upstream.trim_end_matches('/').into(),
         }
     }
@@ -56,7 +69,7 @@ impl CursorProxy {
 impl Default for CursorProxy {
     fn default() -> Self {
         Self {
-            client: upstream_client(),
+            client: upstream_client(ProxyMode::System),
             upstream: CURSOR_UPSTREAM.into(),
         }
     }
@@ -118,8 +131,7 @@ struct PreparedUpstream {
 }
 
 impl PreparedUpstream {
-    fn new(proxy: &CursorProxy, request: Request<Body>) -> Result<(Self, Body)> {
-        let (parts, body) = request.into_parts();
+    fn from_parts(proxy: &CursorProxy, parts: axum::http::request::Parts) -> Result<Self> {
         let path = parts
             .uri
             .path_and_query()
@@ -130,15 +142,17 @@ impl PreparedUpstream {
         headers.remove(harness::UPSTREAM_URL_HEADER);
         headers.remove(header::HOST);
         remove_hop_by_hop_headers(&mut headers);
-        Ok((
-            Self {
-                method: parts.method,
-                url,
-                headers,
-                path,
-            },
-            body,
-        ))
+        Ok(Self {
+            method: parts.method,
+            url,
+            headers,
+            path,
+        })
+    }
+
+    fn new(proxy: &CursorProxy, request: Request<Body>) -> Result<(Self, Body)> {
+        let (parts, body) = request.into_parts();
+        Ok((Self::from_parts(proxy, parts)?, body))
     }
 }
 
@@ -148,28 +162,54 @@ pub async fn forward_request(
     proxy: &CursorProxy,
     request: Request<Body>,
 ) -> Result<Response<Body>> {
-    let started = Instant::now();
     let (prepared, body) = PreparedUpstream::new(proxy, request)?;
+    send_prepared(
+        proxy,
+        prepared,
+        reqwest::Body::wrap_stream(body.into_data_stream()),
+    )
+    .await
+}
+
+/// Forwards an already-buffered request to the upstream Cursor host.
+/// Passing `Bytes` instead of a stream keeps the body replayable so `hyper` can
+/// transparently retry if a pooled keep-alive connection was closed by upstream.
+pub async fn forward_bytes(
+    proxy: &CursorProxy,
+    parts: axum::http::request::Parts,
+    body: Bytes,
+) -> Result<Response<Body>> {
+    let prepared = PreparedUpstream::from_parts(proxy, parts)?;
+    send_prepared(proxy, prepared, reqwest::Body::from(body)).await
+}
+
+async fn send_prepared(
+    proxy: &CursorProxy,
+    prepared: PreparedUpstream,
+    body: reqwest::Body,
+) -> Result<Response<Body>> {
+    let started = Instant::now();
     let method = prepared.method.clone();
     let path = prepared.path.clone();
     let mut upstream = match proxy
         .client
         .request(prepared.method, prepared.url)
         .headers(prepared.headers)
-        .body(reqwest::Body::wrap_stream(body.into_data_stream()))
+        .body(body)
         .send()
         .await
     {
         Ok(response) => response,
         Err(error) => {
+            let wrapped = crate::Error::from(error);
             tracing::error!(
                 method = %method,
                 path = path,
                 elapsed_ms = started.elapsed().as_millis(),
-                %error,
+                error = %wrapped,
                 "Cursor upstream request failed"
             );
-            return Err(error.into());
+            return Err(wrapped);
         }
     };
     let status = upstream.status();
@@ -277,4 +317,70 @@ fn remove_hop_by_hop_headers(headers: &mut axum::http::HeaderMap) {
         headers.remove(name);
     }
     headers.remove("keep-alive");
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{body::Bytes, http::Request};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::{CursorProxy, forward_bytes};
+
+    #[tokio::test]
+    async fn forward_bytes_retries_when_upstream_closes_idle_keep_alive_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            // First connection: answer with keep-alive, then immediately drop
+            // the socket so the client's pool holds a half-closed connection.
+            let (mut socket, _) = listener.accept().await.expect("accept 1");
+            let mut buf = [0_u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok",
+                )
+                .await
+                .expect("write 1");
+            socket.shutdown().await.expect("shutdown 1");
+            drop(socket);
+
+            // Second connection: hyper must transparently retry the replayable
+            // `Bytes` body on a fresh socket.
+            let (mut socket, _) = listener.accept().await.expect("accept 2");
+            let _ = socket.read(&mut buf).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .expect("write 2");
+        });
+
+        let proxy = CursorProxy::at(&format!("http://{addr}"));
+        let (parts_1, ()) = Request::post("/aiserver.v1.BidiService/BidiAppend")
+            .body(())
+            .expect("req 1")
+            .into_parts();
+        let res_1 = forward_bytes(&proxy, parts_1, Bytes::from_static(b"first"))
+            .await
+            .expect("first forward");
+        assert_eq!(res_1.status(), axum::http::StatusCode::OK);
+        let _ = axum::body::to_bytes(res_1.into_body(), 1024).await;
+
+        // Give the kernel a brief moment to deliver the FIN from the first socket.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        let (parts_2, ()) = Request::post("/aiserver.v1.BidiService/BidiAppend")
+            .body(())
+            .expect("req 2")
+            .into_parts();
+        let res_2 = forward_bytes(&proxy, parts_2, Bytes::from_static(b"second"))
+            .await
+            .expect("second forward must recover from stale pooled socket");
+        assert_eq!(res_2.status(), axum::http::StatusCode::OK);
+
+        server.await.expect("server task");
+    }
 }

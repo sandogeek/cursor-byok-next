@@ -42,7 +42,7 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[error(transparent)]
+    #[error("{}", format_error_chain(.0))]
     Http(#[from] reqwest::Error),
     /// SQLite failed; `context` says which operation it was.
     #[error("storage error while {context}: {source}")]
@@ -59,6 +59,20 @@ pub enum Error {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+}
+
+/// Formats an error together with its `source()` chain so transport failures
+/// like `reqwest::Error` surface the root cause (DNS, TLS, reset, EOF) instead
+/// of only `error sending request for url (...)`.
+fn format_error_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut current = error.source();
+    while let Some(source) = current {
+        message.push_str(": ");
+        message.push_str(&source.to_string());
+        current = source.source();
+    }
+    message
 }
 
 impl Error {
@@ -141,5 +155,24 @@ impl IntoResponse for Error {
         #[cfg(not(feature = "cursor-capture"))]
         let _ = is_upstream_http;
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_error_chain;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("outer")]
+    struct Outer(#[source] Inner);
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("inner cause")]
+    struct Inner;
+
+    #[test]
+    fn format_error_chain_appends_nested_sources() {
+        let error = Outer(Inner);
+        assert_eq!(format_error_chain(&error), "outer: inner cause");
     }
 }
