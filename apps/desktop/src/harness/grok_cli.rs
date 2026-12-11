@@ -8,16 +8,101 @@
 //!   in `HKCU\Environment\Path` with `WM_SETTINGCHANGE`.
 
 use std::{
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use nsh_core::prelude::JsObject;
+use serde::{Deserialize, Serialize};
 
 use super::{Error, Result, account};
 
 const BLOCK_START: &str = "# >>> cursor-byok-next grokk >>>";
 const BLOCK_END: &str = "# <<< cursor-byok-next grokk <<<";
+
+const fn default_true() -> bool {
+    true
+}
+
+fn normalize_optional_model(model: Option<String>) -> Option<String> {
+    model
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+}
+
+/// User-configured auxiliary call policy injected by the managed `grokk` launcher.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent Grok CLI feature toggles persisted 1:1 as JSON booleans"
+)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsObject)]
+#[serde(rename_all = "camelCase")]
+pub struct GrokCliSettings {
+    /// Whether Grok TUI predicts the next user prompt after each turn (`GROK_PROMPT_SUGGESTIONS`).
+    #[serde(default = "default_true")]
+    pub prompt_suggestions: bool,
+    /// Optional BYOK model id (`custom:<provider>/<model>`) for prompt suggestions
+    /// (`GROK_PROMPT_SUGGESTIONS_MODEL`). `None` follows the session model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_suggestions_model: Option<String>,
+    /// Whether Grok generates a short summary after each turn (`GROK_TURN_SUMMARY`).
+    #[serde(default = "default_true")]
+    pub turn_summary: bool,
+    /// Whether Grok refreshes the session title after early turns (`GROK_TITLE_REFRESH`).
+    #[serde(default = "default_true")]
+    pub title_refresh: bool,
+    /// Whether Grok generates a session recap when resuming (`GROK_SESSION_RECAP`).
+    #[serde(default = "default_true")]
+    pub session_recap: bool,
+    /// Optional BYOK model id (`custom:<provider>/<model>`) for session titles and summaries
+    /// (`GROK_SESSION_SUMMARY_MODEL`). `None` follows the session model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_summary_model: Option<String>,
+}
+
+impl Default for GrokCliSettings {
+    fn default() -> Self {
+        Self {
+            prompt_suggestions: true,
+            prompt_suggestions_model: None,
+            turn_summary: true,
+            title_refresh: true,
+            session_recap: true,
+            session_summary_model: None,
+        }
+    }
+}
+
+impl GrokCliSettings {
+    fn normalize(mut self) -> Self {
+        self.prompt_suggestions_model = normalize_optional_model(self.prompt_suggestions_model);
+        self.session_summary_model = normalize_optional_model(self.session_summary_model);
+        self
+    }
+
+    fn env_overrides(&self) -> Vec<(&'static str, String)> {
+        let mut envs = Vec::new();
+        if !self.prompt_suggestions {
+            envs.push(("GROK_PROMPT_SUGGESTIONS", "0".to_owned()));
+        } else if let Some(model) = &self.prompt_suggestions_model {
+            envs.push(("GROK_PROMPT_SUGGESTIONS_MODEL", model.clone()));
+        }
+        if !self.turn_summary {
+            envs.push(("GROK_TURN_SUMMARY", "0".to_owned()));
+        }
+        if !self.title_refresh {
+            envs.push(("GROK_TITLE_REFRESH", "0".to_owned()));
+        }
+        if !self.session_recap {
+            envs.push(("GROK_SESSION_RECAP", "0".to_owned()));
+        }
+        if let Some(model) = &self.session_summary_model {
+            envs.push(("GROK_SESSION_SUMMARY_MODEL", model.clone()));
+        }
+        envs
+    }
+}
 
 /// How `<data_dir>/cli/bin` is registered onto `PATH`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +130,8 @@ pub struct GrokCliStatus {
     /// Whether `~/.grok/config.toml` configures a direct `base_url` override that
     /// bypasses the local proxy via `privateInference`.
     pub direct_override: bool,
+    /// Auxiliary call switches and model overrides injected by `grokk`.
+    pub settings: GrokCliSettings,
 }
 
 /// Manages the `grokk` launcher scripts, `PATH` registration, and `config.toml` probe.
@@ -93,15 +180,48 @@ impl GrokCliStore {
         self.data_dir.join("ca").join("ca.crt")
     }
 
+    fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("grok_cli.json")
+    }
+
+    fn load_settings(&self) -> GrokCliSettings {
+        let path = self.settings_path();
+        match fs::read_to_string(&path) {
+            Ok(data) => match serde_json::from_str::<GrokCliSettings>(&data) {
+                Ok(settings) => settings.normalize(),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "grok_cli.json is not valid JSON; using default Grok CLI settings"
+                    );
+                    GrokCliSettings::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                GrokCliSettings::default()
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "cannot read grok_cli.json; using default Grok CLI settings"
+                );
+                GrokCliSettings::default()
+            }
+        }
+    }
+
     /// Probes the current `grokk` launcher state without returning errors.
     #[must_use]
     pub fn status(&self, proxy_url: Option<&str>) -> GrokCliStatus {
         let supported = !matches!(self.target, PathTarget::Unsupported);
         let installed = self.is_installed();
+        let settings = self.load_settings();
         let command = if installed {
             self.activate_command()
         } else {
-            self.one_shot_command(proxy_url)
+            self.one_shot_command(proxy_url, &settings)
         };
         let rc_path = match &self.target {
             PathTarget::ShellRc(path) => Some(display_path(path)),
@@ -114,6 +234,7 @@ impl GrokCliStore {
             rc_path,
             command,
             direct_override: has_direct_base_url(&self.grok_config),
+            settings,
         }
     }
 
@@ -123,6 +244,19 @@ impl GrokCliStore {
             super::TakeoverIntent::Enabled => self.install(),
             super::TakeoverIntent::Disabled => self.uninstall(),
         }
+    }
+
+    /// Persists the auxiliary call settings and refreshes any installed `grokk` launcher script.
+    pub fn set_settings(&self, settings: GrokCliSettings) -> Result<()> {
+        let normalized = settings.normalize();
+        let json = serde_json::to_string_pretty(&normalized).map_err(|error| {
+            Error::Config(format!("failed to serialize grok CLI settings: {error}"))
+        })?;
+        write_atomic(&self.settings_path(), &json)?;
+        if self.is_installed() {
+            self.write_launchers(&normalized)?;
+        }
+        Ok(())
     }
 
     fn is_installed(&self) -> bool {
@@ -141,16 +275,26 @@ impl GrokCliStore {
         }
     }
 
+    fn write_launchers(&self, settings: &GrokCliSettings) -> Result<()> {
+        let token = account::local_token()?;
+        let posix_script = render_posix_launcher(&self.data_dir, &token, settings);
+        write_atomic(&self.posix_launcher(), &posix_script)?;
+        set_executable(&self.posix_launcher())?;
+        if matches!(self.target, PathTarget::WindowsUserPath) {
+            let cmd_script = render_windows_cmd_launcher(&self.data_dir, &token, settings);
+            write_atomic(&self.cmd_launcher(), &cmd_script)?;
+        }
+        Ok(())
+    }
+
     fn install(&self) -> Result<()> {
         if matches!(self.target, PathTarget::Unsupported) {
             return Err(Error::Config(
                 "automatic grokk installation is not supported on this platform".into(),
             ));
         }
-        let token = account::local_token()?;
-        let posix_script = render_posix_launcher(&self.data_dir, &token);
-        write_atomic(&self.posix_launcher(), &posix_script)?;
-        set_executable(&self.posix_launcher())?;
+        let settings = self.load_settings();
+        self.write_launchers(&settings)?;
 
         match &self.target {
             PathTarget::ShellRc(rc_path) => {
@@ -165,8 +309,6 @@ impl GrokCliStore {
                 tracing::info!(rc = %rc_path.display(), "installed managed grokk launcher");
             }
             PathTarget::WindowsUserPath => {
-                let cmd_script = render_windows_cmd_launcher(&self.data_dir, &token);
-                write_atomic(&self.cmd_launcher(), &cmd_script)?;
                 ensure_windows_user_path(&self.bin_dir())?;
                 tracing::info!(dir = %self.bin_dir().display(), "installed managed grokk launcher");
             }
@@ -212,26 +354,41 @@ impl GrokCliStore {
         }
     }
 
-    fn one_shot_command(&self, proxy_url: Option<&str>) -> String {
+    fn one_shot_command(&self, proxy_url: Option<&str>, settings: &GrokCliSettings) -> String {
         let proxy = proxy_url.unwrap_or("http://127.0.0.1:<port>");
         let ca = self.ca_cert_path();
         let token = account::local_token().unwrap_or_default();
+        let extra = settings.env_overrides();
         if matches!(self.target, PathTarget::WindowsUserPath) || cfg!(target_os = "windows") {
-            format!(
-                "$env:HTTPS_PROXY={}; $env:HTTP_PROXY={}; $env:NODE_USE_ENV_PROXY='1'; $env:NODE_USE_SYSTEM_CA='1'; $env:NODE_EXTRA_CA_CERTS={}; $env:GROK_HTTP_COMPATIBILITY='http1.1'; $env:CURSOR_AUTH_TOKEN={}; grok",
-                ps_quote_str(proxy),
-                ps_quote_str(proxy),
-                ps_quote(&ca),
-                ps_quote_str(&token),
-            )
+            let mut parts = vec![
+                format!("$env:HTTPS_PROXY={}", ps_quote_str(proxy)),
+                format!("$env:HTTP_PROXY={}", ps_quote_str(proxy)),
+                "$env:NODE_USE_ENV_PROXY='1'".to_owned(),
+                "$env:NODE_USE_SYSTEM_CA='1'".to_owned(),
+                format!("$env:NODE_EXTRA_CA_CERTS={}", ps_quote(&ca)),
+                "$env:GROK_HTTP_COMPATIBILITY='http1.1'".to_owned(),
+                format!("$env:CURSOR_AUTH_TOKEN={}", ps_quote_str(&token)),
+            ];
+            for (key, value) in extra {
+                parts.push(format!("$env:{key}={}", ps_quote_str(&value)));
+            }
+            parts.push("grok".to_owned());
+            parts.join("; ")
         } else {
-            format!(
-                "HTTPS_PROXY={} HTTP_PROXY={} NODE_USE_ENV_PROXY=1 NODE_USE_SYSTEM_CA=1 NODE_EXTRA_CA_CERTS={} GROK_HTTP_COMPATIBILITY=http1.1 CURSOR_AUTH_TOKEN={} grok",
-                posix_quote_str(proxy),
-                posix_quote_str(proxy),
-                posix_quote(&ca),
-                posix_quote_str(&token),
-            )
+            let mut parts = vec![
+                format!("HTTPS_PROXY={}", posix_quote_str(proxy)),
+                format!("HTTP_PROXY={}", posix_quote_str(proxy)),
+                "NODE_USE_ENV_PROXY=1".to_owned(),
+                "NODE_USE_SYSTEM_CA=1".to_owned(),
+                format!("NODE_EXTRA_CA_CERTS={}", posix_quote(&ca)),
+                "GROK_HTTP_COMPATIBILITY=http1.1".to_owned(),
+                format!("CURSOR_AUTH_TOKEN={}", posix_quote_str(&token)),
+            ];
+            for (key, value) in extra {
+                parts.push(format!("{key}={}", posix_quote_str(&value)));
+            }
+            parts.push("grok".to_owned());
+            parts.join(" ")
         }
     }
 }
@@ -351,9 +508,17 @@ fn render_posix_rc_block(bin_dir: &Path) -> String {
     format!("{BLOCK_START}\nexport PATH={quoted}:\"$PATH\"\n{BLOCK_END}")
 }
 
-fn render_posix_launcher(data_dir: &Path, local_token: &str) -> String {
+fn render_posix_launcher(data_dir: &Path, local_token: &str, settings: &GrokCliSettings) -> String {
     let dir = posix_quote(data_dir);
     let token = posix_quote_str(local_token);
+    let mut extra_exports = String::new();
+    for (key, value) in settings.env_overrides() {
+        let quoted = posix_quote_str(&value);
+        let _ = writeln!(
+            extra_exports,
+            "  if [ -z \"${{{key}:-}}\" ]; then export {key}={quoted}; fi"
+        );
+    }
     format!(
         r#"#!/bin/sh
 # Managed by Cursor-BYOK-Next. Changes are overwritten when reinstalled.
@@ -378,7 +543,7 @@ if [ -f "$_cbn_state" ] && [ -f "$_cbn_ca" ]; then
 fi
 if [ -n "$_cbn_port" ]; then
   _cbn_proxy="http://127.0.0.1:$_cbn_port"
-  if [ -z "${{CURSOR_AUTH_TOKEN:-}}" ] && [ -z "${{CURSOR_API_KEY:-}}" ]; then
+{extra_exports}  if [ -z "${{CURSOR_AUTH_TOKEN:-}}" ] && [ -z "${{CURSOR_API_KEY:-}}" ]; then
     exec env \
       HTTPS_PROXY="$_cbn_proxy" \
       HTTP_PROXY="$_cbn_proxy" \
@@ -403,8 +568,27 @@ exec "$_cbn_grok" "$@"
     )
 }
 
-fn render_windows_cmd_launcher(data_dir: &Path, local_token: &str) -> String {
+fn sanitize_cmd_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|&ch| ch != '"' && ch != '\r' && ch != '\n')
+        .collect()
+}
+
+fn render_windows_cmd_launcher(
+    data_dir: &Path,
+    local_token: &str,
+    settings: &GrokCliSettings,
+) -> String {
     let dir = data_dir.display();
+    let mut extra_sets = String::new();
+    for (key, value) in settings.env_overrides() {
+        let safe = sanitize_cmd_value(&value);
+        let _ = write!(
+            extra_sets,
+            "  if not defined {key} set \"{key}={safe}\"\r\n"
+        );
+    }
     format!(
         "@echo off\r\n\
 setlocal EnableExtensions\r\n\
@@ -428,6 +612,7 @@ if defined _cbn_port (\r\n\
   set \"NODE_USE_SYSTEM_CA=1\"\r\n\
   set \"NODE_EXTRA_CA_CERTS=%_cbn_ca%\"\r\n\
   set \"GROK_HTTP_COMPATIBILITY=http1.1\"\r\n\
+{extra_sets}\
   if not defined CURSOR_AUTH_TOKEN if not defined CURSOR_API_KEY (\r\n\
     set \"CURSOR_AUTH_TOKEN={local_token}\"\r\n\
   )\r\n\
@@ -573,6 +758,7 @@ mod tests {
         let cmd = render_windows_cmd_launcher(
             Path::new(r"C:\Users\demo\.cursor-byok-next"),
             "demo-token",
+            &GrokCliSettings::default(),
         );
         assert!(cmd.contains("setlocal EnableExtensions"));
         assert!(cmd.contains(r#"set "_cbn_dir=C:\Users\demo\.cursor-byok-next""#));
@@ -594,5 +780,106 @@ mod tests {
         )
         .unwrap();
         assert!(has_direct_base_url(&config));
+    }
+
+    #[test]
+    fn grok_cli_settings_persist_refresh_launcher_and_populate_one_shot_command() {
+        let dir = tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        let store = GrokCliStore::at(
+            dir.path().join("data"),
+            Some(rc),
+            dir.path().join("config.toml"),
+        );
+
+        let initial = store.status(Some("http://127.0.0.1:61234"));
+        assert_eq!(initial.settings, GrokCliSettings::default());
+        assert!(!initial.command.contains("GROK_PROMPT_SUGGESTIONS"));
+        assert!(!initial.command.contains("GROK_TURN_SUMMARY"));
+
+        let custom = GrokCliSettings {
+            prompt_suggestions: false,
+            prompt_suggestions_model: Some("  custom:acme/fast-suggest  ".to_owned()),
+            turn_summary: false,
+            title_refresh: false,
+            session_recap: false,
+            session_summary_model: Some("  custom:acme/fast-summary  ".to_owned()),
+        };
+        store.set_settings(custom).unwrap();
+
+        let after_save = store.status(Some("http://127.0.0.1:61234"));
+        assert!(!after_save.settings.prompt_suggestions);
+        assert_eq!(
+            after_save.settings.prompt_suggestions_model.as_deref(),
+            Some("custom:acme/fast-suggest")
+        );
+        assert_eq!(
+            after_save.settings.session_summary_model.as_deref(),
+            Some("custom:acme/fast-summary")
+        );
+        assert!(after_save.command.contains("GROK_PROMPT_SUGGESTIONS='0'"));
+        assert!(!after_save.command.contains("GROK_PROMPT_SUGGESTIONS_MODEL"));
+        assert!(after_save.command.contains("GROK_TURN_SUMMARY='0'"));
+        assert!(after_save.command.contains("GROK_TITLE_REFRESH='0'"));
+        assert!(after_save.command.contains("GROK_SESSION_RECAP='0'"));
+        assert!(
+            after_save
+                .command
+                .contains("GROK_SESSION_SUMMARY_MODEL='custom:acme/fast-summary'")
+        );
+
+        // Installing picks up persisted settings.
+        store
+            .set_installed(super::super::TakeoverIntent::Enabled)
+            .unwrap();
+        let launcher = fs::read_to_string(store.posix_launcher()).unwrap();
+        assert!(launcher.contains("export GROK_PROMPT_SUGGESTIONS='0'"));
+        assert!(launcher.contains("export GROK_TURN_SUMMARY='0'"));
+        assert!(launcher.contains("export GROK_SESSION_SUMMARY_MODEL='custom:acme/fast-summary'"));
+
+        // Re-enabling prompt suggestions refreshes the installed launcher with its model.
+        store
+            .set_settings(GrokCliSettings {
+                prompt_suggestions: true,
+                prompt_suggestions_model: Some("custom:acme/fast-suggest".to_owned()),
+                turn_summary: true,
+                title_refresh: true,
+                session_recap: true,
+                session_summary_model: None,
+            })
+            .unwrap();
+        let refreshed = fs::read_to_string(store.posix_launcher()).unwrap();
+        assert!(!refreshed.contains("GROK_PROMPT_SUGGESTIONS="));
+        assert!(
+            refreshed.contains("export GROK_PROMPT_SUGGESTIONS_MODEL='custom:acme/fast-suggest'")
+        );
+        assert!(!refreshed.contains("GROK_TURN_SUMMARY"));
+        assert!(!refreshed.contains("GROK_SESSION_SUMMARY_MODEL"));
+    }
+
+    #[test]
+    fn windows_cmd_launcher_includes_grok_cli_setting_overrides() {
+        let cmd = render_windows_cmd_launcher(
+            Path::new(r"C:\Users\demo\.cursor-byok-next"),
+            "demo-token",
+            &GrokCliSettings {
+                prompt_suggestions: false,
+                prompt_suggestions_model: None,
+                turn_summary: false,
+                title_refresh: true,
+                session_recap: true,
+                session_summary_model: Some("custom:acme/fast-summary".to_owned()),
+            },
+        );
+        assert!(
+            cmd.contains(
+                r#"if not defined GROK_PROMPT_SUGGESTIONS set "GROK_PROMPT_SUGGESTIONS=0""#
+            )
+        );
+        assert!(cmd.contains(r#"if not defined GROK_TURN_SUMMARY set "GROK_TURN_SUMMARY=0""#));
+        assert!(cmd.contains(
+            r#"if not defined GROK_SESSION_SUMMARY_MODEL set "GROK_SESSION_SUMMARY_MODEL=custom:acme/fast-summary""#
+        ));
+        assert!(!cmd.contains("GROK_TITLE_REFRESH"));
     }
 }

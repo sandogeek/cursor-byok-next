@@ -1,7 +1,7 @@
 import { effect, resource, signal, Text, View } from "nsh";
 import { Button as BaseButton, Collapsible } from "nsh/base";
 import { t } from "nsh/i18n";
-import type { HarnessState } from "cursor-byok-next/native";
+import type { GrokCliSettings, HarnessState } from "cursor-byok-next/native";
 import { Button, IconButton } from "../ui/Button";
 import { Dialog, type DialogOrigin } from "../ui/Dialog";
 import { Icon } from "../ui/Icon";
@@ -9,6 +9,7 @@ import { colorMotion } from "../ui/motion";
 import { copyText } from "../ui/Record";
 import { StatusBadge, Surface } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
+import { defaultGrokCliSettings } from "./GrokCliSettings";
 import { useAppServices } from "./services";
 
 export interface CursorTakeover {
@@ -17,6 +18,7 @@ export interface CursorTakeover {
   setEnabled(enabled: boolean): Promise<HarnessState>;
   setPreferredPort(port: number | null): Promise<HarnessState>;
   setGrokCliEnabled(enabled: boolean): Promise<HarnessState>;
+  setGrokCliSettings(settings: GrokCliSettings): Promise<HarnessState>;
 }
 
 export const initialHarnessState: HarnessState = {
@@ -32,6 +34,7 @@ export const initialHarnessState: HarnessState = {
     rcPath: null,
     command: "",
     directOverride: false,
+    settings: defaultGrokCliSettings,
   },
 };
 

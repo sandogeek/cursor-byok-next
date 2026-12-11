@@ -527,6 +527,7 @@ settings:
     general: General
     models: Models
     tools: Tools
+    cli: CLI
     network: Network & data
     about: About
   port:
@@ -749,6 +750,25 @@ settings:
     modeHintAsync: "Async background: defaults subagents to run in the background with completion notifications (next turn)."
     sync: Sync blocking
     async: Async background
+  grokCli:
+    title: Grok CLI side calls
+    detail: Applies on next grokk launch
+    promptSuggestions: Next-prompt suggestions
+    promptSuggestionsHint: Predicts the next prompt as ghost text after each turn (GROK_PROMPT_SUGGESTIONS). Turn off to skip this extra call.
+    promptSuggestionsModel: Suggestion model
+    promptSuggestionsModelHint: Model used for next-prompt suggestions (GROK_PROMPT_SUGGESTIONS_MODEL). Defaults to the session model.
+    turnSummary: Turn summary
+    turnSummaryHint: Generates a short summary after each turn for session lists (GROK_TURN_SUMMARY). Turn off to skip this extra call.
+    titleRefresh: Auto-refresh session title
+    titleRefreshHint: Regenerates the session title after early turns based on full context (GROK_TITLE_REFRESH).
+    sessionRecap: Session recap
+    sessionRecapHint: Generates a brief recap when returning to a session (GROK_SESSION_RECAP).
+    sessionSummaryModel: Title & summary model
+    sessionSummaryModelHint: Model used for first-turn title, title refresh, turn summaries, and recaps (GROK_SESSION_SUMMARY_MODEL). Still used for the first-turn title even when the toggles above are off.
+    followSession: Follow session model
+    unavailable: unavailable
+    missingNotice: The saved model is disabled or has no enabled key. Side calls will fail until you pick another model or switch back to Follow session model.
+    emptyHint: No callable chat models are configured yet. Enable a provider, key, and model in Providers first.
   startup:
     title: Startup & window
   interface:

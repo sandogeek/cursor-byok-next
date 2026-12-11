@@ -65,6 +65,14 @@ const state: HarnessState = {
     rcPath: "~/.zshrc",
     command: "HTTPS_PROXY='http://127.0.0.1:39831' grok",
     directOverride: false,
+    settings: {
+      promptSuggestions: true,
+      promptSuggestionsModel: null,
+      turnSummary: true,
+      titleRefresh: true,
+      sessionRecap: true,
+      sessionSummaryModel: null,
+    },
   },
 };
 const takeover = {
@@ -73,6 +81,7 @@ const takeover = {
   setEnabled: async () => state,
   setPreferredPort: async (_port: number | null) => state,
   setGrokCliEnabled: async (_enabled: boolean) => state,
+  setGrokCliSettings: async () => state,
 };
 const sampleCall: CallRecord = {
   callId: "call-1",

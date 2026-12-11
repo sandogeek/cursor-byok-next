@@ -43,7 +43,7 @@ use self::{
 };
 
 pub use self::account::request_uses_local_cursor_token;
-pub use self::grok_cli::GrokCliStatus;
+pub use self::grok_cli::{GrokCliSettings, GrokCliStatus};
 pub use self::process::terminate_cursor as quit_cursor;
 #[cfg(feature = "cursor-capture")]
 pub use self::proxy::{ProxyCapture, ROUTE_HEADER};
@@ -401,6 +401,18 @@ impl CursorHarness {
         let paths = Arc::clone(&self.paths);
         blocking("the grok CLI integration task failed", move || {
             paths.grok_cli.set_installed(intent)
+        })
+        .await?;
+        Ok(self.report().await)
+    }
+
+    /// Saves the auxiliary call settings for the managed `grokk` CLI launcher
+    /// and refreshes the installed launcher script when present.
+    pub async fn set_grok_cli_settings(&self, settings: GrokCliSettings) -> Result<HarnessStatus> {
+        let _operation = self.operation.lock().await;
+        let paths = Arc::clone(&self.paths);
+        blocking("the grok CLI settings task failed", move || {
+            paths.grok_cli.set_settings(settings)
         })
         .await?;
         Ok(self.report().await)

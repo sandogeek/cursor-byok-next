@@ -32,6 +32,14 @@ const missing: HarnessState = {
     rcPath: "~/.zshrc",
     command: "HTTPS_PROXY='http://127.0.0.1:39831' grok",
     directOverride: false,
+    settings: {
+      promptSuggestions: true,
+      promptSuggestionsModel: null,
+      turnSummary: true,
+      titleRefresh: true,
+      sessionRecap: true,
+      sessionSummaryModel: null,
+    },
   },
 };
 const untrusted: HarnessState = {
@@ -260,6 +268,23 @@ function options(
               command: next
                 ? "export PATH='/Users/test/.cursor-byok-next/cli/bin':\"$PATH\""
                 : "HTTPS_PROXY='http://127.0.0.1:39831' grok",
+            },
+          };
+          return current;
+        },
+        "cursor.setGrokCliSettings": ({
+          settings,
+        }: {
+          settings: HarnessState["grokCli"]["settings"];
+        }) => {
+          calls.push(
+            `grok-cli-settings:${settings.promptSuggestions ? 1 : 0}:${settings.turnSummary ? 1 : 0}:${settings.titleRefresh ? 1 : 0}:${settings.sessionRecap ? 1 : 0}:${settings.promptSuggestionsModel ?? ""}:${settings.sessionSummaryModel ?? ""}`,
+          );
+          current = {
+            ...current,
+            grokCli: {
+              ...current.grokCli,
+              settings,
             },
           };
           return current;
@@ -3293,4 +3318,58 @@ test("Windows 增强字体下载失败时显示内联提示并保留系统字体
   await winApp.press("id:settings-font-enhanced");
   await winApp.waitUntil(() => winApp.texts().some((text) => text.includes("镜像连接超时")));
   expect(winApp.shows("id:settings-font-clear-cache")).toBe(false);
+});
+
+test("系统设置中可配置 Grok CLI 辅助调用开关与模型", async () => {
+  const calls: string[] = [];
+  const seed: CustomProviderView[] = [
+    {
+      id: "acme",
+      name: "acme",
+      kind: "custom",
+      baseUrl: "https://acme.test/v1",
+      host: "acme.test",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k1", label: "主密钥", maskedSecret: "sk-1...abcd", enabled: true }],
+      models: [
+        {
+          id: "gpt-4o-mini",
+          displayName: "GPT-4o Mini",
+          protocol: null,
+          images: false,
+          maxOutputTokens: null,
+          contextWindow: null,
+          price: null,
+          efforts: null,
+          fast: false,
+          callIdPolicy: "preserve",
+          systemPrompt: null,
+          headers: [],
+          enabled: true,
+        },
+      ],
+    },
+  ];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls, seed));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-cli"));
+  await app.press("id:settings-tab-cli");
+  expect(app.accessibility("id:settings-tab-cli")?.selected).toBe(true);
+  await app.waitUntil(() => app.shows("id:settings-grok-prompt-suggestions"));
+  expect(app.texts()).not.toContain("模型选择器");
+  expect(app.texts()).not.toContain("代理端口");
+
+  await app.press("id:settings-grok-prompt-suggestions");
+  await app.waitUntil(() => calls.includes("grok-cli-settings:0:1:1:1::"));
+
+  await app.press("id:settings-grok-turn-summary");
+  await app.waitUntil(() => calls.includes("grok-cli-settings:0:0:1:1::"));
+
+  await app.press("id:settings-grok-session-summary-model");
+  await app.waitUntil(() => app.texts().includes("GPT-4o Mini · acme"));
+  await app.press("GPT-4o Mini · acme");
+  await app.waitUntil(() =>
+    calls.includes("grok-cli-settings:0:0:1:1::custom:acme/gpt-4o-mini"),
+  );
 });

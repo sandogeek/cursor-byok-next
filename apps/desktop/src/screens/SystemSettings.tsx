@@ -2,9 +2,10 @@ import { appInfo, createMotion, openUrl, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, DesktopState, ImageGenPatch, InterfaceFont, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, SubagentMode, WebToolsPatch } from "cursor-byok-next/native";
+import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, DesktopState, GrokCliSettings as GrokCliConfig, ImageGenPatch, InterfaceFont, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, SubagentMode, WebToolsPatch } from "cursor-byok-next/native";
 import { useAppServices } from "./services";
 import { AskQuestionSettings, defaultAskQuestionSettings } from "./AskQuestionSettings";
+import { defaultGrokCliSettings, GrokCliSettings } from "./GrokCliSettings";
 import { defaultImageGenState, ImageGenSettings } from "./ImageGenSettings";
 import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
 import { chooseAppearance, readAppearance, type Appearance } from "../ui/appearance";
@@ -97,8 +98,8 @@ const initialModels: ModelsState = {
 };
 const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
-type SettingsCategory = "all" | "general" | "models" | "tools" | "network" | "about";
-const CATEGORY_ORDER: readonly SettingsCategory[] = ["all", "general", "models", "tools", "network", "about"];
+type SettingsCategory = "all" | "general" | "models" | "tools" | "cli" | "network" | "about";
+const CATEGORY_ORDER: readonly SettingsCategory[] = ["all", "general", "models", "tools", "cli", "network", "about"];
 
 const FLASH_MODEL_PATTERN = /(?:^|[^a-z0-9])flash(?:[^a-z0-9]|$)/i;
 
@@ -327,6 +328,12 @@ export function SystemSettings() {
     });
   };
 
+  const saveGrokCliSettings = (next: GrokCliConfig) => {
+    void perform(async () => {
+      takeoverController.mutate(await takeover.setGrokCliSettings(next));
+    });
+  };
+
   const saveWebTools = (patch: WebToolsPatch) => {
     if (!webToolsService) return Promise.resolve();
     const client = webToolsService;
@@ -550,6 +557,7 @@ export function SystemSettings() {
     { value: "general", title: t("settings.categories.general"), testID: "settings-tab-general" },
     { value: "models", title: t("settings.categories.models"), testID: "settings-tab-models" },
     { value: "tools", title: t("settings.categories.tools"), testID: "settings-tab-tools" },
+    { value: "cli", title: t("settings.categories.cli"), testID: "settings-tab-cli" },
     { value: "network", title: t("settings.categories.network"), testID: "settings-tab-network" },
     { value: "about", title: t("settings.categories.about"), testID: "settings-tab-about" },
   ];
@@ -792,11 +800,22 @@ export function SystemSettings() {
             </If>
           </If>
 
+          <If when={showCategory("cli")}>
+            <GrokCliSettings
+              value={() => current().grokCli.settings ?? defaultGrokCliSettings}
+              callableModels={callableChatModels}
+              providersLoaded={() => !providers.loading()}
+              disabled={() => busy() || takeoverController.loading()}
+              staggerIndex={sectionIndex(9, 0)}
+              onChange={saveGrokCliSettings}
+            />
+          </If>
+
           <If when={showCategory("network")}>
             <SettingGroup
               label={t("settings.port.title")}
               icon="settings"
-              staggerIndex={sectionIndex(9, 0)}
+              staggerIndex={sectionIndex(10, 0)}
               detail={t("settings.port.current", { port: current().proxyPort ? String(current().proxyPort) : t("settings.port.unbound") })}
             >
               <SettingRow

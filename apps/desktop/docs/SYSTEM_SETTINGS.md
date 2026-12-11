@@ -53,7 +53,11 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── Models.setAutoReviewModel(id | null)      持久化 autoReviewModel 并广播给 RunReady；设为关闭时清空为 null；已保存模型不可用时行内显示 warning 提示
 │   ├── Models.setCommitMessageModel(id | null)   持久化 commitMessageModel；设为关闭时清空为 null（转发官方）；已保存模型不可用时行内显示 warning 提示
 │   ├── Models.setAskQuestion(config)             持久化 askQuestion（默认开启 Plan + Agent、决策引导、严格工具描述）并经 watch 广播给 RunReady；5 个提示词与防滥用选项默认折叠在「高级选项」内（摘要实时展示引导强度与约束计数），点击后展开；修改会改变提示词前缀的项（启用模式、提示词引导、严格工具描述、用户规则）前弹出二次确认，系统提醒与首轮自动拒绝直接生效；全关闭时摘要显示「已关闭」并禁用提示词与强约束开关（`AskQuestionSettings.tsx`）
-│   └── Models.setSubagentMode(mode)              持久化 subagentMode（默认 `sync` 同步阻塞 / 可选 `async` 异步后台）并经 watch 广播给 RunReady / project / ResponseEncoder，从下一轮对话生效
+│   ├── Models.setSubagentMode(mode)              持久化 subagentMode（默认 `sync` 同步阻塞 / 可选 `async` 异步后台）并经 watch 广播给 RunReady / project / ResponseEncoder，从下一轮对话生效
+│   └── Grok CLI 辅助调用（`GrokCliSettings.tsx`）
+│       ├── 读 takeoverController.current().grokCli.settings（来自 `grok_cli.json`）
+│       ├── Harness.setGrokCliSettings(settings)  原子写 `grok_cli.json`；若 `grokk` 已安装则同步刷新启动脚本，未安装时同步更新一次性启动命令中的环境变量（`GROK_PROMPT_SUGGESTIONS` / `GROK_PROMPT_SUGGESTIONS_MODEL` / `GROK_TURN_SUMMARY` / `GROK_TITLE_REFRESH` / `GROK_SESSION_RECAP` / `GROK_SESSION_SUMMARY_MODEL`），并尊重终端外层显式传入的同名环境变量
+│       └── 下次通过 `grokk` 启动 `grok` 时生效；即使关闭建议/摘要/刷新，新会话首轮标题仍会使用「标题与摘要模型」
 ├── 调用记录（详细模式与清理只在这里；调用列表页只读）
 │   ├── resource(() => calls.snapshot())        detailed / storage 计数 / degraded
 │   ├── 详细记录开关 → Calls.setDetailed → CallsSnapshot
@@ -102,6 +106,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 ├── ~/.cursor-byok-next/（开发态默认 ~/.cursor-byok-next-dev/，可用 CURSOR_BYOK_NEXT_DATA_DIR 覆盖）
 │   ├── instance.lock                  进程级文件排他锁（记录 PID / dataDir）
 │   ├── harness.json                   enabled / proxyPort / preferredPort（可选 feature `cursor-capture` 时还有 captureEnabled）
+│   ├── grok_cli.json                  grokk 辅助调用开关（promptSuggestions / turnSummary / titleRefresh / sessionRecap）与模型覆盖（promptSuggestionsModel / sessionSummaryModel）
 │   ├── catalog.json                   defaultContext / hideOfficialModels / autoReviewModel / commitMessageModel / askQuestion / subagentMode
 │   ├── desktop.json                   dockIcon（Visible / Hidden，默认 Visible）+ silentStart（默认 false）+ interfaceFont（system / enhanced，默认 system）
 │   ├── fonts/NotoSansSC[wght].ttf     Windows 可选增强界面字体缓存（按需下载）

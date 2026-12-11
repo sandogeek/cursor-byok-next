@@ -527,6 +527,7 @@ settings:
     general: 常规
     models: 模型
     tools: 工具
+    cli: CLI
     network: 网络与数据
     about: 关于
   port:
@@ -749,6 +750,25 @@ settings:
     modeHintAsync: 异步后台：默认在后台运行子代理，完成后自动通知主代理（下一轮生效）。
     sync: 同步阻塞
     async: 异步后台
+  grokCli:
+    title: Grok CLI 辅助调用
+    detail: 下次通过 grokk 启动时生效
+    promptSuggestions: 下一句输入建议
+    promptSuggestionsHint: 每轮回复后预测下一句输入（GROK_PROMPT_SUGGESTIONS）。关闭后减少一次额外调用。
+    promptSuggestionsModel: 输入建议模型
+    promptSuggestionsModelHint: 指定生成输入建议的模型（GROK_PROMPT_SUGGESTIONS_MODEL）；默认跟随当前会话模型。
+    turnSummary: 本轮回复摘要
+    turnSummaryHint: 每轮结束后生成简短摘要供会话列表展示（GROK_TURN_SUMMARY）。关闭后减少一次额外调用。
+    titleRefresh: 自动刷新会话标题
+    titleRefreshHint: 对话前几轮根据完整上下文重新生成标题（GROK_TITLE_REFRESH）。
+    sessionRecap: 会话回顾
+    sessionRecapHint: 切回会话时生成近期进展回顾（GROK_SESSION_RECAP）。
+    sessionSummaryModel: 标题与摘要模型
+    sessionSummaryModelHint: 指定首次会话标题、标题刷新、本轮摘要与会话回顾使用的模型（GROK_SESSION_SUMMARY_MODEL）；即使关闭上述开关，首轮标题仍会使用此模型。
+    followSession: 跟随当前会话模型
+    unavailable: 不可用
+    missingNotice: 当前保存的模型已禁用或缺少可用密钥，辅助调用将失败，请改选模型或切回「跟随当前会话模型」。
+    emptyHint: 暂无可用对话模型，请先在「供应商」页启用供应商、密钥和模型。
   startup:
     title: 启动与窗口
   interface:

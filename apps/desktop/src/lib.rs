@@ -44,6 +44,7 @@ pub use self::calls::{
 use self::calls::{CallStore, PayloadStorage};
 pub use self::desktop::{AppAppearance, WindowPresence};
 pub use self::fonts::InterfaceFont;
+pub use self::harness::GrokCliSettings;
 use self::harness::{
     CaState as HarnessCa, CursorHarness, Error as HarnessError, GrokCliStatus, HarnessPaths,
     HarnessStatus, IntegrationState as HarnessIntegration,
@@ -642,6 +643,8 @@ pub struct GrokCliState {
     pub command: String,
     /// Whether `~/.grok/config.toml` defines a direct `base_url` override.
     pub direct_override: bool,
+    /// Auxiliary call settings injected by `grokk`.
+    pub settings: GrokCliSettings,
 }
 
 impl From<GrokCliStatus> for GrokCliState {
@@ -652,6 +655,7 @@ impl From<GrokCliStatus> for GrokCliState {
             rc_path: value.rc_path,
             command: value.command,
             direct_override: value.direct_override,
+            settings: value.settings,
         }
     }
 }
@@ -813,6 +817,18 @@ impl Harness {
     ) -> Result<HarnessState, HarnessError> {
         this.with(|harness| Arc::clone(&harness.inner))
             .set_grok_cli(enabled.into())
+            .await
+            .map(Into::into)
+    }
+
+    /// Saves the auxiliary call settings for the managed `grokk` CLI launcher
+    /// and refreshes the installed launcher script when present.
+    pub async fn set_grok_cli_settings(
+        this: Instance<Self>,
+        settings: GrokCliSettings,
+    ) -> Result<HarnessState, HarnessError> {
+        this.with(|harness| Arc::clone(&harness.inner))
+            .set_grok_cli_settings(settings)
             .await
             .map(Into::into)
     }

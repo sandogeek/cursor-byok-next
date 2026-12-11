@@ -48,6 +48,8 @@ const baseTakeover = {
   setEnabled: (enabled: boolean) => host.call<HarnessState>("cursor.setEnabled", { enabled }),
   setPreferredPort: (port: number | null) => host.call<HarnessState>("cursor.setPreferredPort", { port }),
   setGrokCliEnabled: (enabled: boolean) => host.call<HarnessState>("cursor.setGrokCliEnabled", { enabled }),
+  setGrokCliSettings: (settings: HarnessState["grokCli"]["settings"]) =>
+    host.call<HarnessState>("cursor.setGrokCliSettings", { settings }),
 };
 
 const takeover =
