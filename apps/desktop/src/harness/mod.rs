@@ -9,23 +9,31 @@
 //! | Cursor trusts the certificates the proxy signs | [`CaManager`] | every `*.cursor.sh` request fails TLS |
 //! | Cursor believes it is signed in | [`AccountStore`] | sign-in and quota UI breaks |
 //!
-//! `process` quits Cursor and Glass's daemon so a fresh setting and session
-//! env apply on the next launch; a failed kill is optional. This module is the
-//! state machine over the three, and every entry point is safe to call twice.
+//! `process` quits Cursor and Glass's daemon, and `glass` relaunches Cursor
+//! with proxy environment variables scoped solely to Cursor's process tree
+//! (never mutating the global GUI session). This module is the state machine
+//! over the whole lifecycle, and every entry point is safe to call twice.
 
 mod account;
 mod ca;
+mod glass;
 mod grok_cli;
 mod process;
 mod proxy;
-mod session_env;
 mod settings;
 mod state;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(test, target_os = "windows"))]
 mod windows;
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use parking_lot::{Mutex as SyncMutex, RwLock};
 use serde::Serialize;
@@ -36,6 +44,7 @@ use crate::storage::{FileLock, LockHolder, LockOutcome, describe_holder};
 use self::{
     account::AccountStore,
     ca::{CaManager, LoadedCa},
+    glass::{GlassProbe, GlassStore},
     grok_cli::GrokCliStore,
     proxy::{ProxyRuntime, Routing},
     settings::{ManagedSettings, SettingsStore},
@@ -43,12 +52,12 @@ use self::{
 };
 
 pub use self::account::request_uses_local_cursor_token;
+pub use self::glass::{GlassHealth, GlassStatus};
 pub use self::grok_cli::{GrokCliSettings, GrokCliStatus};
 pub use self::process::terminate_cursor as quit_cursor;
 #[cfg(feature = "cursor-capture")]
 pub use self::proxy::{ProxyCapture, ROUTE_HEADER};
-pub use self::proxy::{Routing as ProxyRouting, UPSTREAM_URL_HEADER, is_cursor_host};
-pub use self::session_env::configure_outbound_proxy;
+pub use self::proxy::{RequestHead, Routing as ProxyRouting, UPSTREAM_URL_HEADER, is_cursor_host};
 
 /// Errors from copying Cursor's files and from running the proxy.
 ///
@@ -147,9 +156,8 @@ pub struct HarnessStatus {
     /// The port the user chose in system settings. `0` asks the OS to pick;
     /// absent means no choice was saved, so the last bound port is reused.
     pub preferred_proxy_port: Option<u16>,
-    /// Whether takeover also writes `HTTPS_PROXY`/`HTTP_PROXY`/`NODE_USE_SYSTEM_CA`
-    /// into the GUI session environment for Cursor Glass's background daemon.
-    pub glass_session_proxy: bool,
+    /// Cursor Glass daemon proxy readiness, liveness, and shortcut state.
+    pub glass: GlassStatus,
     /// Where this app keeps `harness.json`, the CA, providers and settings.
     pub data_dir: String,
     pub ca_install_command: Option<String>,
@@ -164,13 +172,14 @@ pub struct HarnessPaths {
     pub account: AccountStore,
     pub ca: CaManager,
     pub state: HarnessStateStore,
+    pub glass: GlassStore,
     pub grok_cli: GrokCliStore,
     /// The app's own directory, shown in system settings.
     pub data_dir: PathBuf,
     takeover_lock: PathBuf,
     allow_auto_restore: bool,
-    /// When false, enable/disable never quit Cursor or write session proxy env.
-    /// Tests leave this off so they cannot kill a real Cursor or the user session.
+    /// When false, enable/disable never quit or launch real Cursor processes.
+    /// Tests leave this off so they cannot touch a live Cursor session.
     live_cursor_session: bool,
 }
 
@@ -188,6 +197,7 @@ impl HarnessPaths {
             account: AccountStore::managed()?,
             ca: CaManager::at(data_dir.join("ca")),
             state: HarnessStateStore::at(data_dir.join("harness.json")),
+            glass: GlassStore::managed(data_dir.clone())?,
             grok_cli: GrokCliStore::managed(data_dir.clone())?,
             data_dir,
             takeover_lock: crate::storage::takeover_lock_path(),
@@ -207,6 +217,9 @@ pub struct CursorHarness {
     takeover_lease: Mutex<Option<FileLock>>,
     routing: Routing,
     proxy: Mutex<ProxyRuntime>,
+    /// Whether this app launched Cursor with scoped proxy environment variables
+    /// during the current takeover session.
+    glass_launched_with_proxy: AtomicBool,
     /// Whether the user wants takeover, and the port last bound. Mirrors
     /// `harness.json` so the proxy can be restarted on the same port.
     intent: RwLock<HarnessState>,
@@ -241,6 +254,7 @@ impl CursorHarness {
             takeover_lease: Mutex::new(None),
             routing: Routing::default(),
             proxy: Mutex::new(ProxyRuntime::default()),
+            glass_launched_with_proxy: AtomicBool::new(false),
             intent: RwLock::new(intent),
             #[cfg(feature = "cursor-capture")]
             capture: None,
@@ -265,7 +279,7 @@ impl CursorHarness {
     pub async fn set_backend_addr(
         &self,
         addr: SocketAddr,
-        provides: fn(&str) -> bool,
+        provides: fn(&RequestHead<'_>) -> bool,
     ) -> Result<()> {
         if !addr.ip().is_loopback() {
             return Err(Error::Config(
@@ -304,7 +318,6 @@ impl CursorHarness {
             return Ok(false);
         }
         let cleared = self.clear_proxy_settings(&url).await?;
-        self.clear_session_proxy(&url).await;
         Ok(cleared)
     }
 
@@ -367,36 +380,57 @@ impl CursorHarness {
         Ok(self.report().await)
     }
 
-    /// Toggles mirroring the local proxy into the GUI session environment for
-    /// Cursor Glass (`launchctl setenv` / `HKCU\Environment`). Off by default.
+    /// Restarts (or starts) Cursor with proxy and CA environment variables
+    /// scoped solely to Cursor's process tree so Glass's `grok-agents` daemon
+    /// routes through the active local proxy without touching global session env.
     ///
     /// # Errors
     ///
-    /// Fails when `harness.json` cannot be written; the in-memory intent then
-    /// keeps its previous value.
-    pub async fn set_glass_session_proxy(&self, intent: TakeoverIntent) -> Result<HarnessStatus> {
+    /// Fails when takeover is not currently active or Cursor cannot be located
+    /// or spawned.
+    pub async fn launch_cursor(&self) -> Result<HarnessStatus> {
         let _operation = self.operation.lock().await;
-        self.update_intent(|state| state.glass_session_proxy = intent.is_enabled())
-            .await?;
-        let running_url = self.proxy.lock().await.url();
-        match (intent, running_url) {
-            (TakeoverIntent::Enabled, Some(url)) => {
-                self.apply_session_proxy(&url).await;
-                self.recycle_cursor_processes().await;
-            }
-            (TakeoverIntent::Disabled, Some(_)) => {
-                self.recycle_cursor_processes().await;
-                self.clear_any_session_proxy().await;
-            }
-            (TakeoverIntent::Disabled, None) => {
-                if self.foreign_takeover_holder().await.is_none()
-                    && self.live_foreign_managed_proxy().await.is_none()
-                {
-                    self.clear_any_session_proxy().await;
+        let Some(url) = self.proxy.lock().await.url() else {
+            return Err(Error::Config(
+                "enable Cursor takeover before launching Cursor with the local proxy".into(),
+            ));
+        };
+        let preferred_exe = if self.paths.live_cursor_session {
+            match process::terminate_cursor_for_relaunch().await {
+                Ok(outcome) => outcome.executable,
+                Err(error) => {
+                    tracing::warn!(%error, "could not quit Cursor before scoped launch");
+                    None
                 }
             }
-            (TakeoverIntent::Enabled, None) => {}
+        } else {
+            None
+        };
+        self.routing.clear_glass_traffic();
+        if self.paths.live_cursor_session {
+            let paths = Arc::clone(&self.paths);
+            let proxy_url = url.clone();
+            blocking("the scoped Cursor launch task failed", move || {
+                paths
+                    .glass
+                    .launch_cursor(&proxy_url, preferred_exe.as_deref())
+            })
+            .await?;
         }
+        self.glass_launched_with_proxy
+            .store(true, Ordering::Relaxed);
+        Ok(self.report().await)
+    }
+
+    /// Installs or removes the desktop / Dock shortcut that launches Cursor
+    /// with the active local proxy env read dynamically from `harness.json`.
+    pub async fn set_glass_shortcut(&self, intent: TakeoverIntent) -> Result<HarnessStatus> {
+        let _operation = self.operation.lock().await;
+        let paths = Arc::clone(&self.paths);
+        blocking("the Cursor shortcut installation task failed", move || {
+            paths.glass.set_shortcut_installed(intent)
+        })
+        .await?;
         Ok(self.report().await)
     }
 
@@ -474,12 +508,6 @@ impl CursorHarness {
             return;
         }
         if !self.intent.read().enabled || self.ca_state().await != CaState::Ready {
-            if !self.intent.read().glass_session_proxy
-                && self.foreign_takeover_holder().await.is_none()
-                && self.live_foreign_managed_proxy().await.is_none()
-            {
-                self.clear_any_session_proxy().await;
-            }
             return;
         }
         let proxy_url = {
@@ -543,6 +571,7 @@ impl CursorHarness {
             };
             (settings_applied, integration)
         };
+        let glass = self.glass_status(proxy_url.as_deref()).await;
         let grok_cli = self.grok_cli_status(proxy_url.as_deref()).await;
         HarnessStatus {
             platform: std::env::consts::OS.to_owned(),
@@ -552,10 +581,30 @@ impl CursorHarness {
             proxy_port,
             proxy_url,
             preferred_proxy_port: self.intent.read().preferred_port.as_boundary(),
-            glass_session_proxy: self.intent.read().glass_session_proxy,
+            glass,
             data_dir: self.paths.data_dir.display().to_string(),
             ca_install_command: self.paths.ca.install_command(),
             grok_cli,
+        }
+    }
+
+    async fn glass_status(&self, proxy_url: Option<&str>) -> GlassStatus {
+        let probe = GlassProbe {
+            proxy_running: proxy_url.is_some(),
+            launched_with_proxy: self.glass_launched_with_proxy.load(Ordering::Relaxed),
+            last_seen_ms: self.routing.glass_last_seen_ms(),
+        };
+        let paths = Arc::clone(&self.paths);
+        match blocking("the Glass status probe task failed", move || {
+            Ok(paths.glass.status(probe))
+        })
+        .await
+        {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::warn!(%error, "could not inspect Cursor Glass status");
+                self.paths.glass.status(probe)
+            }
         }
     }
 
@@ -674,7 +723,7 @@ impl CursorHarness {
         }
         if let Some(url) = running_url {
             self.apply(&url).await?;
-            self.recycle_cursor_processes().await;
+            self.recycle_and_relaunch_cursor(&url).await;
             return Ok(());
         }
         // Load the CA before taking the proxy lock: reading and parsing the key
@@ -726,17 +775,16 @@ impl CursorHarness {
                 if let Err(cleanup) = self.clear_proxy_settings(&url).await {
                     tracing::warn!(%cleanup, "could not roll back Cursor proxy settings");
                 }
-                self.clear_session_proxy(&url).await;
                 self.proxy.lock().await.stop().await;
                 return Err(error);
             }
-            self.recycle_cursor_processes().await;
+            self.recycle_and_relaunch_cursor(&url).await;
             return Ok(());
         };
         // Another task started the proxy while this one waited for the lock.
         drop(proxy);
         self.apply(&url).await?;
-        self.recycle_cursor_processes().await;
+        self.recycle_and_relaunch_cursor(&url).await;
         Ok(())
     }
 
@@ -745,9 +793,11 @@ impl CursorHarness {
         // Glass's daemon keeps the old HTTPS_PROXY until it is recycled, even
         // after settings.json is cleared. Quit it before the listening port goes.
         self.recycle_cursor_processes().await;
+        self.glass_launched_with_proxy
+            .store(false, Ordering::Relaxed);
+        self.routing.clear_glass_traffic();
         if let Some(url) = running_url {
             self.clear_proxy_settings(&url).await?;
-            self.clear_session_proxy(&url).await;
             self.proxy.lock().await.stop().await;
             self.release_takeover_lease().await;
             return Ok(());
@@ -757,7 +807,6 @@ impl CursorHarness {
             && !is_loopback_proxy_listening(&url).await
         {
             self.clear_proxy_settings(&url).await?;
-            self.clear_session_proxy(&url).await;
         }
         self.release_takeover_lease().await;
         Ok(())
@@ -823,87 +872,65 @@ impl CursorHarness {
     }
 
     /// Points Cursor at a running proxy: the local account when this app serves
-    /// the backend, then the proxy setting and (only when opted in) the session
-    /// env Glass needs.
+    /// the backend, then Cursor's `settings.json`.
     async fn apply(&self, proxy_url: &str) -> Result<()> {
         if self.routing.has_backend() {
             self.paths.account.inject_if_missing().await?;
         }
         self.write_proxy_settings(proxy_url).await?;
-        if self.intent.read().glass_session_proxy {
-            self.apply_session_proxy(proxy_url).await;
-        } else {
-            self.clear_any_session_proxy().await;
-        }
         Ok(())
     }
 
-    /// Quits Cursor and Glass's daemon so the next launch inherits session env.
+    /// Quits a running Cursor + Glass daemon and, if Cursor was running,
+    /// immediately relaunches it with scoped proxy environment variables.
+    /// If Cursor was not running, it is left closed so takeover does not pop
+    /// open an unexpected window. Failures are logged and never block takeover.
+    async fn recycle_and_relaunch_cursor(&self, proxy_url: &str) {
+        if !self.paths.live_cursor_session {
+            return;
+        }
+        let outcome = match process::terminate_cursor_for_relaunch().await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::warn!(%error, "could not quit Cursor after applying proxy settings");
+                return;
+            }
+        };
+        if !outcome.was_running {
+            return;
+        }
+        tracing::info!("quit Cursor so the proxy settings and scoped Glass env apply");
+        self.routing.clear_glass_traffic();
+        let paths = Arc::clone(&self.paths);
+        let url = proxy_url.to_owned();
+        let exe = outcome.executable;
+        match blocking("the scoped Cursor relaunch task failed", move || {
+            paths.glass.launch_cursor(&url, exe.as_deref())
+        })
+        .await
+        {
+            Ok(()) => {
+                self.glass_launched_with_proxy
+                    .store(true, Ordering::Relaxed);
+                tracing::info!("relaunched Cursor with scoped local proxy env for Glass");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not relaunch Cursor with scoped proxy env");
+            }
+        }
+    }
+
+    /// Quits Cursor and Glass's daemon when disabling takeover.
     /// Failures are logged: this is an accelerator, never a requirement.
     async fn recycle_cursor_processes(&self) {
         if !self.paths.live_cursor_session {
             return;
         }
         match process::terminate_cursor().await {
-            Ok(true) => tracing::info!("quit Cursor so the proxy env applies"),
+            Ok(true) => tracing::info!("quit Cursor so proxy removal applies cleanly"),
             Ok(false) => {}
             Err(error) => {
-                tracing::warn!(%error, "could not quit Cursor after applying proxy settings");
-            }
-        }
-    }
-
-    async fn apply_session_proxy(&self, proxy_url: &str) {
-        if !self.paths.live_cursor_session {
-            return;
-        }
-        let url = proxy_url.to_owned();
-        match blocking("the Glass session proxy env task failed", move || {
-            session_env::apply_managed_proxy(&url)
-        })
-        .await
-        {
-            Ok(true) => tracing::info!("set the session proxy env for Glass"),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error, "could not set the session proxy env for Glass");
-            }
-        }
-    }
-
-    async fn clear_session_proxy(&self, proxy_url: &str) {
-        if !self.paths.live_cursor_session {
-            return;
-        }
-        let url = proxy_url.to_owned();
-        match blocking(
-            "the Glass session proxy env cleanup task failed",
-            move || session_env::clear_managed_proxy(&url),
-        )
-        .await
-        {
-            Ok(true) => tracing::info!("cleared the session proxy env for Glass"),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error, "could not clear the session proxy env for Glass");
-            }
-        }
-    }
-
-    async fn clear_any_session_proxy(&self) {
-        if !self.paths.live_cursor_session {
-            return;
-        }
-        match blocking(
-            "the Glass session proxy env cleanup task failed",
-            session_env::clear_any_managed_proxy,
-        )
-        .await
-        {
-            Ok(true) => tracing::info!("cleared stale managed session proxy env"),
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(%error, "could not clear stale managed session proxy env");
+                tracing::warn!(%error, "could not quit Cursor while disabling takeover");
             }
         }
     }
@@ -993,6 +1020,12 @@ mod tests {
             account: AccountStore::at(dir.path().join("state.vscdb")),
             ca: CaManager::at(dir.path().join("ca")),
             state: HarnessStateStore::at(dir.path().join("harness.json")),
+            glass: GlassStore::at(
+                dir.path().to_path_buf(),
+                dir.path().join("molten-daemon.pid"),
+                &dir.path().join("shortcuts"),
+                None,
+            ),
             grok_cli: GrokCliStore::at(
                 dir.path().to_path_buf(),
                 Some(dir.path().join(".zshrc")),
@@ -1048,7 +1081,6 @@ mod tests {
             enabled: true,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
-            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -1084,7 +1116,6 @@ mod tests {
                 enabled: false,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
-                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             })
@@ -1106,7 +1137,6 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
-            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -1139,7 +1169,6 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
-            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
@@ -1222,7 +1251,6 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
-                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             })
@@ -1245,7 +1273,6 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41001),
                 preferred_port: PortChoice::Unset,
-                glass_session_proxy: false,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             })
@@ -1309,7 +1336,6 @@ mod tests {
             enabled: true,
             proxy_port: Some(port),
             preferred_port: PortChoice::Unset,
-            glass_session_proxy: false,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };

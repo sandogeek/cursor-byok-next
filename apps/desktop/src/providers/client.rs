@@ -85,7 +85,7 @@ impl HttpClients {
             .pool_idle_timeout(HTTP_POOL_IDLE_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none());
         let builder = match route {
-            Route::Proxied => crate::harness::configure_outbound_proxy(builder),
+            Route::Proxied => builder,
             Route::Direct => builder.no_proxy(),
         };
         let built = builder

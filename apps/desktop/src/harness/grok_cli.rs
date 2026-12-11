@@ -424,7 +424,7 @@ fn default_path_target(home: &Path) -> PathTarget {
 
 #[cfg(target_os = "windows")]
 fn windows_user_path_contains(bin_dir: &Path) -> bool {
-    super::session_env::user_path_contains(&bin_dir.to_string_lossy())
+    super::windows::user_path_contains(&bin_dir.to_string_lossy())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -434,7 +434,7 @@ fn windows_user_path_contains(_bin_dir: &Path) -> bool {
 
 #[cfg(target_os = "windows")]
 fn ensure_windows_user_path(bin_dir: &Path) -> Result<()> {
-    super::session_env::ensure_user_path_entry(&bin_dir.to_string_lossy())
+    super::windows::ensure_user_path_entry(&bin_dir.to_string_lossy())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -448,7 +448,7 @@ fn ensure_windows_user_path(_bin_dir: &Path) -> Result<()> {
 
 #[cfg(target_os = "windows")]
 fn remove_windows_user_path(bin_dir: &Path) -> Result<()> {
-    super::session_env::remove_user_path_entry(&bin_dir.to_string_lossy())
+    super::windows::remove_user_path_entry(&bin_dir.to_string_lossy())
 }
 
 #[cfg(not(target_os = "windows"))]

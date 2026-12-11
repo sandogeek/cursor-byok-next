@@ -202,16 +202,14 @@ impl std::fmt::Debug for WebToolsRuntime {
 
 impl WebToolsRuntime {
     pub(crate) fn new() -> Result<Self> {
-        let client = crate::harness::configure_outbound_proxy(
-            reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(15))
-                .pool_idle_timeout(Duration::from_secs(90))
-                .redirect(reqwest::redirect::Policy::none()),
-        )
-        .build()
-        .map_err(|error| {
-            crate::Error::context("failed to build web tools HTTP client".into(), error)
-        })?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| {
+                crate::Error::context("failed to build web tools HTTP client".into(), error)
+            })?;
         Ok(Self {
             client,
             fetch_cache: Arc::new(FetchCache::default()),

@@ -58,8 +58,14 @@ mod tests {
     #[test]
     fn labeling_paths_are_owned_by_local_backend() {
         for path in LABELING_PATHS {
+            let head = crate::harness::RequestHead {
+                host: "api2.cursor.sh",
+                method: &axum::http::Method::POST,
+                path,
+                content_type: Some("application/connect+proto"),
+            };
             assert!(
-                provides(path),
+                provides(&head),
                 "{path} must be intercepted locally instead of forwarded to api2.cursor.sh"
             );
         }

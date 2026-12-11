@@ -46,8 +46,9 @@ pub use self::desktop::{AppAppearance, WindowPresence};
 pub use self::fonts::InterfaceFont;
 pub use self::harness::GrokCliSettings;
 use self::harness::{
-    CaState as HarnessCa, CursorHarness, Error as HarnessError, GrokCliStatus, HarnessPaths,
-    HarnessStatus, IntegrationState as HarnessIntegration,
+    CaState as HarnessCa, CursorHarness, Error as HarnessError, GlassHealth as HarnessGlassHealth,
+    GlassStatus, GrokCliStatus, HarnessPaths, HarnessStatus,
+    IntegrationState as HarnessIntegration,
 };
 pub use self::loop_service::{
     AskQuestionGuidance, AskQuestionMode, AskQuestionSettings, SubagentMode,
@@ -704,6 +705,60 @@ impl From<GrokCliStatus> for GrokCliState {
     }
 }
 
+/// Live health of Cursor Glass's background daemon relative to this app's proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum GlassHealth {
+    Disabled,
+    Proxied,
+    Ready,
+    Untracked,
+}
+
+impl From<HarnessGlassHealth> for GlassHealth {
+    fn from(value: HarnessGlassHealth) -> Self {
+        match value {
+            HarnessGlassHealth::Disabled => Self::Disabled,
+            HarnessGlassHealth::Proxied => Self::Proxied,
+            HarnessGlassHealth::Ready => Self::Ready,
+            HarnessGlassHealth::Untracked => Self::Untracked,
+        }
+    }
+}
+
+/// Cursor Glass daemon proxy readiness, liveness, and shortcut state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent Glass status booleans mapped 1:1 to TSX state"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct GlassState {
+    pub health: GlassHealth,
+    pub daemon_running: bool,
+    pub daemon_pid: Option<u32>,
+    pub launched_with_proxy: bool,
+    pub last_seen_ms: Option<i64>,
+    pub cursor_installed: bool,
+    pub shortcut_supported: bool,
+    pub shortcut_installed: bool,
+    pub shortcut_path: Option<String>,
+}
+
+impl From<GlassStatus> for GlassState {
+    fn from(value: GlassStatus) -> Self {
+        Self {
+            health: value.health.into(),
+            daemon_running: value.daemon_running,
+            daemon_pid: value.daemon_pid,
+            launched_with_proxy: value.launched_with_proxy,
+            last_seen_ms: value.last_seen_ms,
+            cursor_installed: value.cursor_installed,
+            shortcut_supported: value.shortcut_supported,
+            shortcut_installed: value.shortcut_installed,
+            shortcut_path: value.shortcut_path,
+        }
+    }
+}
+
 impl From<HarnessStatus> for HarnessState {
     fn from(value: HarnessStatus) -> Self {
         Self {
@@ -714,7 +769,7 @@ impl From<HarnessStatus> for HarnessState {
             proxy_url: value.proxy_url,
             proxy_port: value.proxy_port,
             preferred_proxy_port: value.preferred_proxy_port,
-            glass_session_proxy: value.glass_session_proxy,
+            glass: value.glass.into(),
             data_dir: value.data_dir,
             ca_install_command: value.ca_install_command,
             grok_cli: value.grok_cli.into(),
@@ -740,9 +795,8 @@ pub struct HarnessState {
     /// The port the user chose in system settings. `0` asks the OS to pick;
     /// `null` means no choice was saved, so the last bound port is reused.
     pub preferred_proxy_port: Option<u16>,
-    /// Whether takeover also writes `HTTPS_PROXY`/`HTTP_PROXY`/`NODE_USE_SYSTEM_CA`
-    /// into the GUI session environment for Cursor Glass's background daemon.
-    pub glass_session_proxy: bool,
+    /// Cursor Glass daemon proxy readiness, liveness, and shortcut state.
+    pub glass: GlassState,
     /// Where this app keeps its own files (`harness.json`, `ca/`, plugins).
     pub data_dir: String,
     /// The command that trusts the CA; the app cannot run it (it needs sudo).
@@ -854,18 +908,27 @@ impl Harness {
             .map(Into::into)
     }
 
-    /// Toggles mirroring the local proxy into the GUI session environment for
-    /// Cursor Glass (`launchctl setenv` / `HKCU\Environment`).
+    /// Restarts (or starts) Cursor with proxy and CA environment variables
+    /// scoped solely to Cursor's process tree for Cursor Glass.
+    pub async fn launch_cursor(this: Instance<Self>) -> Result<HarnessState, HarnessError> {
+        let (harness, mut backend) =
+            this.with(|harness| (Arc::clone(&harness.inner), harness.backend.clone()));
+        attach_backend(&harness, &mut backend).await?;
+        harness.launch_cursor().await.map(Into::into)
+    }
+
+    /// Installs or removes the desktop / Dock shortcut that launches Cursor
+    /// with the active local proxy env.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the switch maps 1:1 to a TSX boolean; an enum would only move the translation to the screen"
     )]
-    pub async fn set_glass_session_proxy(
+    pub async fn set_glass_shortcut(
         this: Instance<Self>,
         enabled: bool,
     ) -> Result<HarnessState, HarnessError> {
         this.with(|harness| Arc::clone(&harness.inner))
-            .set_glass_session_proxy(enabled.into())
+            .set_glass_shortcut(enabled.into())
             .await
             .map(Into::into)
     }

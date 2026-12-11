@@ -324,6 +324,26 @@ takeover:
     directOverride: 检测到 ~/.grok/config.toml 中配置了 base_url，直连模型会绕过本地代理。
     copySource: 复制生效命令
     copyEnv: 复制运行命令
+  glass:
+    title: Agents Window 后台进程
+    status:
+      disabled: 未启用
+      proxied: 已接管
+      ready: 待连接
+      untracked: 未托管
+    body:
+      disabled: 开启接管后，可通过本应用仅对 Cursor 进程树注入本地代理，不影响其他应用。
+      proxied: 已检测到 Agents Window 后台进程经本地代理通信。
+      ready: 已就绪。通过下方按钮或快捷方式启动的 Cursor 会自动携带本地代理（不会污染系统环境变量）。
+      untracked: "检测到 Agents Window 后台进程（PID %{pid}）正在运行但尚未经过本地代理，可能由系统图标直接启动。点击下方按钮即可带代理重启。"
+      notInstalled: 未在常见路径找到 Cursor，安装后可一键带代理启动。
+    launch: 带代理启动 Cursor
+    relaunch: 带代理重启 Cursor
+    shortcutTitle: 桌面 / Dock 快捷方式
+    shortcutInstall: 创建快捷方式
+    shortcutUninstall: 移除快捷方式
+    shortcutInstalled: "已创建 %{path}，启动时自动读取当前代理端口（可拖入 Dock 或桌面使用）。"
+    shortcutUninstalled: "创建独立启动快捷方式（%{path}），无需修改系统环境变量即可从 Dock / 桌面直接带代理打开 Cursor。"
 
 calls:
   error:
@@ -539,8 +559,6 @@ settings:
     current: "当前：%{port}"
     unbound: 未占用
     invalid: 请填写 0–65535 之间的整数
-    glassSessionProxy: Cursor Glass 会话代理
-    glassSessionProxyHint: 开启接管时将本地代理写入系统 GUI 会话环境变量（macOS launchctl / Windows 用户环境），让 Cursor Glass 后台守护进程继承代理。默认关闭，以免影响其他图形应用。
   debug:
     title: 调试
     capture_enabled: 捕获 upstream 流量

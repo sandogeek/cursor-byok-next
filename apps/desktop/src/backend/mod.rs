@@ -254,10 +254,10 @@ pub(crate) fn provided_paths() -> impl Iterator<Item = &'static str> {
     GROUPS.into_iter().flatten().copied()
 }
 
-/// Whether this backend owns `path`, which is exactly what the MITM layer checks
-/// before rewriting a request to the local port.
-pub(crate) fn provides(path: &str) -> bool {
-    provided_paths().any(|owned| owned == path)
+/// Whether this backend owns the request, which is what the MITM layer checks
+/// before rewriting a Cursor request to the local port.
+pub(crate) fn provides(head: &crate::harness::RequestHead<'_>) -> bool {
+    provided_paths().any(|owned| owned == head.path)
 }
 
 struct RouterServices {

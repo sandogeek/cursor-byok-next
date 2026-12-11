@@ -25,7 +25,15 @@ const missing: HarnessState = {
   integration: "disabled",
   settingsApplied: false,
   preferredProxyPort: null,
-  glassSessionProxy: false,
+  glass: {
+    health: "disabled",
+    daemonRunning: false,
+    launchedWithProxy: false,
+    cursorInstalled: true,
+    shortcutSupported: true,
+    shortcutInstalled: false,
+    shortcutPath: "/Users/test/Applications/Grok Build BYOK.app",
+  },
   dataDir: "/Users/test/.cursor-byok-next",
   grokCli: {
     supported: true,
@@ -55,6 +63,11 @@ const enabled: HarnessState = {
   settingsApplied: true,
   proxyUrl: "http://127.0.0.1:39831",
   proxyPort: 39831,
+  glass: {
+    ...ready.glass,
+    health: "ready",
+    launchedWithProxy: true,
+  },
 };
 
 const sampleCall: CallRecord = {
@@ -261,9 +274,27 @@ function options(
           current = { ...current, preferredProxyPort: port };
           return current;
         },
-        "cursor.setGlassSessionProxy": ({ enabled: next }: { enabled: boolean }) => {
-          calls.push(next ? "glass-session-proxy-on" : "glass-session-proxy-off");
-          current = { ...current, glassSessionProxy: next };
+        "cursor.launchCursor": () => {
+          calls.push("launch-cursor");
+          current = {
+            ...current,
+            glass: {
+              ...current.glass,
+              health: "ready",
+              launchedWithProxy: true,
+            },
+          };
+          return current;
+        },
+        "cursor.setGlassShortcut": ({ enabled: next }: { enabled: boolean }) => {
+          calls.push(next ? "glass-shortcut-on" : "glass-shortcut-off");
+          current = {
+            ...current,
+            glass: {
+              ...current.glass,
+              shortcutInstalled: next,
+            },
+          };
           return current;
         },
         "cursor.setGrokCliEnabled": ({ enabled: next }: { enabled: boolean }) => {
@@ -3485,4 +3516,37 @@ test("系统设置中可配置 Grok CLI 辅助调用开关与模型", async () =
   await app.waitUntil(() =>
     calls.includes("grok-cli-settings:0:0:1:1::custom:acme/gpt-4o-mini"),
   );
+});
+
+test("takeover detail dialog surfaces Glass daemon state, relaunch button, and desktop shortcut switch", async () => {
+  const calls: string[] = [];
+  const untrackedEnabled: HarnessState = {
+    ...enabled,
+    glass: {
+      health: "untracked",
+      daemonRunning: true,
+      daemonPid: 75615,
+      launchedWithProxy: false,
+      cursorInstalled: true,
+      shortcutSupported: true,
+      shortcutInstalled: false,
+      shortcutPath: "/Users/test/Applications/Grok Build BYOK.app",
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", options(untrackedEnabled, calls));
+  await app.press("id:takeover-dock-button");
+  await app.waitUntil(() => app.shows("id:takeover-glass-launch"));
+  expect(app.texts()).toContain("未托管");
+  expect(app.texts().some((text) => text.includes("75615"))).toBe(true);
+
+  await app.press("id:takeover-glass-launch");
+  await app.waitUntil(() => calls.includes("launch-cursor"));
+  await app.waitUntil(() => app.texts().includes("待连接"));
+
+  await app.press("id:takeover-glass-shortcut-switch");
+  await app.waitUntil(() => calls.includes("glass-shortcut-on"));
+  expect(app.texts().some((text) => text.includes("已创建"))).toBe(true);
+
+  await app.press("id:takeover-glass-shortcut-switch");
+  await app.waitUntil(() => calls.includes("glass-shortcut-off"));
 });

@@ -13,14 +13,14 @@ cursor-byok/server/src/local_app/          apps/desktop/src/harness/
 ├── proxy.rs           223 行  代理与路由      ├── proxy.rs            817 行
 ├── settings.rs        111 行  settings.json  ├── settings.rs         355 行
 ├── account.rs         175 行  state.vscdb    ├── account.rs          303 行
-├── process.rs          91 行  结束 Cursor    ├── process.rs          575 行（macOS/Windows 还回收 Glass daemon）
-└── ca/                                    ├── session_env.rs      622 行（新增：macOS/Windows 会话代理 env）
+├── process.rs          91 行  结束 Cursor    ├── process.rs          780 行（捕获路径、等待退出并回收 Glass daemon）
+└── ca/                                    ├── glass.rs            610 行（新增：作用域启动器、登录 shell 强覆盖、快捷方式与探活）
     ├── mod.rs         239 行  CA 生成与信任   ├── ca.rs               295 行（目录收成单文件）
-    └── windows.rs      75 行  Win32 ROOT 枚举 └── windows.rs          134 行
+    └── windows.rs      75 行  Win32 ROOT 枚举 └── windows.rs          495 行（Win32 ROOT 枚举 + HKCU\Environment\Path）
                                                └── state.rs           332 行（新增：意图与端口持久化）
 ```
 
-行数为 `wc -l` 实测，两侧都含 `#[cfg(test)]`。nsh 侧新增 `state.rs`、`session_env.rs`、操作串行化、后端热接线、代理生命周期与状态降级测试。
+行数为 `wc -l` 实测，两侧都含 `#[cfg(test)]`。nsh 侧新增 `state.rs`、`glass.rs`、`grok_cli.rs`、操作串行化、后端热接线、代理生命周期、结构化路由与状态降级测试。
 
 `request_uses_local_cursor_token` 现由 `backend/` 账号与兼容 stub 消费。`is_cursor_host` / `UPSTREAM_URL_HEADER` 由转发层读取：
 
@@ -73,9 +73,9 @@ pub use self::proxy::{is_cursor_host, Routing as ProxyRouting, UPSTREAM_URL_HEAD
 | 29 | 启停参数 | `SetEnabled { enabled }`（HTTP DTO） | native 边界仍是 `setEnabled(enabled: boolean)`，核心是 `set_takeover(TakeoverIntent)` | 前端开关就该是布尔，但核心状态机不该收裸 bool；`From<bool>` 是唯一的翻译点 |
 | 30 | 首选端口的表示 | 整数端口，`0` 表示让系统分配 | `PortChoice::{Unset, OsAssigned, Fixed(NonZeroU16)}` | `Fixed(0)` 与 `OsAssigned` 原本是两个可构造但不相等的状态，落到文件后读回来会变成另一个；`NonZeroU16` 让零只可能是 `OsAssigned`。边界仍是 `Option<u16>` |
 | 31 | 读不出来的意图 / 外观 | 直接回默认值 | 仍是默认值，但拒绝文件与解析失败会带路径 `warn` | 缺文件是首次运行，静默；权限、I/O、JSON 损坏是故障，静默重置会让用户无法诊断 |
-| 32 | Glass daemon 代理 | 无（上游只写 `settings.json`） | **默认关闭**的可选开关（`harness.json` `glassSessionProxy`，在「系统设置 → 网络与数据」中开启）。开启后在 macOS 上通过 `launchctl setenv`、Windows 上写 `HKCU\Environment` 并广播 `WM_SETTINGCHANGE`，写入 `HTTPS_PROXY` / `HTTP_PROXY` / `NODE_USE_SYSTEM_CA=1`；关闭或启动恢复时若开关为关则按托管签名清理历史残留。同时本应用自身所有外发 `reqwest::Client` 通过 `configure_outbound_proxy` 忽略继承自自己的托管会话代理 | Cursor Glass 的 `grok-agents` 不读 `settings.json`，需要会话级代理 env；但默认写入全局 GUI 会话会影响其他从 Dock/Explorer 启动的应用（包括本应用自身重启后继承已关闭的旧端口导致 `Connection refused`）。改为默认关闭的显式开关，兼顾普通用户零污染与 Glass 用户的按需接管 |
-| 33 | 结束 Cursor 的时机与范围 | 仅当 `settings.json` 尚未生效时 `pkill Cursor` | 每次 enable 在写入设置与会话 env **之后**回收；disable 先回收再清设置。macOS：先结束 `Cursor`，再 `bootout` `{bundleId}.agent-host.{12hex}.*` launchd job，再 `pkill grok-agents`。Windows：先 `taskkill /F /T /IM Cursor.exe`，再通过 Win32 进程快照 + `NtQueryInformationProcess` 命令行匹配精确回收 detached `helpers\node.exe`（`--process-title grok-agents` / `agent-host-daemon` / `daemon-watchdog.cjs`）或 `grok-agents.exe`，不盲杀用户 `node.exe`。测试 `HarnessPaths.live_cursor_session = false`，不碰真实会话 | Glass daemon 在 macOS 由 launchd 托管、在 Windows 由 relay 二次 detached 启动（`helpers\node.exe` + `--no-client-exit-after-ms 60000`），脱离 `Cursor.exe` 进程树，只用 `taskkill /T` 杀不到。settings 早已生效的接管升级路径也必须回收，否则 Glass 继续直连官方 |
-| 34 | 原生 `grok` CLI 接管（`grokk`） | 无 | 新增 `grok_cli.rs`：全平台统一在 `~/.cursor-byok-next/cli/bin/` 安装独立启动器 `grokk`（不修改/劫持原版 `grok`）。macOS/Linux 写可执行脚本 `grokk` 并在 `~/.zshrc`/`~/.bashrc` 按托管起止签名写入/移除 `PATH` 块；Windows 写 `grokk.cmd`（纯 `setlocal` + `findstr`，CMD 与 PowerShell 通用、不受 `ExecutionPolicy` 限制）及 `grokk`（Git Bash），并经 `session_env.rs` 在 `HKCU\Environment\Path`（`REG_EXPAND_SZ`）注册/移除目录并广播 `WM_SETTINGCHANGE`。启动器运行时动态读取 `harness.json` 端口，仅为本次 `grok` 子进程注入 `HTTPS_PROXY`/`HTTP_PROXY`/`NODE_USE_ENV_PROXY=1`/`NODE_USE_SYSTEM_CA=1`/`NODE_EXTRA_CA_CERTS`/`GROK_HTTP_COMPATIBILITY=http1.1`（未设真实凭据时补 `CURSOR_AUTH_TOKEN`）。同时 `backend/catalog.rs`（`AvailableModels`）与 `backend/analytics.rs`（`BootstrapStatsig`）按请求 `Content-Type` 兼容 Connect JSON | 原生 `grok` CLI 不读 `settings.json`、自带 Node 需显式 `NODE_USE_ENV_PROXY=1` 与 `NODE_EXTRA_CA_CERTS` 才能走代理并信任本机 CA、需 `GROK_HTTP_COMPATIBILITY=http1.1` 才会落到 `RunInferenceSSE` + `BidiAppend`，且原生 Rust 壳对 `AvailableModels`/`BootstrapStatsig` 发 Connect JSON。独立 `grokk` 命令可同时兼容 CMD / PowerShell / Git Bash / zsh / bash，且不污染全局 Node 进程与原版 `grok` |
+| 32 | Glass daemon 代理 | 无（上游只写 `settings.json`） | 新增 `glass.rs`（彻底移除全局 GUI 会话 env 写入）：采用**进程作用域启动器（Scoped Cursor Launcher）**，开启接管时若 Cursor 正在运行则回收后直接以受控 env 重新拉起（原本未运行则不主动弹出），并提供 `launchCursor()` 一键带代理启动/重启与跨平台桌面/Dock 快捷方式（macOS `~/Applications/Grok Build BYOK.app`、Windows 桌面 `.lnk` + `.vbs`、Linux `~/.local/share/applications/grok-build-byok.desktop`，运行时动态读 `harness.json` 端口）。macOS 启动前预读 `$SHELL -ilc` 登录+交互 shell 环境变量保留完整 `PATH`，再强覆盖 `HTTPS_PROXY`/`HTTP_PROXY`/`https_proxy`/`http_proxy`/`NODE_USE_SYSTEM_CA=1`/`NODE_EXTRA_CA_CERTS`、移除 `ALL_PROXY`/`NO_PROXY` 并确保 `TERM` 非空（防止 Cursor `host.cjs` 再次跑 `resolvedShellEnv()` 把 `~/.zshrc` 里的代理写回覆盖）。单代理 `proxy.rs` 同步升级为 `RequestHead -> RouteDecision` 并观测 `x-cursor-glass-renderer` / `x-cursor-agent-host-daemon-version` 请求头，结合 `~/.grok/agent-host-daemon/molten-daemon.pid` 输出独立 `GlassStatus`（`disabled` / `proxied` / `ready` / `untracked`） | Cursor Glass 的 `grok-agents` 不读 `settings.json` 也不读系统代理，但 `engine.cjs` 在三端都会把自身进程环境透传给 launchd / `systemd-run` / detached `node.exe`。写入全局 `launchctl setenv` / `HKCU\Environment` 会污染其他 GUI 应用并在退出/换端口时连坐报错；进程作用域注入零全局污染、三端统一，且通过真实请求头观测而非“端口在监听”判断 Glass 是否真正走代理 |
+| 33 | 结束 Cursor 的时机与范围 | 仅当 `settings.json` 尚未生效时 `pkill Cursor` | 每次 enable 在写入 `settings.json` **之后**捕获原可执行路径、回收 Cursor 与 Glass daemon 并等待退出；若原本在运行则立刻带代理 env 重新拉起。disable 先回收再清设置。macOS：先结束 `Cursor`，再 `bootout` `{bundleId}.agent-host.{12hex}.*` launchd job，再 `pkill grok-agents`。Windows：先 `taskkill /F /T /IM Cursor.exe`，再通过 Win32 进程快照 + `NtQueryInformationProcess` 命令行匹配精确回收 detached `helpers\node.exe`（`--process-title grok-agents` / `agent-host-daemon` / `daemon-watchdog.cjs`）或 `grok-agents.exe`，不盲杀用户 `node.exe`。Linux 同步回收 `cursor`/`Cursor` 与 `grok-agents`。测试 `HarnessPaths.live_cursor_session = false`，不碰真实会话 | Glass daemon 在 macOS 由 launchd 托管、在 Windows 由 relay 二次 detached 启动（`helpers\node.exe` + `--no-client-exit-after-ms 60000`），脱离 `Cursor.exe` 进程树，只用 `taskkill /T` 杀不到；且重拉前必须等原 `Cursor` 退出，避免单实例锁或 LaunchServices 吞掉新 env |
+| 34 | 原生 `grok` CLI 接管（`grokk`） | 无 | 新增 `grok_cli.rs`：全平台统一在 `~/.cursor-byok-next/cli/bin/` 安装独立启动器 `grokk`（不修改/劫持原版 `grok`）。macOS/Linux 写可执行脚本 `grokk` 并在 `~/.zshrc`/`~/.bashrc` 按托管起止签名写入/移除 `PATH` 块；Windows 写 `grokk.cmd`（纯 `setlocal` + `findstr`，CMD 与 PowerShell 通用、不受 `ExecutionPolicy` 限制）及 `grokk`（Git Bash），并经 `windows.rs` 在 `HKCU\Environment\Path`（`REG_EXPAND_SZ`）注册/移除目录并广播 `WM_SETTINGCHANGE`。启动器运行时动态读取 `harness.json` 端口，仅为本次 `grok` 子进程注入 `HTTPS_PROXY`/`HTTP_PROXY`/`NODE_USE_ENV_PROXY=1`/`NODE_USE_SYSTEM_CA=1`/`NODE_EXTRA_CA_CERTS`/`GROK_HTTP_COMPATIBILITY=http1.1`（未设真实凭据时补 `CURSOR_AUTH_TOKEN`）。同时 `backend/catalog.rs`（`AvailableModels`）与 `backend/analytics.rs`（`BootstrapStatsig`）按请求 `Content-Type` 兼容 Connect JSON | 原生 `grok` CLI 不读 `settings.json`、自带 Node 需显式 `NODE_USE_ENV_PROXY=1` 与 `NODE_EXTRA_CA_CERTS` 才能走代理并信任本机 CA、需 `GROK_HTTP_COMPATIBILITY=http1.1` 才会落到 `RunInferenceSSE` + `BidiAppend`，且原生 Rust 壳对 `AvailableModels`/`BootstrapStatsig` 发 Connect JSON。独立 `grokk` 命令可同时兼容 CMD / PowerShell / Git Bash / zsh / bash，且不污染全局 Node 进程与原版 `grok` |
 
 ### 顺带修掉的上游隐患
 
@@ -87,10 +87,10 @@ pub use self::proxy::{is_cursor_host, Routing as ProxyRouting, UPSTREAM_URL_HEAD
 | 不变量 | 上游 | nsh 版 |
 |---|---|---|
 | 启用前 CA 必须 `Ready`，否则**不写任何 Cursor 文件** | `mod.rs:172-177` | `mod.rs:253-258`（有单测 `enabling_without_a_trusted_ca_fails_before_touching_cursor`） |
-| 停用顺序：先清 `settings.json`，再停代理 | `mod.rs:225-229` | disable：先回收 grok-agents，再清 `settings.json`，再按签名 `unsetenv`，最后停代理 |
+| 停用顺序：先清 `settings.json`，再停代理 | `mod.rs:225-229` | disable：先回收 Cursor 与 `grok-agents`，再清 `settings.json`，最后停代理并重置 Glass 观测状态 |
 | 写设置前先落意图，`enable` 幂等 | `mod.rs:155-164` | `mod.rs:186-197` + `enable` 内 `running()` 早返回 |
-| 结束 Cursor 失败不阻断接管 | `mod.rs:190-196` | `recycle_cursor_processes`：launchctl / pkill / Win32 进程清理失败只 `warn`。macOS 还 bootout agent-host job 并结束 `grok-agents`，Windows 还精确回收 detached Glass `helpers\node.exe` |
-| 会话代理 env 默认关闭且只认托管签名 | — | `session_env.rs`：`glassSessionProxy` 默认 `false`；外来 `HTTPS_PROXY` 不覆盖；清除只动命中托管签名（`NODE_USE_SYSTEM_CA=1` + loopback HTTP）或仍指向本 harness URL 的变量 |
+| 结束 / 重拉 Cursor 失败不阻断接管 | `mod.rs:190-196` | `recycle_and_relaunch_cursor` / `recycle_cursor_processes`：launchctl / pkill / Win32 进程清理与受控拉起失败只 `warn` |
+| 零全局 GUI 会话污染 | — | `glass.rs`：代理 env 仅注入到受控拉起的 Cursor 进程树或独立快捷方式，永不写 `launchctl setenv` 或 `HKCU\Environment` 代理变量 |
 | 跨实例互斥：取得机器级 `takeover.lock` 租约且确认 `settings.json` 中没有另一存活托管代理后，才允许 `terminate_cursor()` 或改写 `settings.json`；并发实例的 `restore()` / `cleanup_stale_settings()` / `disable()` 绝不抢占或误清活跃代理 | — | `harness/mod.rs` + `harness/settings.rs`（`active_managed_proxy_url`） + `storage/lock.rs` |
 | 清理残留只认“完整托管签名 + loopback + 本 harness URL”，绝不删用户/企业代理 | `settings.rs:96-111` | `settings.rs` 的 `clear_proxy_settings` |
 | 已有真实登录不覆盖；只修“本来就是本地 token”的会员缓存 | `account.rs:56-65` | `account.rs:72-81` |
@@ -110,7 +110,7 @@ settings 匹配    Degraded          Enabled    ← 残留设置 / 端口不符
 | 条件 | 谁负责 | 缺了的表现 |
 |---|---|---|
 | Cursor 指向本机代理 | `settings.rs` | Cursor 直连 `api2.cursor.sh`，接管完全不可见 |
-| Glass daemon 继承代理 env | `session_env.rs`（macOS / Windows） | IDE 窗口正常，Glass 报 Unknown model ID / 直连官方 443 |
+| Glass daemon 继承进程作用域代理 env | `glass.rs`（macOS / Windows / Linux） | IDE 窗口正常，Glass 报 Unknown model ID / 直连官方 443（UI 标示为 `未托管`） |
 | Cursor 信任站点证书 | `ca.rs` + `proxy.rs` | 所有 `*.cursor.sh` TLS 失败，Cursor 表现为离线 |
 | Cursor 认为已登录 | `account.rs` | 登录与额度 UI 失效，进不了 Agent 面板 |
 
@@ -141,12 +141,14 @@ cursor.general.disableHttp2           = true
 http.experimental.systemCertificatesV2 = true
 ```
 
-macOS（`launchctl setenv`）与 Windows（`HKCU\Environment` + `WM_SETTINGCHANGE`）另外写入会话环境变量，供 Glass 的 `grok-agents` / `helpers\node.exe` 继承：
+受控启动 Cursor（以及生成的桌面/Dock 快捷方式）仅为该 Cursor 进程树注入以下环境变量，不写入系统全局会话：
 
 ```text
-HTTPS_PROXY          = http://127.0.0.1:<port>
-HTTP_PROXY           = 同上
-NODE_USE_SYSTEM_CA   = 1
+HTTPS_PROXY / https_proxy = http://127.0.0.1:<port>
+HTTP_PROXY  / http_proxy  = 同上
+NODE_USE_SYSTEM_CA        = 1
+NODE_EXTRA_CA_CERTS       = ~/.cursor-byok-next/ca/ca.crt
+TERM（macOS）              = 保留或补 xterm-256color（避免 host.cjs 二次覆盖代理）
 ```
 
 ## 对 TSX 的边界
@@ -219,7 +221,8 @@ nsh test                    # 28 passed（含 App.test.tsx）
 | `dropping_releases_the_listening_port` | 代理任务回收后端口可复绑 |
 | `recognises_a_local_token_with_changed_payload` | token 识别不依赖序列化 |
 | `a_stale_proxy_settings_file_is_degraded` / `unreadable_settings_still_return_a_degraded_status` | 状态矩阵与只读降级 |
-| `writes_the_managed_signature_when_unset` / `does_not_overwrite_a_foreign_https_proxy` / `clearing_removes_only_our_proxy_url` / `a_port_change_rewrites_the_proxy_variables` / `does_not_overwrite_a_disabled_system_ca_flag` / `decodes_windows_registry_utf16_strings` | #32：会话 env 托管签名与 Windows UTF-16 注册表字符串解码 |
+| `parses_molten_daemon_pid_file_format` / `classifies_glass_health_states` / `extracts_nul_delimited_login_shell_env_ignoring_banners` / `force_overrides_proxy_and_sets_term_without_losing_path` / `renders_all_platform_shortcuts_with_dynamic_harness_port_lookup` / `relay_observes_glass_daemon_headers_only_for_cursor_hosts` | #32：Glass daemon 探活、四态健康判定、macOS login shell 强覆盖、三端动态快捷方式与单代理 Glass 请求头观测 |
+| `decodes_windows_registry_utf16_strings` / `adds_and_removes_windows_path_entries_case_insensitively` | #34：Windows UTF-16 注册表字符串解码与 `HKCU\Environment\Path` 增删 |
 | `recognises_molten_agent_host_launchd_labels` / `parses_agent_host_labels_out_of_launchctl_list` / `recognises_windows_glass_daemon_processes` | #33：macOS 只 bootout Molten 的 `{bundle}.agent-host.{12hex}.*` job；Windows 精确识别 detached `helpers\node.exe` / `daemon-watchdog.cjs` / `grok-agents.exe` |
 
 **未做的验证**：没有在真机 Cursor 上跑通完整接管（需要 sudo 信任 CA、会结束 Cursor 进程）。这一步的验收是单测与类型检查，端到端留给接管页一起做。

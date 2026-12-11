@@ -5,22 +5,27 @@
 //! the path is on the allowlist. Everything else is forwarded to Cursor
 //! untouched, so an app with no backend yet still leaves Cursor fully working.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+};
 #[cfg(feature = "cursor-capture")]
 use std::{
     pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::AtomicBool,
     task::{Context, Poll},
 };
 
-#[cfg(feature = "cursor-capture")]
 use chrono::Utc;
 #[cfg(feature = "cursor-capture")]
 use hudsucker::hyper::body::Body as HttpBody;
 use hudsucker::{
     Body, HttpContext, HttpHandler, Proxy, RequestOrResponse,
     certificate_authority::RcgenAuthority,
-    hyper::{Request, Response, StatusCode, Uri},
+    hyper::{Method, Request, Response, StatusCode, Uri, header::CONTENT_TYPE},
     rustls::crypto::aws_lc_rs,
 };
 use parking_lot::RwLock;
@@ -209,17 +214,44 @@ async fn bind_listener(requested_port: u16) -> Result<TcpListener> {
     }
 }
 
-/// Which requests go to the local backend. The relay reads this shared value
-/// for every request, so a backend can arrive after the proxy has started.
+/// Request headers set by Cursor Glass's `agent-host-daemon` on outbound Cursor RPCs.
+const GLASS_RENDERER_HEADER: &str = "x-cursor-glass-renderer";
+const GLASS_DAEMON_VERSION_HEADER: &str = "x-cursor-agent-host-daemon-version";
+
+/// Request metadata used to decide whether a decrypted Cursor request belongs
+/// to the local backend or upstream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestHead<'a> {
+    pub host: &'a str,
+    pub method: &'a Method,
+    pub path: &'a str,
+    pub content_type: Option<&'a str>,
+}
+
+/// Where the MITM proxy should send a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteDecision {
+    /// Rewrite the request to the loopback local backend.
+    Local(SocketAddr),
+    /// Forward the decrypted Cursor request to Cursor's upstream host.
+    Upstream,
+    /// Leave non-Cursor hosts untouched (opaque tunnel / pass-through).
+    Tunnel,
+}
+
+/// Which requests go to the local backend, plus live observation of Glass daemon
+/// traffic passing through the proxy. The relay reads this shared value for
+/// every request, so a backend can arrive after the proxy has started.
 #[derive(Clone, Default)]
 pub struct Routing {
     backend: Arc<RwLock<Option<BackendTarget>>>,
+    glass_last_seen_ms: Arc<AtomicI64>,
 }
 
 #[derive(Clone, Copy)]
 struct BackendTarget {
     addr: SocketAddr,
-    provides: fn(&str) -> bool,
+    provides: fn(&RequestHead<'_>) -> bool,
 }
 
 impl std::fmt::Debug for Routing {
@@ -227,6 +259,7 @@ impl std::fmt::Debug for Routing {
         formatter
             .debug_struct("Routing")
             .field("backend", &self.backend.read().map(|target| target.addr))
+            .field("glass_last_seen_ms", &self.glass_last_seen_ms())
             .finish()
     }
 }
@@ -234,7 +267,7 @@ impl std::fmt::Debug for Routing {
 impl Routing {
     /// Points the relay at a freshly started local backend. Every request
     /// reads this value, so the backend may arrive after the proxy started.
-    pub fn set_backend_addr(&self, addr: SocketAddr, provides: fn(&str) -> bool) {
+    pub fn set_backend_addr(&self, addr: SocketAddr, provides: fn(&RequestHead<'_>) -> bool) {
         *self.backend.write() = Some(BackendTarget { addr, provides });
     }
 
@@ -253,15 +286,42 @@ impl Routing {
         self.backend().is_some()
     }
 
-    fn routes(&self, host: &str, path: &str) -> Option<SocketAddr> {
-        if !is_cursor_host(host) {
-            return None;
+    /// Decides whether a request should be routed locally, forwarded to Cursor
+    /// upstream, or left as a pass-through tunnel.
+    #[must_use]
+    pub fn decide(&self, head: &RequestHead<'_>) -> RouteDecision {
+        if !is_cursor_host(head.host) {
+            return RouteDecision::Tunnel;
+        }
+        if head.method == Method::CONNECT {
+            return RouteDecision::Upstream;
         }
         self.backend
             .read()
             .as_ref()
-            .filter(|target| target.addr.ip().is_loopback() && (target.provides)(path))
-            .map(|target| target.addr)
+            .filter(|target| target.addr.ip().is_loopback() && (target.provides)(head))
+            .map_or(RouteDecision::Upstream, |target| {
+                RouteDecision::Local(target.addr)
+            })
+    }
+
+    /// Records that a live Cursor Glass daemon request passed through the proxy.
+    pub fn record_glass_traffic(&self) {
+        let now = Utc::now().timestamp_millis().max(1);
+        self.glass_last_seen_ms.store(now, Ordering::Relaxed);
+    }
+
+    /// Clears the recorded Glass traffic timestamp (e.g. when stopping takeover
+    /// or relaunching Cursor).
+    pub fn clear_glass_traffic(&self) {
+        self.glass_last_seen_ms.store(0, Ordering::Relaxed);
+    }
+
+    /// Epoch milliseconds when Glass daemon traffic was last observed on this proxy.
+    #[must_use]
+    pub fn glass_last_seen_ms(&self) -> Option<i64> {
+        let ts = self.glass_last_seen_ms.load(Ordering::Relaxed);
+        (ts > 0).then_some(ts)
     }
 }
 
@@ -279,12 +339,33 @@ impl CursorRelay {
         let original = request.uri().clone();
         let host = original.host().unwrap_or_default().to_owned();
         let path = original.path().to_owned();
-        let backend = self.routing.routes(&host, &path);
+        let method = request.method().clone();
+        let content_type = request
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        if method != Method::CONNECT
+            && is_cursor_host(&host)
+            && is_glass_daemon_request(request.headers())
+        {
+            self.routing.record_glass_traffic();
+        }
+        let head = RequestHead {
+            host: &host,
+            method: &method,
+            path: &path,
+            content_type: content_type.as_deref(),
+        };
+        let backend = match self.routing.decide(&head) {
+            RouteDecision::Local(addr) => Some(addr),
+            RouteDecision::Upstream | RouteDecision::Tunnel => None,
+        };
 
         #[cfg(feature = "cursor-capture")]
         {
             self.in_flight = None;
-            if request.method() != hudsucker::hyper::Method::CONNECT
+            if method != Method::CONNECT
                 && is_cursor_host(&host)
                 && let Some(capture) = &self.capture
                 && capture.enabled.load(Ordering::Relaxed)
@@ -295,7 +376,7 @@ impl CursorRelay {
                     cursor_capture::ExchangeRoute::Upstream
                 };
                 let meta = cursor_capture::TrafficMeta {
-                    method: request.method().to_string(),
+                    method: method.to_string(),
                     url: original.to_string(),
                     host,
                     path,
@@ -466,6 +547,10 @@ fn bad_gateway(message: &'static str) -> RequestOrResponse {
         .into()
 }
 
+fn is_glass_daemon_request(headers: &hudsucker::hyper::HeaderMap) -> bool {
+    headers.contains_key(GLASS_RENDERER_HEADER) || headers.contains_key(GLASS_DAEMON_VERSION_HEADER)
+}
+
 /// The hosts Cursor talks to for AI, account and dashboard traffic.
 pub fn is_cursor_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -596,21 +681,33 @@ mod tests {
         }
     }
 
-    fn test_local_paths(path: &str) -> bool {
+    fn test_local_paths(head: &RequestHead<'_>) -> bool {
         matches!(
-            path,
+            head.path,
             "/aiserver.v1.InferenceService/RunInferenceSSE"
                 | "/aiserver.v1.BidiService/BidiAppend"
                 | "/auth/stripe_profile"
         )
     }
 
+    fn post_head<'a>(host: &'a str, path: &'a str) -> RequestHead<'a> {
+        RequestHead {
+            host,
+            method: &Method::POST,
+            path,
+            content_type: Some("application/connect+proto"),
+        }
+    }
+
     #[test]
     fn a_backendless_takeover_routes_nothing() {
         let routing = Routing::default();
         assert_eq!(
-            routing.routes("api2.cursor.sh", "/aiserver.v1.BidiService/BidiAppend"),
-            None
+            routing.decide(&post_head(
+                "api2.cursor.sh",
+                "/aiserver.v1.BidiService/BidiAppend"
+            )),
+            RouteDecision::Upstream
         );
     }
 
@@ -625,7 +722,11 @@ mod tests {
             "/agent.v1.AgentService/RunSSE",
             "/agent.v1.AgentService/RunPoll",
         ] {
-            assert_eq!(routing.routes("api2.cursor.sh", path), None, "{path}");
+            assert_eq!(
+                routing.decide(&post_head("api2.cursor.sh", path)),
+                RouteDecision::Upstream,
+                "{path}"
+            );
         }
     }
 
@@ -640,8 +741,8 @@ mod tests {
             "/aiserver.v1.BidiService/BidiAppend",
         ] {
             assert_eq!(
-                routing.routes("api2.cursor.sh", path),
-                Some(backend),
+                routing.decide(&post_head("api2.cursor.sh", path)),
+                RouteDecision::Local(backend),
                 "{path}"
             );
         }
@@ -653,18 +754,27 @@ mod tests {
         let backend = SocketAddr::from(([127, 0, 0, 1], 3000));
         routing.set_backend_addr(backend, test_local_paths);
         assert_eq!(
-            routing.routes("api2.cursor.sh", "/aiserver.v1.BidiService/BidiAppend"),
-            Some(backend)
+            routing.decide(&post_head(
+                "api2.cursor.sh",
+                "/aiserver.v1.BidiService/BidiAppend"
+            )),
+            RouteDecision::Local(backend)
         );
         assert_eq!(
-            routing.routes("api2.cursor.sh", "/auth/stripe_profile"),
-            Some(backend)
+            routing.decide(&post_head("api2.cursor.sh", "/auth/stripe_profile")),
+            RouteDecision::Local(backend)
         );
         assert_eq!(
-            routing.routes("api2.cursor.sh", "/aiserver.v1.AiService/SomeOtherMethod"),
-            None
+            routing.decide(&post_head(
+                "api2.cursor.sh",
+                "/aiserver.v1.AiService/SomeOtherMethod"
+            )),
+            RouteDecision::Upstream
         );
-        assert_eq!(routing.routes("example.com", "/auth/stripe_profile"), None);
+        assert_eq!(
+            routing.decide(&post_head("example.com", "/auth/stripe_profile")),
+            RouteDecision::Tunnel
+        );
     }
 
     #[test]
@@ -680,8 +790,8 @@ mod tests {
         assert_eq!(
             relay
                 .routing
-                .routes("api2.cursor.sh", "/auth/stripe_profile"),
-            None
+                .decide(&post_head("api2.cursor.sh", "/auth/stripe_profile")),
+            RouteDecision::Upstream
         );
 
         let backend = SocketAddr::from(([127, 0, 0, 1], 3000));
@@ -690,8 +800,8 @@ mod tests {
         assert_eq!(
             relay
                 .routing
-                .routes("api2.cursor.sh", "/auth/stripe_profile"),
-            Some(backend)
+                .decide(&post_head("api2.cursor.sh", "/auth/stripe_profile")),
+            RouteDecision::Local(backend)
         );
     }
 
@@ -700,9 +810,46 @@ mod tests {
         let routing = Routing::default();
         routing.set_backend_addr(SocketAddr::from(([192, 0, 2, 1], 3000)), test_local_paths);
         assert_eq!(
-            routing.routes("api2.cursor.sh", "/auth/stripe_profile"),
-            None
+            routing.decide(&post_head("api2.cursor.sh", "/auth/stripe_profile")),
+            RouteDecision::Upstream
         );
+    }
+
+    #[test]
+    fn relay_observes_glass_daemon_headers_only_for_cursor_hosts() {
+        let routing = Routing::default();
+        let mut relay = CursorRelay {
+            routing: routing.clone(),
+            #[cfg(feature = "cursor-capture")]
+            capture: None,
+            #[cfg(feature = "cursor-capture")]
+            in_flight: None,
+        };
+        assert_eq!(routing.glass_last_seen_ms(), None);
+
+        let foreign = Request::post("https://example.com/api")
+            .header(GLASS_RENDERER_HEADER, "molten")
+            .body(Body::empty())
+            .unwrap();
+        let _ = relay.relay_request(foreign);
+        assert_eq!(routing.glass_last_seen_ms(), None);
+
+        let plain_cursor = Request::post("https://api2.cursor.sh/auth/stripe_profile")
+            .body(Body::empty())
+            .unwrap();
+        let _ = relay.relay_request(plain_cursor);
+        assert_eq!(routing.glass_last_seen_ms(), None);
+
+        let glass_cursor =
+            Request::post("https://api2.cursor.sh/aiserver.v1.BidiService/BidiAppend")
+                .header(GLASS_RENDERER_HEADER, "molten")
+                .body(Body::empty())
+                .unwrap();
+        let _ = relay.relay_request(glass_cursor);
+        assert!(routing.glass_last_seen_ms().is_some());
+
+        routing.clear_glass_traffic();
+        assert_eq!(routing.glass_last_seen_ms(), None);
     }
 
     #[cfg(feature = "cursor-capture")]

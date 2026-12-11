@@ -245,12 +245,6 @@ export function SystemSettings() {
     });
   };
 
-  const toggleGlassSessionProxy = (enabled: boolean) => {
-    void perform(async () => {
-      takeoverController.mutate(await takeover.setGlassSessionProxy(enabled));
-    });
-  };
-
   const toggleDetailed = (enabled: boolean) => {
     void perform(async () => {
       calls.mutate(await callsService.setDetailed(enabled));
@@ -992,21 +986,6 @@ export function SystemSettings() {
                   onPress={savePort}
                 />
               </SettingRow>
-              <If when={() => current().platform === "macos" || current().platform === "windows"}>
-                <SettingRow
-                  title={t("settings.port.glassSessionProxy")}
-                  description={t("settings.port.glassSessionProxyHint")}
-                  divided
-                >
-                  <Switch
-                    checked={current().glassSessionProxy}
-                    testID="settings-glass-session-proxy"
-                    label={t("settings.port.glassSessionProxy")}
-                    disabled={busy() || takeoverController.loading()}
-                    onChange={({ checked }) => toggleGlassSessionProxy(checked)}
-                  />
-                </SettingRow>
-              </If>
             </SettingGroup>
 
             <SettingGroup

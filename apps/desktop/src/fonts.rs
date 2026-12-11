@@ -161,13 +161,11 @@ fn write_validated_font(path: &Path, bytes: &[u8], min_bytes: usize) -> Result<(
 }
 
 fn font_download_client() -> Result<reqwest::Client> {
-    crate::harness::configure_outbound_proxy(
-        reqwest::Client::builder()
-            .connect_timeout(ENHANCED_FONT_CONNECT_TIMEOUT)
-            .timeout(ENHANCED_FONT_DOWNLOAD_TIMEOUT),
-    )
-    .build()
-    .map_err(Error::Http)
+    reqwest::Client::builder()
+        .connect_timeout(ENHANCED_FONT_CONNECT_TIMEOUT)
+        .timeout(ENHANCED_FONT_DOWNLOAD_TIMEOUT)
+        .build()
+        .map_err(Error::Http)
 }
 
 async fn download_font_bytes(

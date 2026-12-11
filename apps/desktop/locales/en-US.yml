@@ -324,6 +324,26 @@ takeover:
     directOverride: Found a base_url override in ~/.grok/config.toml; direct models will bypass the local proxy.
     copySource: Copy activate command
     copyEnv: Copy run command
+  glass:
+    title: Agents Window background process
+    status:
+      disabled: Off
+      proxied: Proxied
+      ready: Ready
+      untracked: Bypassed
+    body:
+      disabled: Once takeover is on, Cursor can be launched with a scoped local proxy without touching global session variables.
+      proxied: Agents Window background process traffic is flowing through the local proxy.
+      ready: Ready. Cursor launched from the button below or the shortcut inherits the local proxy with zero global env pollution.
+      untracked: "Agents Window background process (PID %{pid}) is running but has not reached the local proxy—Cursor may have been opened directly. Relaunch below to apply the proxy."
+      notInstalled: Cursor was not found in standard install paths.
+    launch: Launch Cursor with proxy
+    relaunch: Relaunch Cursor with proxy
+    shortcutTitle: Desktop / Dock shortcut
+    shortcutInstall: Create shortcut
+    shortcutUninstall: Remove shortcut
+    shortcutInstalled: "Created %{path}. Reads the active proxy port dynamically on every launch (pin to Dock or Desktop)."
+    shortcutUninstalled: "Creates a standalone launcher at %{path} so you can open Cursor with the local proxy from Dock or Desktop without global env vars."
 
 calls:
   error:
@@ -539,8 +559,6 @@ settings:
     current: "Now: %{port}"
     unbound: not bound
     invalid: Enter a whole number from 0 to 65535
-    glassSessionProxy: Cursor Glass session proxy
-    glassSessionProxyHint: Mirror the local proxy into the GUI session environment (macOS launchctl / Windows user environment) while takeover is on so Cursor Glass's background daemon inherits it. Off by default to avoid affecting other GUI apps.
   debug:
     title: Debug
     capture_enabled: Capture upstream traffic

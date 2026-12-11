@@ -10,11 +10,22 @@
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Output;
-#[cfg(target_os = "macos")]
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use super::Result;
 use tokio::process::Command;
+
+/// Maximum time to wait for Cursor to finish exiting before relaunching it
+/// with fresh environment variables.
+const EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(4);
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Outcome of terminating Cursor before a scoped relaunch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct TerminatedCursor {
+    pub(super) was_running: bool,
+    pub(super) executable: Option<PathBuf>,
+}
 
 /// `CREATE_NO_WINDOW`, so a probed process does not flash a console window.
 #[cfg(windows)]
@@ -35,14 +46,65 @@ const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Ends a running Cursor. `Ok(false)` means there was none to end.
 pub async fn terminate_cursor() -> Result<bool> {
+    terminate_cursor_for_relaunch()
+        .await
+        .map(|outcome| outcome.was_running)
+}
+
+/// Ends Cursor and Glass's daemon, returning whether Cursor was running and
+/// the executable path observed before termination so callers can relaunch it.
+pub(super) async fn terminate_cursor_for_relaunch() -> Result<TerminatedCursor> {
     terminate_platform_cursor().await
 }
 
+/// Whether a process with `pid` is currently alive on this OS.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Whether a process with `pid` is currently alive on Windows.
+#[cfg(windows)]
+pub(super) fn is_pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+
+    const STILL_ACTIVE: u32 = 259;
+
+    if pid == 0 {
+        return false;
+    }
+    let Some(handle) = WinHandle::open_query(pid) else {
+        return false;
+    };
+    let mut exit_code: u32 = 0;
+    // SAFETY: `handle.0` was opened with `PROCESS_QUERY_LIMITED_INFORMATION`
+    // and `exit_code` is a valid writable `u32`.
+    unsafe { GetExitCodeProcess(handle.0, &raw mut exit_code) != 0 && exit_code == STILL_ACTIVE }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+pub(super) fn is_pid_alive(_pid: u32) -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
-async fn terminate_platform_cursor() -> Result<bool> {
+async fn terminate_platform_cursor() -> Result<TerminatedCursor> {
+    let executable = running_macos_cursor_executable().await;
     // Cursor's engine utilityProcess must die before bootout, or it will
     // kickstart grok-agents again with the environment it already has.
     let cursor = terminate_unix_process("Cursor").await;
+    if matches!(cursor, Ok(true)) {
+        wait_for_unix_exit("Cursor").await;
+    }
     if let Err(error) = bootout_agent_host_jobs().await {
         tracing::warn!(%error, "could not boot out Cursor Glass agent-host jobs");
     }
@@ -51,13 +113,105 @@ async fn terminate_platform_cursor() -> Result<bool> {
         Ok(false) => {}
         Err(error) => tracing::warn!(%error, "could not quit grok-agents"),
     }
-    cursor
+    cursor.map(|was_running| TerminatedCursor {
+        was_running,
+        executable,
+    })
+}
+
+#[cfg(target_os = "macos")]
+async fn running_macos_cursor_executable() -> Option<PathBuf> {
+    let output = Command::new("pgrep")
+        .args(["-x", "Cursor"])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let pid = line.trim();
+        if pid.is_empty() {
+            continue;
+        }
+        let comm = Command::new("ps")
+            .args(["-o", "comm=", "-p", pid])
+            .output()
+            .await
+            .ok()?;
+        if !comm.status.success() {
+            continue;
+        }
+        let path = String::from_utf8_lossy(&comm.stdout).trim().to_owned();
+        if path.ends_with(".app/Contents/MacOS/Cursor") {
+            let candidate = PathBuf::from(path);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(target_os = "linux")]
-async fn terminate_platform_cursor() -> Result<bool> {
-    terminate_unix_process("cursor").await?;
-    terminate_unix_process("Cursor").await
+async fn terminate_platform_cursor() -> Result<TerminatedCursor> {
+    let executable = running_linux_cursor_executable().await;
+    let lower = terminate_unix_process("cursor").await?;
+    let upper = terminate_unix_process("Cursor").await?;
+    let was_running = lower || upper;
+    if was_running {
+        wait_for_unix_exit("cursor").await;
+        wait_for_unix_exit("Cursor").await;
+    }
+    match terminate_unix_process("grok-agents").await {
+        Ok(true) => tracing::info!("quit grok-agents so the proxy env applies"),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(%error, "could not quit grok-agents"),
+    }
+    Ok(TerminatedCursor {
+        was_running,
+        executable,
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn running_linux_cursor_executable() -> Option<PathBuf> {
+    for name in ["cursor", "Cursor"] {
+        let Ok(output) = Command::new("pgrep").args(["-x", name]).output().await else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let pid = line.trim();
+            if pid.is_empty() {
+                continue;
+            }
+            if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/exe"))
+                && path.is_file()
+            {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn wait_for_unix_exit(name: &str) {
+    let deadline = tokio::time::Instant::now() + EXIT_WAIT_TIMEOUT;
+    while tokio::time::Instant::now() < deadline {
+        let alive = Command::new("pgrep")
+            .args(["-x", name])
+            .output()
+            .await
+            .is_ok_and(|out| out.status.success());
+        if !alive {
+            return;
+        }
+        tokio::time::sleep(EXIT_POLL_INTERVAL).await;
+    }
 }
 
 /// `pgrep`/`pkill` exit code for "no process matched".
@@ -176,10 +330,17 @@ fn agent_host_labels(list_stdout: &str) -> Vec<String> {
 }
 
 #[cfg(windows)]
-async fn terminate_platform_cursor() -> Result<bool> {
+async fn terminate_platform_cursor() -> Result<TerminatedCursor> {
+    let executable = tokio::task::spawn_blocking(running_windows_cursor_executable)
+        .await
+        .ok()
+        .flatten();
     // Cursor's engine utilityProcess must die before the detached Glass daemon,
     // or engine.cjs can respawn it with the environment it already holds.
     let cursor = terminate_windows_cursor_exe().await;
+    if matches!(cursor, Ok(true)) {
+        wait_for_windows_cursor_exit().await;
+    }
     match tokio::task::spawn_blocking(terminate_windows_glass_daemons).await {
         Ok(Ok(0)) => {}
         Ok(Ok(count)) => {
@@ -192,7 +353,72 @@ async fn terminate_platform_cursor() -> Result<bool> {
             tracing::warn!(%error, "Cursor Glass daemon cleanup task failed");
         }
     }
-    cursor
+    cursor.map(|was_running| TerminatedCursor {
+        was_running,
+        executable,
+    })
+}
+
+#[cfg(windows)]
+fn running_windows_cursor_executable() -> Option<PathBuf> {
+    use std::mem::size_of;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    // SAFETY: `TH32CS_SNAPPROCESS` with PID 0 takes a read-only process snapshot.
+    let snapshot_raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot_raw == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let snapshot = WinHandle(snapshot_raw);
+
+    // SAFETY: `PROCESSENTRY32W` is a plain Win32 C struct initialized with `dwSize` below.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>()).ok()?;
+
+    // SAFETY: `snapshot.0` is a valid snapshot handle and `entry.dwSize` is initialized.
+    let mut has_next = unsafe { Process32FirstW(snapshot.0, &raw mut entry) } != 0;
+    while has_next {
+        let exe_name = decode_wide_z(&entry.szExeFile);
+        if exe_name.eq_ignore_ascii_case("cursor.exe")
+            && let Some(handle) = WinHandle::open_query(entry.th32ProcessID)
+            && let Some(path) = query_process_image_path(&handle)
+        {
+            let candidate = PathBuf::from(path);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        // SAFETY: `snapshot.0` and `entry` remain valid for the snapshot iteration.
+        has_next = unsafe { Process32NextW(snapshot.0, &raw mut entry) } != 0;
+    }
+    None
+}
+
+#[cfg(windows)]
+async fn wait_for_windows_cursor_exit() {
+    let deadline = tokio::time::Instant::now() + EXIT_WAIT_TIMEOUT;
+    while tokio::time::Instant::now() < deadline {
+        let mut list = Command::new("tasklist");
+        hide_console(&mut list);
+        let alive = list
+            .args(["/FI", "IMAGENAME eq Cursor.exe", "/NH", "/FO", "CSV"])
+            .output()
+            .await
+            .is_ok_and(|out| {
+                out.status.success()
+                    && String::from_utf8_lossy(&out.stdout)
+                        .to_ascii_lowercase()
+                        .contains("cursor.exe")
+            });
+        if !alive {
+            return;
+        }
+        tokio::time::sleep(EXIT_POLL_INTERVAL).await;
+    }
 }
 
 #[cfg(windows)]
@@ -469,8 +695,8 @@ fn is_windows_glass_daemon_cmdline(cmdline: &str) -> bool {
             || normalized.contains("daemon-watchdog.cjs"))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-async fn terminate_platform_cursor() -> Result<bool> {
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+async fn terminate_platform_cursor() -> Result<TerminatedCursor> {
     Err(super::Error::Process(format!(
         "terminating Cursor is unsupported on {}",
         std::env::consts::OS
