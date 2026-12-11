@@ -13,7 +13,7 @@ inputs:
   version:
     description: nsh release version, without the leading `v`
     required: false
-    default: 0.8.1
+    default: 0.9.0
 
 runs:
   using: composite

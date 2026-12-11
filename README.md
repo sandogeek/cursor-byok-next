@@ -60,7 +60,7 @@ year-long contribution calendar. All of it is computed locally from the call log
 ## Requirements
 
 - macOS 14+, Windows 10 1809+ or Linux with GTK 4.14+ and glibc 2.39 (Ubuntu 24.04 and later)
-- To build: Rust 1.97+ and the `nsh` CLI 0.8.1
+- To build: Rust 1.97+ and the `nsh` CLI 0.9.0
 
 ## Install
 

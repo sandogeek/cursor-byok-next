@@ -17,4 +17,4 @@ upstream, and the invariants it preserves.
 
 `nsh check` regenerates `.nsh/types/cursor-byok-next/native.d.ts` from `src/lib.rs`;
 that file is generated and not committed. NSH's declarations and guides come from
-the `nsh` CLI (0.8.1); the `nsh-*` dependencies in `Cargo.toml` are pinned to exactly that version.
+the `nsh` CLI (0.9.0); the `nsh-*` dependencies in `Cargo.toml` are pinned to exactly that version.
