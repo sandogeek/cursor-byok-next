@@ -1,145 +1,70 @@
-# AGENTS.md
-当前仍是 beta：不考虑向后兼容。破坏性改动直接改，不写兼容层、旧路径回退、数据迁移或双份默认值；旧的配置/CA/数据库需要重建就重建。
+# Cursor-BYOK-Next 开发约定
 
-## 仓库结构
+本仓库处于 beta，不保留向后兼容：直接替换旧实现，不加兼容层、旧路径回退、数据迁移或双份默认值。旧配置、CA、数据库需要重建时就重建。安装与使用见 [README-CN.md](README-CN.md)。
+
+## 接管不变量
+
+1. **启用**：CA 状态必须为 `Ready`，否则不写任何 Cursor 文件。
+2. **停用**：先从 `settings.json` 清除托管代理，再停代理，避免 Cursor 连到已关闭的端口。
+3. **清理**：仅当「托管签名」和「loopback 地址」同时匹配时才清理；不删除用户或企业的代理设置。
+4. **登录**：不覆盖真实登录；仅当现有 token 由本应用签发时才可修复会员缓存。
+5. **读写**：Cursor 设置按 JSONC 读取，写入用临时文件加原子重命名；路径或端口变更必须持久化。
+6. **流量**：只对 `*.cursor.sh` 做 MITM，且仅白名单请求可改写到本地；其他主机只做隧道转发，不解密。
+7. **状态**：只读状态接口不向调用方返回错误；自愈失败记日志，UI 显示 `degraded`。
+8. **隔离**：不提交真实密钥。测试用临时目录，不读写真实 Cursor 配置、CA 或应用数据。
+
+## 改动入口
 
 ```text
-cursor-byok-nsh/
-├── Cargo.toml                     # workspace：apps/desktop + crates/*
-├── AGENTS.md                      # 本文件：移植边界与约定
-├── .agents/skills/                # nsh / nsh-design-guides 技能（只读参考）；nsh-upgrade 技能：按 pinned 版本同步它们
-├── docs/
-│   └── protocol/                  # 协议分析：README / agent-v1 / aiserver-v1 / cursor-inference-service / cursor-agent-loop-routing
-├── protocols/cursor/              # 提取器产物：agent_v1.proto、aiserver_v1.proto
-├── crates/
-│   ├── cursor-protocol-extractor/ # 从 Cursor JS bundle 提取 agent.v1 / aiserver.v1
-│   └── cursor-capture/            # Cursor API 抓包调试器（Rust 逻辑 + 原版 web）
-└── apps/desktop/                  # nsh mixed 应用：App.tsx + 同目录 Rust crate
-    ├── nsh.json                   # "rust": "."，无 "root" ⇒ App.tsx 是入口
-    ├── App.tsx                    # 入口：先 restoreLocale() 再 mount
-    ├── App.test.tsx               # nsh test
-    ├── Cargo.toml                 # crate nsh-app-cursor-byok-next
-    ├── locales/                   # zh-CN.yml / en-US.yml（nsh/i18n 的文案源）
-    ├── docs/
-    │   ├── CURSOR_TAKEOVER.md     # 接管（local_app）移植记录
-    │   ├── PROTOCOL_EXTRACTOR.md  # 协议提取器移植记录
-    │   ├── CURSOR_CAPTURE.md      # 协议调试器移植记录
-    │   ├── CURSOR_UI.md           # 接管页 UI
-    │   ├── I18N.md                # 界面语言（nsh/i18n）
-    │   ├── CUSTOM_PROVIDERS.md    # 自定义供应商与协议适配器
-    │   ├── LOCAL_LOOP.md          # local loop 服务端接入
-    │   ├── RUN_READY_PARITY.md    # RunReady 字段对齐上游：补/不补清单与落地顺序
-    │   ├── MODEL_CALLS.md         # 模型调用记录
-    │   └── SYSTEM_SETTINGS.md     # 系统设置：端口 / 调用记录 / 外观 / 语言 / 数据目录
-    └── src/
-        ├── lib.rs                 # #[native_module("cursor-byok-next/native")]：Harness + Providers + Calls
-        ├── harness/               # 上游 server/src/local_app 的移植
-        ├── providers/             # 自定义供应商、存储、协议适配器与模型目录拉取
-        ├── calls/                 # 调用记录 SQLite 与生命周期
-        ├── screens/               # Cursor / Overview / Providers / ProviderDetail / Calls / CallDetails / SystemSettings / Language
-        └── ui/                    # 样式控件（Button / Field / NumberField / Select / ChoiceGroup / SettingRow / Surface …）
+apps/desktop/                    # NSH 桌面应用；App.tsx 恢复界面偏好后挂载
+├── src/lib.rs                   # Rust → TSX 原生接口：cursor-byok-next/native
+├── src/harness/                 # 接管生命周期、CA、代理与 Cursor 文件
+├── src/backend/                 # 接管后接收 Cursor 请求的本地 HTTP 服务
+├── src/loop_service/            # 将客户端 Agent loop 接到配置的供应商
+├── src/protocol/                # Cursor 协议编解码与生成类型入口
+├── src/providers/               # 供应商配置、模型发现、协议适配与推理
+├── src/calls/                   # 调用记录的生命周期与 SQLite 存储
+├── src/screens/、src/ui/        # TSX 页面与共用控件
+├── locales/                     # zh-CN / en-US 用户可见文案
+└── docs/                        # 按功能查移植记录与实现约束
+crates/cursor-protocol-extractor/ # 从 Cursor JS bundle 提取协议
+crates/cursor-capture/            # Cursor API 抓包调试器
+protocols/cursor/                 # Cursor protobuf 定义
 ```
 
-上游参照：`../cursor-byok/server/src/local_app/`（同一工作区里的 `jsProject/cursor-byok`）。
-每一步移植都要在 `apps/desktop/docs/` 留下该步的对照文档：目录映射、逐行差异及原因、必须保持的不变量。
-协议字段的用途分析（谁写、谁读、取值、证据）统一放 `docs/protocol/`，不写进移植记录。
-移植记录不写 Motion inventory（状态变化 / 工具与令牌 / 减少动态效果 表格）；动效只在代码与设计清单里体现，不再单独成文。
+- **状态只有一个所有者。** Rust 管协议、文件、套接字、数据库和代理；TSX 管展示与交互。Rust getter 不触发重绘，TSX 用 signal 镜像，写入一律调用原生方法。
+- **界面**：用户可见文案只放 `apps/desktop/locales/`，TSX 用 `t()`，Rust 用 `t!`。Windows 隐藏标题栏后不预留整条顶部空间，也不在右上角系统窗口按钮区域放控件。
+- **生成物**：改 Rust 导出签名后，在 `apps/desktop/` 运行 `nsh check` 重新生成 `.nsh/types/cursor-byok-next/native.d.ts`，不要手改。prost 产物留在 `src/protocol/.generated/`，不改用 `OUT_DIR`；生成代码的 lint 豁免只放在 `src/protocol/proto.rs` 的 `include!` 外层。
+- **技能**：NSH 开发查 [.agents/skills/nsh](.agents/skills/nsh/SKILL.md)，界面改动先读[设计指南](.agents/skills/nsh-design-guides/SKILL.md)。两者是只读参考；升级时用 [nsh-upgrade](.agents/skills/nsh-upgrade/SKILL.md) 按固定版本同步。
 
-## 分工
+## 移植与命名
 
-| 层 | 语言 | 放什么 |
-|---|---|---|
-| 协议、文件、套接字、数据库、代理 | Rust（`src/harness/` 及后续模块） | 需要精确控制或已在 Rust 实现的能力 |
-| 屏幕、表单、列表、状态、文案 | TSX（`App.tsx` / 后续 `src/screens/`、`src/ui/`） | 变化频繁、纯展示与交互 |
-| 边界 | `src/lib.rs` 的 `#[native_module]` | `#[class]` / `#[module]` / `#[component]`，TS 类型由此生成 |
+- 接管的上游参照是同一工作区 `cursor-byok` 仓库中的 `server/src/local_app/`。每一步移植都在 [apps/desktop/docs/](apps/desktop/docs/) 对应文档记录目录映射、不变量，并在差异表中逐行说明与上游不同之处及原因。差异不得削弱不变量；上游已测行为必须有本仓库对应测试。
+- 字段由谁写、谁读、可能取值和证据放在 [docs/protocol/](docs/protocol/README.md)，不混入移植记录。动效只体现在代码与设计清单，不另写 Motion inventory。
+- 应用名和窗口标题用 `Cursor-BYOK-Next`，Bundle ID 用 `dev.cursorbyoknext.app`，crate 用 `nsh-app-cursor-byok-next`。上游名 `cursor-byok` 只标识移植来源，不作本应用标识。
+- 默认数据目录：发布版 `~/.cursor-byok-next/`，开发版 `~/.cursor-byok-next-dev/`，不回退到旧目录。CA 主题为 `CN=Cursor-BYOK-Next Local CA, O=Cursor-BYOK-Next`；Linux 锚文件为 `cursor-byok-next-local-ca.crt`。
 
-规则：
-- 一份状态只有一个所有者。Rust 拥有代理、CA、Cursor 文件的真实状态；TSX 只持有镜像 signal，写入一律调方法。
-- TSX 读取 Rust 的 getter 不会随变化重绘，必须在 signal 里镜像。
-- 不要为了“整齐”新建平行抽象；优先改现有文件。
-- Windows 隐藏标题栏后不预留整条顶部空间；系统窗口按钮位于右上角，该区域不得放置 UI。
+## 验证与发布
 
-## 移植不变量（沿用上游，不得违反）
-
-1. **启用前 CA 必须 `Ready`**，否则不写任何 Cursor 文件。
-2. **停用顺序：先清 `settings.json`，再停代理。** 反过来会让 Cursor 打到已关闭的端口。
-3. **清理残留只认“托管签名 + loopback”**，绝不删用户或企业配置的代理。
-4. **真实登录不覆盖。** 只有“本来就是本应用签发的 token”才允许修复会员缓存。
-5. **设置文件按 JSONC 读、原子写（temp + rename）**，因为 Cursor 可能正开着。
-6. **只 MITM `*.cursor.sh`**，其他主机纯隧道；命中白名单才改写到本地。
-7. **状态只读接口不返回错误。** 自愈失败记日志，让 UI 显示 `degraded`，不要抛错。
-8. **路径与端口发生变化时必须持久化**，否则 Cursor 的 `http.proxy` 会指向死端口。
-9. 不提交任何真实密钥；测试一律指向临时目录，不读 `~/Library/Application Support/Cursor`。
-10. **用户可见文案只放 `locales/`**，界面与 Rust 都走 `t()` / `t!`。
-
-## 与上游不同时的处理
-
-允许差异，但必须同时满足：
-
-- 差异写在 `apps/desktop/docs/<步骤>.md` 的差异表里，说明**为什么**，而不只是“不一样”；
-- 差异不能削弱上面的不变量；
-- 上游有测试覆盖的行为，本仓库要有对应测试。
-
-## 命名（Cursor-BYOK-Next）
-
-| 位置 | 值 |
-|---|---|
-| 应用名 / 窗口标题 | `Cursor-BYOK-Next`（`nsh.json` `name`） |
-| Bundle id | `dev.cursorbyoknext.app`（`nsh.json` `id`） |
-| Crate | `nsh-app-cursor-byok-next` |
-| TSX 导入 | `cursor-byok-next/native` |
-| 应用数据目录 | `~/.cursor-byok-next`（`harness.json`、`ca/`、`providers.json`、`calls.db`） |
-| CA 主题 | `Cursor-BYOK-Next Local CA` / `Cursor-BYOK-Next` |
-| Linux 锚文件 | `cursor-byok-next-local-ca.crt` |
-
-上游 `cursor-byok` 的名字只作为移植来源出现在对照表里，不作为本应用的标识。
-
-改名带来的唯一运行时后果：数据目录从 `~/.cursor-byok-nsh` 变成 `~/.cursor-byok-next`，旧 CA 与 `harness.json` 不再被读取。升级后需要在接管页重新初始化并信任 CA（系统里旧的 `Cursor BYOK Local CA` 可手动删除），接管开关回到“关”。
-
-## 常用命令
+按改动选验证入口：两个 CLI 用 Cargo 测试；桌面应用用 `nsh test` 覆盖 Rust 和 TSX。Rust 改动提交前格式化，并保持以下 Clippy 和架构检查全绿。
 
 ```sh
-# 仓库根
-npm run preflight # 发版硬性预检：版本/格式/clippy/架构/测试/nsh check+build+test
-cargo check --workspace --all-targets
-cargo test --workspace
-cargo test -p cursor-protocol-extractor
-cargo test -p cursor-capture
-cargo clippy --workspace --all-targets --all-features # BeautifulRust lint 表，见下方
-deslop-please --all-features # 架构检查（需 rust-analyzer 组件），见下方
+# 仓库根目录
 cargo fmt --all
+cargo check --workspace --all-targets
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+deslop-please --all-features
+cargo test --locked --workspace --all-targets --exclude nsh-app-cursor-byok-next
 
-# 桌面 mixed 应用
+# 桌面应用
 cd apps/desktop
-nsh check        # crate + TSX 类型检查
-nsh test         # crate 单测 + *.test.tsx
-nsh run          # 看真实界面
-nsh package --target macos
+nsh check                    # Rust 与 TSX 类型检查
+nsh test                     # Rust 单测与 *.test.tsx
+nsh run                      # 验证实际界面
+nsh package --target macos   # 本机 macOS 打包
 ```
 
-打 `v*` 标签前必须在本机跑 `npm run preflight` 并全绿：它要求工作区干净、当前在 `main`、`HEAD` 是 `origin/main` 的后代、目标标签尚不存在，且 `nsh` / Rust 版本与仓库钉住的一致。它只覆盖宿主平台的 clippy，Linux / Windows 的 `cfg` 分支与五平台打包仍由 CI 负责。
-
-改了 Rust 导出签名后 `nsh check` 会重写 `.nsh/types/cursor-byok-next/native.d.ts`，该文件不要手改。
-
-## Lint 配置
-
-仓库根 `Cargo.toml` 的 `[workspace.lints]` 与 `clippy.toml` 是 BeautifulRust 的 lint 表，每个成员用 `[lints] workspace = true` 继承。
-
-- 目标形态已经达成：`cargo clippy --workspace --all-targets --all-features -- -D warnings` 全绿，改动后必须保持全绿。
-- 本地与 CI 用同一个 Rust：根 `rust-toolchain.toml` 的 `channel` 与 workflow 的 `RUST_TOOLCHAIN` 都是 `1.100.0`（`.github/workflows/{ci,release}.yml`）。新 stable 会新增 lint，改版本要连同它要求修复一起提；否则同一个提交本地绿、CI 红。
-- 关掉一条要写原因：`#[expect(clippy::unwrap_used, reason = "…")]`；`#[allow]` 会被 `allow_attributes` 拦下。`#[expect]` 只在真正还会触发时写，多余的 expectation 本身也是一条告警。
-- 生成代码（prost 输出）在 `src/protocol/proto.rs` 的 `include!` 外层统一豁免，不在 crate 根放宽。产物落在 `src/protocol/.generated/`（git 忽略的构建输出），不写 `OUT_DIR`：hash 目录会随重建失效，编辑器标签页跟着变成“文件不存在”。
-- 三个成员都是应用（桌面 app + 两个 CLI），所以 BeautifulRust 标注 `[lib]` 的 lint（`missing_docs`、`missing_errors_doc`、`missing_panics_doc`、`unreachable_pub`、`exhaustive_enums`）已按表内说明去掉；哪天真出库 crate 再加回来。
-- CLI 入口用 `#![expect(clippy::print_stdout, clippy::print_stderr, reason = …)]` 显式豁免打印。
-- `cargo fmt --all` 之后再提交；本仓库没有自定义 `rustfmt.toml`，用默认风格。
-
-## 架构检查（deslop-please）
-
-使用 [`deslop-please`](https://github.com/deterministic-machines/deslop-please) 检查模块边界与代码结构（`module-cycle`、`tangle`、`field-leak`、`shallow-module`、`wide-directory`、`long-file`）。
-
-- 目标形态已经达成：`deslop-please --all-features` 全绿（`deslop-please: ok`），不使用 `.deslop-please.allow` 掩盖结构债务，改动后必须保持全绿；涉及平台 `cfg` 分支时可加 `--target <triple>`（如 `x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`）交叉验证。
-- `deslop-please` 报出的错误必须从第一性原理做架构重构，不做机械搬运隐藏问题：
-  - `module-cycle` & `tangle`：审视预期的抽象分层与依赖方向，确定每个模块所处的层级。
-  - `field-leak` & `shallow-module`：追问这些字段与公开函数为何存在、调用模式是什么，将实现细节整体收敛在窄接口之后，而非逐个打补丁。
-  - 较大的结构调整前，先画架构对照图说明重构前后的边界变化。
-
+- **Lint**：成员继承根 `Cargo.toml` 的 `[workspace.lints]`，配置见 `clippy.toml`。只对实际触发的 lint 用 `#[expect(..., reason = "…")]`，不用 `#[allow]`；CLI 打印也只在入口豁免。新增对外发布的库时，恢复根配置注明的库专用 lint。
+- **架构**：优先修改现有模块，不建平行抽象，不用 `.deslop-please.allow` 或机械搬文件绕过检查。遇到 `module-cycle` / `tangle` 先理顺分层与依赖方向；遇到 `field-leak` / `shallow-module` 按调用方需要收窄接口。较大重构前先画出改动前后的边界；涉及平台 `cfg` 时可用 `deslop-please --all-features --target <triple>` 验证。
+- **工具链**：Rust 以 `rust-toolchain.toml` 为准，NSH CLI 与 `apps/desktop/Cargo.toml` 的 `nsh-core` 同版本；升级时同步 CI 与 release workflow 的版本，并一起修复新 lint。
+- **发版**：打 `v*` 标签前，在仓库根目录运行 `npm run preflight`。必须在干净的 `main` 上，`HEAD` 包含 `origin/main` 的最新提交，目标标签本地和远端均不存在。本机通过后推送 `main`，等该提交 CI 通过再打标签；跨平台 Clippy 和五种桌面包由 CI 验证。详见[发布流程](apps/desktop/docs/GITHUB_CI.md)。
