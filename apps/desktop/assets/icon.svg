@@ -1,26 +1,203 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="tile" x2="0.75" y2="1">
-      <stop stop-color="#223B69"/><stop offset="1" stop-color="#10182F"/>
+    <!-- Tile surface & studio lighting -->
+    <linearGradient id="tile-bg" x1="0.14" y1="0" x2="0.86" y2="1">
+      <stop offset="0" stop-color="#1E376B"/>
+      <stop offset="0.45" stop-color="#112042"/>
+      <stop offset="1" stop-color="#080E20"/>
     </linearGradient>
-    <linearGradient id="silk" x1="0" y1="0" x2="0.85" y2="1">
-      <stop stop-color="#CAFBF5"/><stop offset=".48" stop-color="#68DBF5"/><stop offset="1" stop-color="#4983F1"/>
+    <radialGradient id="tile-dome" cx="0.36" cy="0.06" r="0.64">
+      <stop offset="0" stop-color="#6AA8FF" stop-opacity="0.24"/>
+      <stop offset="0.5" stop-color="#3B6FD4" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#112042" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tile-vignette" cx="0.5" cy="0.44" r="0.64">
+      <stop offset="0.55" stop-color="#030612" stop-opacity="0"/>
+      <stop offset="1" stop-color="#02050E" stop-opacity="0.46"/>
+    </radialGradient>
+    <radialGradient id="aura-cyan" cx="0.5" cy="0.43" r="0.42">
+      <stop offset="0" stop-color="#38E0FF" stop-opacity="0.32"/>
+      <stop offset="0.5" stop-color="#3B82F6" stop-opacity="0.11"/>
+      <stop offset="1" stop-color="#10182F" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aura-violet" cx="0.5" cy="0.67" r="0.32">
+      <stop offset="0" stop-color="#A78BFA" stop-opacity="0.25"/>
+      <stop offset="0.58" stop-color="#6366F1" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#10182F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tile-rim" x1="0.12" y1="0" x2="0.88" y2="1">
+      <stop offset="0" stop-color="#D4EBFF" stop-opacity="0.52"/>
+      <stop offset="0.32" stop-color="#7CB0FC" stop-opacity="0.18"/>
+      <stop offset="0.72" stop-color="#3B5998" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#B4C6FC" stop-opacity="0.22"/>
     </linearGradient>
-    <linearGradient id="tail" x2="0.3" y2="1">
-      <stop stop-color="#758DFC"/><stop offset="1" stop-color="#BBA7FA"/>
+    <linearGradient id="tile-top-specular" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.18" stop-color="#BAE6FD" stop-opacity="0.03"/>
+      <stop offset="0.42" stop-color="#BAE6FD" stop-opacity="0"/>
     </linearGradient>
+
+    <!-- Upper wing (morpho silk-glass) gradients -->
+    <linearGradient id="silk-base" x1="0.04" y1="0.04" x2="0.92" y2="0.96">
+      <stop offset="0" stop-color="#ECFFFD"/>
+      <stop offset="0.20" stop-color="#8EF2FA"/>
+      <stop offset="0.52" stop-color="#4AA8FA"/>
+      <stop offset="0.84" stop-color="#396BE8"/>
+      <stop offset="1" stop-color="#294AD4"/>
+    </linearGradient>
+    <linearGradient id="silk-sheen" x1="0.06" y1="0.06" x2="0.90" y2="0.94">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.78"/>
+      <stop offset="0.42" stop-color="#CCFBF1" stop-opacity="0.30"/>
+      <stop offset="0.78" stop-color="#60A5FA" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#60A5FA" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="silk-fold" x1="0.08" y1="0.05" x2="0.88" y2="0.92">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.55"/>
+      <stop offset="0.55" stop-color="#D5FDFF" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="silk-vein" x1="1" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#93C5FD" stop-opacity="0"/>
+      <stop offset="0.35" stop-color="#E0FFFF" stop-opacity="0.28"/>
+      <stop offset="0.75" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="silk-root-shade" x1="1" y1="0.88" x2="0.44" y2="0.36">
+      <stop offset="0" stop-color="#142785" stop-opacity="0.52"/>
+      <stop offset="0.5" stop-color="#2140B0" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#2140B0" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="silk-bounce" x1="0.18" y1="1" x2="0.72" y2="0.42">
+      <stop offset="0" stop-color="#C0FAFF" stop-opacity="0.40"/>
+      <stop offset="0.58" stop-color="#7DD3FC" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#7DD3FC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="silk-rim" x1="0.04" y1="0" x2="0.92" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.90"/>
+      <stop offset="0.42" stop-color="#A5F3FC" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#60A5FA" stop-opacity="0.10"/>
+    </linearGradient>
+
+    <!-- Lower wing (iridescent amethyst silk) gradients -->
+    <linearGradient id="tail-base" x1="0.86" y1="0.04" x2="0.20" y2="0.98">
+      <stop offset="0" stop-color="#4D5EE8"/>
+      <stop offset="0.40" stop-color="#7D82FF"/>
+      <stop offset="0.76" stop-color="#B89BFF"/>
+      <stop offset="1" stop-color="#E3D2FF"/>
+    </linearGradient>
+    <linearGradient id="tail-overhang-shade" x1="0.5" y1="0" x2="0.46" y2="0.42">
+      <stop offset="0" stop-color="#12164D" stop-opacity="0.54"/>
+      <stop offset="0.52" stop-color="#242975" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#242975" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="tail-sheen" x1="0.12" y1="0.45" x2="0.88" y2="0.78">
+      <stop offset="0" stop-color="#F7F2FF" stop-opacity="0.50"/>
+      <stop offset="0.48" stop-color="#D8C4FF" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#A78BFA" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="tail-vein" x1="0.95" y1="0.05" x2="0.15" y2="0.95">
+      <stop offset="0" stop-color="#C4B5FD" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#F3ECFF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="tail-rim" x1="0.12" y1="0.92" x2="0.88" y2="0.04">
+      <stop offset="0" stop-color="#FAF6FF" stop-opacity="0.72"/>
+      <stop offset="0.52" stop-color="#C4B5FD" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <!-- Clips -->
+    <clipPath id="tile-clip">
+      <rect x="19" y="19" width="218" height="218" rx="51"/>
+    </clipPath>
+    <clipPath id="upper-clip">
+      <path d="M125 137C113 109 87 78 55 62Q48 59 49 70L55 109Q59 129 76 135Q94 141 125 137Z"/>
+    </clipPath>
+    <clipPath id="lower-clip">
+      <path d="M123 143Q103 146 83 142Q66 153 74 171Q79 181 88 181Q89 190 84 201Q98 196 104 182Q120 173 123 143Z"/>
+    </clipPath>
+
+    <!-- Soft Gaussian filters for depth & optical sheen -->
+    <filter id="wing-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5.5"/>
+    </filter>
+    <filter id="wing-contact" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
+    <filter id="soft-sheen" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="2.2"/>
+    </filter>
+
+    <!-- Reusable silhouette for cast shadows -->
+    <g id="wing-silhouette">
+      <path d="M125 137C113 109 87 78 55 62Q48 59 49 70L55 109Q59 129 76 135Q94 141 125 137Z"/>
+      <path d="M123 143Q103 146 83 142Q66 153 74 171Q79 181 88 181Q89 190 84 201Q98 196 104 182Q120 173 123 143Z"/>
+    </g>
+
+    <!-- Detailed layered wing -->
     <g id="wing">
-      <path d="M125 137C113 109 87 78 55 62Q48 59 49 70L55 109Q59 129 76 135Q94 141 125 137Z" fill="url(#silk)"/>
-      <path d="M55 76Q84 93 118 132Q83 109 62 103Z" fill="#E0FFFC" opacity=".42"/>
-      <path d="M123 143Q103 146 83 142Q66 153 74 171Q79 181 88 181Q89 190 84 201Q98 196 104 182Q120 173 123 143Z" fill="url(#tail)"/>
+      <!-- Lower swallowtail wing -->
+      <g clip-path="url(#lower-clip)">
+        <path d="M123 143Q103 146 83 142Q66 153 74 171Q79 181 88 181Q89 190 84 201Q98 196 104 182Q120 173 123 143Z" fill="url(#tail-base)"/>
+        <!-- Sweeping curved lobe sheen -->
+        <path d="M84 146Q70 156 76 171Q82 181 91 180Q91 188 86 198Q98 191 101 177Q92 162 114 147Z" fill="url(#tail-sheen)" filter="url(#soft-sheen)"/>
+        <!-- Tapered organic light rib -->
+        <path d="M119 148Q102 162 86 196Q100 164 116 149Z" fill="url(#tail-vein)"/>
+        <!-- Cast shadow from overhanging upper wing -->
+        <rect x="64" y="138" width="64" height="24" fill="url(#tail-overhang-shade)"/>
+        <!-- Polished crystalline inner rim -->
+        <path d="M123 143Q103 146 83 142Q66 153 74 171Q79 181 88 181Q89 190 84 201Q98 196 104 182Q120 173 123 143Z" fill="none" stroke="url(#tail-rim)" stroke-width="2.2"/>
+      </g>
+
+      <!-- Upper morpho wing -->
+      <g clip-path="url(#upper-clip)">
+        <path d="M125 137C113 109 87 78 55 62Q48 59 49 70L55 109Q59 129 76 135Q94 141 125 137Z" fill="url(#silk-base)"/>
+        <!-- Lower-edge iridescent bounce light -->
+        <path d="M53 108Q73 132 122 136Q96 144 74 137Q57 130 53 108Z" fill="url(#silk-bounce)"/>
+        <!-- Soft sweeping silk-fold highlight -->
+        <path d="M53 66Q86 84 121 133Q84 109 58 103Z" fill="url(#silk-sheen)" filter="url(#soft-sheen)"/>
+        <!-- Curved leading-edge specular gleam -->
+        <path d="M53 63C76 74 99 95 117 124C97 99 77 83 54 74Z" fill="url(#silk-fold)" filter="url(#soft-sheen)"/>
+        <!-- Tapered organic light ribs -->
+        <path d="M121 134C103 113 80 89 53 70C80 92 101 115 119 135Z" fill="url(#silk-vein)"/>
+        <path d="M120 135C99 124 77 112 56 104C78 115 98 126 119 136Z" fill="url(#silk-vein)" opacity="0.72"/>
+        <!-- Depth falloff toward the wing root -->
+        <path d="M125 137C113 109 87 78 55 62Q48 59 49 70L55 109Q59 129 76 135Q94 141 125 137Z" fill="url(#silk-root-shade)"/>
+        <!-- Crisp specular glass rim -->
+        <path d="M125 137C113 109 87 78 55 62Q48 59 49 70L55 109Q59 129 76 135Q94 141 125 137Z" fill="none" stroke="url(#silk-rim)" stroke-width="2.4"/>
+      </g>
     </g>
   </defs>
+
   <!-- Scale the tile toward the canvas edge so Windows desktop icons read larger. -->
   <g transform="translate(128 128) scale(1.12) translate(-128 -128)">
-    <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#tile)"/>
-    <g transform="rotate(-8 128 128)">
-      <use xlink:href="#wing"/>
-      <use xlink:href="#wing" transform="translate(256 0) scale(-1 1)"/>
+    <!-- Base obsidian-sapphire glass tile -->
+    <g clip-path="url(#tile-clip)">
+      <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#tile-bg)"/>
+      <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#tile-dome)"/>
+      <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#tile-top-specular)"/>
+      <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#aura-cyan)"/>
+      <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#aura-violet)"/>
+      <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#tile-vignette)"/>
+
+      <!-- Dual-layer cast shadow (ambient + tight contact) -->
+      <g transform="translate(0 7.5) rotate(-8 128 128)" fill="#030714" opacity="0.60" filter="url(#wing-shadow)">
+        <use xlink:href="#wing-silhouette"/>
+        <use xlink:href="#wing-silhouette" transform="translate(256 0) scale(-1 1)"/>
+      </g>
+      <g transform="translate(0 2.5) rotate(-8 128 128)" fill="#050C24" opacity="0.44" filter="url(#wing-contact)">
+        <use xlink:href="#wing-silhouette"/>
+        <use xlink:href="#wing-silhouette" transform="translate(256 0) scale(-1 1)"/>
+      </g>
+
+      <!-- Butterfly wings -->
+      <g transform="rotate(-8 128 128)">
+        <use xlink:href="#wing"/>
+        <use xlink:href="#wing" transform="translate(256 0) scale(-1 1)"/>
+      </g>
+
+      <!-- Machined glass inner bevel -->
+      <rect x="19.9" y="19.9" width="216.2" height="216.2" rx="50.1" fill="none" stroke="url(#tile-rim)" stroke-width="1.8"/>
     </g>
   </g>
 </svg>
