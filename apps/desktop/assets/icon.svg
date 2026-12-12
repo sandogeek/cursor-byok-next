@@ -15,9 +15,12 @@
       <path d="M123 143Q103 146 83 142Q66 153 74 171Q79 181 88 181Q89 190 84 201Q98 196 104 182Q120 173 123 143Z" fill="url(#tail)"/>
     </g>
   </defs>
-  <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#tile)"/>
-  <g transform="rotate(-8 128 128)">
-    <use xlink:href="#wing"/>
-    <use xlink:href="#wing" transform="translate(256 0) scale(-1 1)"/>
+  <!-- Scale the tile toward the canvas edge so Windows desktop icons read larger. -->
+  <g transform="translate(128 128) scale(1.12) translate(-128 -128)">
+    <rect x="19" y="19" width="218" height="218" rx="51" fill="url(#tile)"/>
+    <g transform="rotate(-8 128 128)">
+      <use xlink:href="#wing"/>
+      <use xlink:href="#wing" transform="translate(256 0) scale(-1 1)"/>
+    </g>
   </g>
 </svg>
