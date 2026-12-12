@@ -1,142 +1,64 @@
 # Cursor-BYOK-Next
 
-Bring your own model APIs to **Grok Build** (formerly Cursor), with a local
-takeover written in Rust and an NSH (Native Shell) desktop UI.
+<img align="right" src="./apps/desktop/assets/icon.svg" width="72" alt="">
 
-> Beta. Configuration formats, data directories and the local CA are not stable
-> between releases.
->
-> Cursor has been renamed Grok Build. This project keeps `Cursor-BYOK-Next` as
-> its app, package and data-directory name.
+Use your own model API in **Grok Build** (formerly Cursor). Add a provider, select its model in the editor’s model picker, and use it in your next conversation. Supported chat APIs are OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini GenerateContent.
 
-<p align="center">
-  <img src="apps/desktop/assets/icon.svg" width="128" alt="Cursor-BYOK-Next">
-</p>
+**[Download the desktop app](https://github.com/sandogeek/cursor-byok-next/releases/latest)** · [Quick start](#quick-start) · [简体中文](./README-CN.md)
 
-English · [中文](./README-CN.md)
-
-## What it does
-
-Cursor-BYOK-Next makes Grok Build talk to a model API you configure instead of
-the bundled one. The proxy, CA, `settings.json` and call log all live on this
-machine; API keys stay in `providers.json`.
-
-```text
-Grok Build agent-host
-      │  *.cursor.sh over the local proxy
-      ▼
-harness (Rust)            local CA, MITM for *.cursor.sh only, managed settings.json
-      │
-      ▼
-backend (Rust)            inference stream, Bidi append, model catalog
-      │
-      ▼
-providers (Rust)          your providers, multi-key rotation, protocol adapters
-      │
-      ▼
-Your OpenAI- / Anthropic-compatible API
-```
-
-| Piece | Where | What it owns |
-|---|---|---|
-| Takeover | `apps/desktop/src/harness/` | Proxy lifecycle, local CA, `settings.json`, local account cache |
-| Local loop | `apps/desktop/src/loop_service/`, `backend/` | Grok Build's inference stream, model catalog, server config |
-| Providers | `apps/desktop/src/providers/` | `providers.json`, multi-key rotation, `/models` discovery, Chat Completions / Responses / Anthropic adapters, read-only Local Magpie sync |
-| Call log | `apps/desktop/src/calls/` | SQLite records of every provider call |
-| UI | `apps/desktop/App.tsx`, `src/screens/`, `src/ui/` | TSX screens mirroring Rust state |
-| Debug tools | `crates/cursor-capture/`, `crates/cursor-protocol-extractor/` | Traffic capture and protobuf schema extraction |
-
-The Rust side is the only writer of proxy, CA, settings and database state; TSX
-holds a mirror and calls methods.
-
-## Data overview
-
-The **Overview** screen summarizes the selected time range: a stacked token-usage
-chart, cache hit rate, LLM call counts, token usage, estimated cost, and a
-year-long contribution calendar. All of it is computed locally from the call log.
-
-![Cursor-BYOK-Next overview screen](images/overview.png)
-
-## Requirements
-
-- macOS 14+, Windows 10 1809+ or Linux with GTK 4.14+ and glibc 2.39 (Ubuntu 24.04 and later)
-- To build: Rust 1.97+ and the `nsh` CLI 0.9.0
+> Unofficial beta. An upgrade may require you to recreate your configuration or local certificate authority (CA).
 
 ## Install
 
-Releases are published from this repository. macOS packages are ad-hoc signed
-and not notarized, so Gatekeeper asks for confirmation on the first launch.
+Download and extract the archive for your platform, then open **Cursor-BYOK-Next**. You don’t need Rust or NSH to run the release build.
 
-## Build
+- **macOS 14+** — Apple Silicon (`macos-aarch64`) or Intel (`macos-x86_64`). The app is ad hoc signed but not notarized; Gatekeeper may ask for confirmation on first launch.
+- **Windows 10 version 1809 or later** — `windows-x86_64`.
+- **Linux** — `linux-x86_64` or `linux-aarch64`; requires GTK 4.14+ and glibc 2.39+ (for example, Ubuntu 24.04).
+
+## Quick start
+
+1. **Add a model.** Under **Providers → Add provider**, enter a name, your provider’s base URL, and an API key. Use **Fetch models** or enter a model ID manually. Select the matching API protocol (or use **Detect APIs**) and save. If you already use [Magpie](https://github.com/yetone/magpie), you can enable the built-in **Local Magpie** provider instead; it reads your local model list without modifying it.
+2. **Trust the local CA.** Open the **Cursor** status card at the bottom of the sidebar and select **Initialize CA**. Choose **Install local CA…**, review the command, and run it in your terminal. Return to the app and refresh. The app does not execute the command or ask for your administrator password.
+3. **Enable takeover.** Once the CA is ready, turn on the switch in the status card. This writes a managed proxy entry to the editor’s `settings.json`. Use **Launch Cursor with proxy** (or **Relaunch Cursor with proxy**) in the takeover dialog so the Agents Window background process uses the proxy too.
+4. **Verify the first call.** In Grok Build’s model picker, select the model you added and send a message. Open **Calls** in Cursor-BYOK-Next to check which model handled the request and whether it completed. If the model is missing from the picker, check that the provider, key, and model are all enabled.
+
+Using the native **Grok CLI**? The takeover dialog also offers `grokk`, an optional launcher that uses the local proxy without changing the original `grok` command.
+
+## Usage and cost
+
+**Overview** summarizes the calls recorded on this machine. Filter by model or date range to see call counts, token usage, cache hit rate, and estimated cost. For an individual request, open **Calls** instead.
+
+![Overview showing token usage, cache hit rate, estimated cost, and daily activity](./images/overview.png)
+
+## What stays on your machine
+
+- **Traffic.** The local proxy decrypts HTTPS only for `*.cursor.sh`. Only allowlisted requests are routed to the local service; other hosts are tunneled without decryption. When you use a custom model, its configured API receives the model request, including the prompt and any context sent with it.
+- **Files.** Release builds use `~/.cursor-byok-next/` by default. `providers.json` holds custom provider keys; `ca/` contains the local certificate and its private key. Do not share either. `calls.db` holds call records. If you enable detailed logging in **System settings**, it can also contain request and response bodies, even though authentication headers are filtered out.
+- **Turning takeover off.** Use the same sidebar switch. The app removes its managed loopback proxy entry **before** stopping the proxy. Cleanup does not remove unrelated proxy settings.
+
+## Build from source
+
+The desktop app uses Rust and Native Shell (NSH). Install [rustup](https://rustup.rs/) and the [NSH CLI 0.9.0](https://github.com/longbridge/nsh/releases/tag/v0.9.0). The repository pins Rust 1.100.0 in [`rust-toolchain.toml`](./rust-toolchain.toml). For Linux build dependencies, see the [desktop packaging workflow](./.github/actions/package-desktop/action.yml).
+
+From the repository root:
 
 ```sh
-curl -fsSL https://nsh.dev/install.sh | sh    # NSH CLI; Windows: irm https://nsh.dev/install.ps1 | iex
-
-cargo check --workspace --all-targets
-cargo test --workspace
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo fmt --all
-
 cd apps/desktop
-nsh check        # crate + TSX type check
-nsh test         # crate tests + *.test.tsx
-nsh run          # the real window
-nsh package --target macos
+nsh run
 ```
 
-## Using it
+Development builds use `~/.cursor-byok-next-dev/` by default, separate from release data. For workspace checks, desktop tests, and packaging commands, see the [contributor guide](./AGENTS.md).
 
-1. Open the **takeover** screen and initialize the local CA.
-2. Copy the install command from the dialog, run it in a terminal, and trust the CA.
-   The app only copies the command; it never runs it or asks for a password itself.
-3. Turn on takeover. This writes a managed proxy entry into Grok Build's `settings.json`.
-   Restart Grok Build if it was running.
-4. Add your gateway on the **Providers** screen: base URL, API key, detected
-   protocol, then the models to expose. The built-in read-only **Local Magpie**
-   item mirrors a local [Magpie](https://github.com/yetone/magpie) install
-   instead, when you run one.
-5. Pick one of those models in Grok Build's model picker.
+## Further reading
 
-Stopping takeover clears `settings.json` first and then stops the proxy, so Grok
-Build is never left pointing at a dead port. Cleanup only removes an entry this app
-wrote.
+- [Custom providers](./apps/desktop/docs/CUSTOM_PROVIDERS.md) and [Local Magpie](./apps/desktop/docs/LOCAL_MAGPIE.md) — API protocols, model discovery, and multi-key rotation.
+- [System settings](./apps/desktop/docs/SYSTEM_SETTINGS.md) and [call logging](./apps/desktop/docs/MODEL_CALLS.md) — model picker options, data locations, and log retention.
+- [Local takeover](./apps/desktop/docs/CURSOR_TAKEOVER.md), [inference routing](./apps/desktop/docs/LOCAL_LOOP.md), and [protocol notes](./docs/protocol/README.md) — how an editor request reaches a provider.
+- [Sandbox build cache](./docs/cursor-sandbox-mbx.md) — using `mbx` when building inside the Grok Build agent sandbox.
 
-## Where data lives
+## Credits and license
 
-```text
-~/.cursor-byok-next/
-├── harness.json            takeover intent, preferred port, last bound port
-├── desktop.json            Dock icon and silent start
-├── instance.lock           one running instance per data directory
-├── ca/                     the local CA certificate and its private key
-├── calls.db                call records and the detailed-logging switch
-├── catalog.json            model picker settings
-└── providers.json          providers, their keys and enabled models
-```
+The local takeover is ported from [hainuoli/cursor-byok](https://github.com/hainuoli/cursor-byok), based on [leookun/cursor-byok](https://github.com/leookun/cursor-byok). [Magpie](https://github.com/yetone/magpie) inspired the provider screens. Thanks to the [LINUX DO](https://linux.do/) community.
 
-The CA private key never leaves the machine. API keys stay in
-`providers.json` (mode 0600); the call log stores no authorization headers.
-
-## Documentation
-
-- `docs/protocol/` — what the Cursor protocol fields mean, with evidence
-- `docs/cursor-sandbox-mbx.md` — using `mbx` build cache inside Cursor / Grok Build's Agent sandbox
-- `apps/desktop/docs/` — port records for each step: directory mapping, every
-  intentional difference from upstream and why, and the invariants it must keep
-
-## Acknowledgements
-
-Cursor-BYOK-Next ports the local takeover of
-[cursor-byok](https://github.com/hainuoli/cursor-byok), which is based on
-[leookun/cursor-byok](https://github.com/leookun/cursor-byok). The Providers
-screens follow [Magpie](https://github.com/yetone/magpie), and the built-in Local
-Magpie provider reads a local Magpie install's files.
-
-Released under the [MIT License](./LICENSE). Upstream notices are preserved in
-[Third-Party Licenses](./THIRD-PARTY-LICENSES.md).
-
-Thanks to the [LINUX DO](https://linux.do/) community.
-
-## Security
-
-Please report vulnerabilities privately; see [SECURITY.md](./SECURITY.md).
+[MIT License](./LICENSE) · [Third-party notices](./THIRD-PARTY-LICENSES.md) · [Report a vulnerability privately](./SECURITY.md)

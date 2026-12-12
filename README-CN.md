@@ -1,122 +1,64 @@
 # Cursor-BYOK-Next
 
-把 **Grok Build**（原 Cursor）接到你自己的模型 API：本地接管层用 Rust 写，界面是 NSH（Native Shell）桌面应用。
+<img align="right" src="./apps/desktop/assets/icon.svg" width="72" alt="">
 
-> Beta。配置格式、数据目录与本地 CA 在版本之间不保证稳定。
->
-> Cursor 已更名为 Grok Build。本项目继续沿用 `Cursor-BYOK-Next` 作为应用名、包名与数据目录名。
+在 **Grok Build**（原 Cursor）里使用你自己的模型 API。添加供应商后，就能在编辑器的模型选择器里选中它，直接开始对话。支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Gemini GenerateContent 四种对话协议。
 
-<p align="center">
-  <img src="apps/desktop/assets/icon.svg" width="128" alt="Cursor-BYOK-Next">
-</p>
+**[下载桌面版](https://github.com/sandogeek/cursor-byok-next/releases/latest)** · [快速上手](#快速上手) · [English](./README.md)
 
-[English](./README.md) · 中文
-
-## 做什么
-
-Cursor-BYOK-Next 让 Grok Build 不使用内置模型，而是走你配置的模型 API。代理、CA、`settings.json` 与调用记录都在本机；API Key 只留在 `providers.json`。
-
-```text
-Grok Build agent-host
-      │  经本地代理的 *.cursor.sh
-      ▼
-harness（Rust）           本地 CA、只 MITM *.cursor.sh、托管 settings.json
-      │
-      ▼
-backend（Rust）           推理流、Bidi append、模型目录
-      │
-      ▼
-providers（Rust）         你配置的供应商、多密钥轮询、协议适配器
-      │
-      ▼
-你的 OpenAI / Anthropic 兼容 API
-```
-
-| 模块 | 位置 | 拥有什么 |
-|---|---|---|
-| 接管 | `apps/desktop/src/harness/` | 代理生命周期、本地 CA、`settings.json`、本地账号缓存 |
-| local loop | `apps/desktop/src/loop_service/`、`backend/` | Grok Build 的推理流、模型目录、server config |
-| 供应商 | `apps/desktop/src/providers/` | `providers.json`、多密钥轮询、`/models` 拉取、Chat Completions / Responses / Anthropic 适配器、只读的 Local Magpie 同步 |
-| 调用记录 | `apps/desktop/src/calls/` | 每次供应商调用的 SQLite 记录 |
-| 界面 | `apps/desktop/App.tsx`、`src/screens/`、`src/ui/` | 镜像 Rust 状态的 TSX 屏幕 |
-| 调试工具 | `crates/cursor-capture/`、`crates/cursor-protocol-extractor/` | 抓包调试器与 proto 提取器 |
-
-Rust 是代理、CA、Grok Build 设置与数据库的唯一写者；TSX 只持有镜像并调用方法。
-
-## 数据概览
-
-**Overview** 页按所选时间范围汇总：堆叠的 Token 用量图、缓存命中率、LLM 调用次数、Token 用量、预估费用，以及一整年的贡献日历。全部由本机调用记录计算。
-
-![Cursor-BYOK-Next 数据概览](images/overview.png)
-
-## 环境要求
-
-- macOS 14+、Windows 10 1809+，或 GTK 4.14+ 与 glibc 2.39 的 Linux（Ubuntu 24.04 及以后）
-- 从源码构建需要 Rust 1.97+ 与 `nsh` CLI 0.9.0
+> 本项目为非官方 Beta 版本。升级后可能需要重新配置供应商或重新初始化并信任本地证书颁发机构（CA）。
 
 ## 安装
 
-发布包由本仓库的 Releases 提供。macOS 包是 ad hoc 签名、未公证，首次启动 Gatekeeper 会要求确认。
+下载对应系统和架构的压缩包，解压后打开 **Cursor-BYOK-Next**。使用发布版不需要安装 Rust 或 NSH。
 
-## 构建
+- **macOS 14 及以上**：Apple 芯片选 `macos-aarch64`，Intel 芯片选 `macos-x86_64`。应用采用 ad hoc 签名，未经 Apple 公证，首次打开时 Gatekeeper 可能要求确认。
+- **Windows 10 1809 及以上**：选 `windows-x86_64`。
+- **Linux**：按架构选 `linux-x86_64` 或 `linux-aarch64`。需要 GTK 4.14+ 和 glibc 2.39+，例如 Ubuntu 24.04。
+
+## 快速上手
+
+1. **添加模型。** 打开「供应商 → 添加供应商」，填写名称、供应商的 Base URL 和 API Key。点击「获取模型」勾选模型，或手动输入模型 ID；选好协议（不确定可点「检测协议」）后保存。已经在用 [Magpie](https://github.com/yetone/magpie) 的话，也可以直接启用内置的 **Local Magpie**，只读同步本机模型，不必重复配置。
+2. **信任本地 CA。** 点击侧栏底部的「Cursor」状态卡，选择「初始化 CA」，再点「安装本地 CA…」。核对命令后，在终端中执行，回到应用刷新状态。应用不会代为执行命令，也不会索要管理员密码。
+3. **开启接管。** CA 就绪后打开状态卡上的接管开关。应用会向编辑器的 `settings.json` 写入一条托管代理配置。在接管详情中点击「带代理启动 Cursor」（已运行时可选「带代理重启 Cursor」），让 Agents Window 后台进程也使用本地代理。
+4. **验证第一次调用。** 在 Grok Build 的模型选择器里选中刚添加的模型，发一条消息。回到 Cursor-BYOK-Next 的「调用详细」，查看实际调用的模型和完成状态。若选择器里没有该模型，先确认供应商、密钥和模型都已启用。
+
+如果你用的是原生 **Grok CLI**，接管详情里还提供可选的 `grokk` 启动器：通过本地代理启动 CLI，不改变原有的 `grok` 命令。
+
+## 查看用量和费用
+
+「数据概览」根据本机调用记录统计。按模型或时间范围筛选，可查看调用次数、Token 用量、缓存命中率和预估费用；要排查某一次请求，则看「调用详细」。
+
+![数据概览：Token 用量、缓存命中率、预估费用和每日活动](./images/overview.png)
+
+## 接管范围与本地数据
+
+- **哪些流量会被处理？** 本地代理只解密 `*.cursor.sh` 的 HTTPS 流量，只有白名单内的请求才会被转到本地服务；其他主机的流量只做隧道转发，不解密。使用自定义模型时，提示词和随请求附带的上下文会发给你配置的模型 API。
+- **哪些文件不应分享？** 发布版默认使用 `~/.cursor-byok-next/`。`providers.json` 保存自定义供应商的密钥，`ca/` 存放本地证书和私钥，两者都不要分享。`calls.db` 保存调用记录；在「系统设置」开启详细记录后，鉴权头虽然会被过滤，请求和响应正文仍可能保存在库中。
+- **如何关闭？** 关闭侧栏的接管开关即可。应用会**先移除自己写入的本地回环代理配置，再停止代理**；清理时不会删除其他代理设置。
+
+## 从源码运行
+
+桌面应用使用 Rust 和 Native Shell（NSH）。先安装 [rustup](https://rustup.rs/) 和 [NSH CLI 0.9.0](https://github.com/longbridge/nsh/releases/tag/v0.9.0)。仓库通过 [`rust-toolchain.toml`](./rust-toolchain.toml) 固定使用 Rust 1.100.0；Linux 编译依赖见[桌面打包流程](./.github/actions/package-desktop/action.yml)。
+
+从仓库根目录运行：
 
 ```sh
-curl -fsSL https://nsh.dev/install.sh | sh    # NSH CLI；Windows：irm https://nsh.dev/install.ps1 | iex
-
-cargo check --workspace --all-targets
-cargo test --workspace
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo fmt --all
-
 cd apps/desktop
-nsh check        # crate + TSX 类型检查
-nsh test         # crate 单测 + *.test.tsx
-nsh run          # 真实窗口
-nsh package --target macos
+nsh run
 ```
 
-## 使用
+开发版默认使用 `~/.cursor-byok-next-dev/`，与发布版数据隔离。工作区检查、桌面测试和打包命令见[开发指南](./AGENTS.md)。
 
-1. 打开 **接管页**，初始化本地 CA。
-2. 从弹窗复制安装命令，在终端执行并信任证书。应用只复制命令，不执行、不申请密码。
-3. 打开接管开关。这会向 Grok Build 的 `settings.json` 写入一条托管代理；Grok Build 正在运行的话需要重启。
-4. 在 **Providers** 页添加你的网关：Base URL、API Key、检测协议，再勾选要暴露的模型。
-   内置的只读 **Local Magpie** 项不用填地址，它镜像本机 [Magpie](https://github.com/yetone/magpie) 的存储。
-5. 在 Grok Build 的模型选择器里选这些模型。
+## 延伸阅读
 
-关闭接管时先清 `settings.json` 再停代理，Grok Build 不会指向已关闭的端口；清理只删本应用写过的那一条。
+- [自定义供应商](./apps/desktop/docs/CUSTOM_PROVIDERS.md)与 [Local Magpie](./apps/desktop/docs/LOCAL_MAGPIE.md)：协议选择、模型发现与多密钥轮询。
+- [系统设置](./apps/desktop/docs/SYSTEM_SETTINGS.md)与[调用记录](./apps/desktop/docs/MODEL_CALLS.md)：模型选择器选项、数据位置与日志保留策略。
+- [本地接管](./apps/desktop/docs/CURSOR_TAKEOVER.md)、[推理路由](./apps/desktop/docs/LOCAL_LOOP.md)与[协议笔记](./docs/protocol/README.md)：从编辑器请求到供应商调用的完整路径。
+- [沙盒构建缓存](./docs/cursor-sandbox-mbx.md)：在 Grok Build 的 Agent 沙盒内使用 `mbx` 加速编译。
 
-## 数据目录
+## 致谢与许可
 
-```text
-~/.cursor-byok-next/
-├── harness.json            接管意图、首选端口、上次实际端口
-├── desktop.json            Dock 图标与静默启动
-├── instance.lock           同一数据目录只允许一个实例
-├── ca/                     本地 CA 证书与私钥
-├── calls.db                调用记录与详细日志开关
-├── catalog.json            模型选择器设置
-└── providers.json          供应商、密钥与已启用的模型
-```
+本地接管移植自 [hainuoli/cursor-byok](https://github.com/hainuoli/cursor-byok)，其上游为 [leookun/cursor-byok](https://github.com/leookun/cursor-byok)。供应商界面参考了 [Magpie](https://github.com/yetone/magpie)。感谢 [LINUX DO](https://linux.do/) 社区。
 
-CA 私钥不出本机。API Key 只在 `providers.json`（权限 0600）；调用记录不保存鉴权头。
-
-## 文档
-
-- `docs/protocol/`：Cursor 协议字段的含义与证据
-- `docs/cursor-sandbox-mbx.md`：在 Cursor / Grok Build 沙盒中使用 `mbx` 编译缓存的配置说明
-- `apps/desktop/docs/`：每一步的移植记录（目录映射、与上游的每一处刻意差异及原因、必须保持的不变量）
-
-## 致谢
-
-Cursor-BYOK-Next 移植 [cursor-byok](https://github.com/hainuoli/cursor-byok) 的本地接管，后者基于
-[leookun/cursor-byok](https://github.com/leookun/cursor-byok)。供应商页参照
-[Magpie](https://github.com/yetone/magpie)，内置的 Local Magpie 供应商读取本机 Magpie 的存储文件。
-
-以 [MIT License](./LICENSE) 发布；上游版权与许可声明保留在 [Third-Party Licenses](./THIRD-PARTY-LICENSES.md)。
-
-感谢 [LINUX DO](https://linux.do/) 社区。
-
-## 安全
-
-请私下报告漏洞，见 [SECURITY.md](./SECURITY.md)。
+[MIT 许可证](./LICENSE) · [第三方许可声明](./THIRD-PARTY-LICENSES.md) · [私下报告安全漏洞](./SECURITY.md)
