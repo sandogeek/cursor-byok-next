@@ -28,9 +28,6 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   RUST_TOOLCHAIN: "1.100.0"
   NSH_VERSION: "0.9.0"
-  # One archive per platform, keyed by `nsh_updater::platform()` at run time:
-  # one list here drives packaging, manifest check, upload, and release notes.
-  RELEASE_PLATFORMS: "macos-aarch64,macos-x86_64,linux-x86_64,linux-aarch64,windows-x86_64"
 
 jobs:
   prepare:
@@ -44,6 +41,8 @@ jobs:
       should_publish: ${{ steps.release.outputs.should_publish }}
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
+      package_matrix: ${{ steps.plan.outputs.matrix }}
+      platforms: ${{ steps.plan.outputs.platforms }}
       ci_passed: ${{ steps.ci.outputs.ci_passed }}
       reuse_run_id: ${{ steps.ci.outputs.reuse_run_id }}
     steps:
@@ -118,54 +117,17 @@ jobs:
           fi
           echo "should_publish=true" >> "${GITHUB_OUTPUT}"
 
+      - name: Select release platforms
+        id: plan
+        run: node .github/scripts/ci-plan.mjs
+
       - name: Find reusable CI build
         id: ci
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMIT: ${{ steps.version.outputs.commit }}
-          PLATFORMS: ${{ env.RELEASE_PLATFORMS }}
           FORCE_REBUILD: ${{ inputs.force_rebuild }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "${FORCE_REBUILD}" == "true" ]]; then
-            echo "force_rebuild requested; running full checks and packaging"
-            echo "ci_passed=false" >> "${GITHUB_OUTPUT}"
-            echo "reuse_run_id=" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${COMMIT}&event=push&branch=main&status=completed&per_page=10" \
-            --jq '[.workflow_runs[] | select(.head_sha == env.COMMIT and .conclusion == "success")] | .[0].id // empty')
-
-          if [[ -z "${run_id}" ]]; then
-            echo "No passing main CI run found for ${COMMIT}"
-            echo "ci_passed=false" >> "${GITHUB_OUTPUT}"
-            echo "reuse_run_id=" >> "${GITHUB_OUTPUT}"
-            exit 0
-          fi
-
-          echo "Found passing main CI run ${run_id} for ${COMMIT}"
-          echo "ci_passed=true" >> "${GITHUB_OUTPUT}"
-
-          artifacts=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
-            --jq '.artifacts[] | select(.expired == false) | .name')
-
-          missing=0
-          for platform in ${PLATFORMS//,/ }; do
-            if ! grep -Fxq "package-${platform}" <<< "${artifacts}"; then
-              echo "CI run ${run_id} is missing unexpired artifact package-${platform}"
-              missing=1
-            fi
-          done
-
-          if [[ "${missing}" -eq 0 ]]; then
-            echo "Reusing all 5 packaged artifacts from CI run ${run_id}"
-            echo "reuse_run_id=${run_id}" >> "${GITHUB_OUTPUT}"
-          else
-            echo "Falling back to building release packages"
-            echo "reuse_run_id=" >> "${GITHUB_OUTPUT}"
-          fi
+        run: node .github/scripts/find-ci.mjs
 
   checks:
     name: Release checks
@@ -174,7 +136,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.prepare.outputs.commit }}
-      run_package: false
+      skip_package: true
 
   # One packaging job per release platform in parallel (runs alongside `checks`
   # whenever main CI has not already produced reusable packages).
@@ -188,32 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-aarch64
-            target: macos
-            arch: arm64
-            os: macos-15
-            rust_target: ""
-          - platform: macos-x86_64
-            target: macos
-            arch: x86_64
-            os: macos-15
-            rust_target: x86_64-apple-darwin
-          - platform: linux-x86_64
-            target: linux
-            arch: ""
-            os: ubuntu-24.04
-            rust_target: ""
-          - platform: linux-aarch64
-            target: linux
-            arch: ""
-            os: ubuntu-24.04-arm
-            rust_target: ""
-          - platform: windows-x86_64
-            target: windows
-            arch: ""
-            os: windows-latest
-            rust_target: ""
+        include: ${{ fromJSON(needs.prepare.outputs.package_matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -236,6 +173,8 @@ jobs:
       - name: Keep the package archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          compression-level: 0
+          retention-days: 7
           name: release-${{ matrix.platform }}
           path: ${{ runner.temp }}/out/Cursor-BYOK-Next-*-${{ matrix.platform }}.*
           if-no-files-found: error
@@ -315,7 +254,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          PLATFORMS: ${{ env.RELEASE_PLATFORMS }}
+          PLATFORMS: ${{ needs.prepare.outputs.platforms }}
         shell: bash
         run: |
           set -euo pipefail
@@ -341,13 +280,14 @@ jobs:
         env:
           NSH_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          PLATFORMS: ${{ env.RELEASE_PLATFORMS }}
+          PLATFORMS: ${{ needs.prepare.outputs.platforms }}
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
           key="$RUNNER_TEMP/update.secret"
+          trap 'rm -f "$key"' EXIT
           printf '%s' "${NSH_UPDATE_KEY}" > "${key}"
-          chmod 600 "${key}"
           shopt -s nullglob
           nsh update-manifest dist/*.tar.gz dist/*.zip \
             --entry apps/desktop \
@@ -389,7 +329,7 @@ jobs:
             changelog_url="https://github.com/${GITHUB_REPOSITORY}/commits/v${VERSION}"
           fi
 
-          app="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}"
+          downloads=$(node .github/scripts/ci-plan.mjs --downloads)
           cat >> RELEASE_NOTES.md <<EOF
 
           ---
@@ -398,11 +338,7 @@ jobs:
 
           | Platform | Package |
           | --- | --- |
-          | macOS Apple Silicon (arm64) | [Download](${app}/Cursor-BYOK-Next-${VERSION}-macos-aarch64.tar.gz) |
-          | macOS Intel (x86_64) | [Download](${app}/Cursor-BYOK-Next-${VERSION}-macos-x86_64.tar.gz) |
-          | Windows x64 | [Download](${app}/Cursor-BYOK-Next-${VERSION}-windows-x86_64.zip) |
-          | Linux x86_64 | [Download](${app}/Cursor-BYOK-Next-${VERSION}-linux-x86_64.tar.gz) |
-          | Linux arm64 | [Download](${app}/Cursor-BYOK-Next-${VERSION}-linux-aarch64.tar.gz) |
+          ${downloads}
 
           - 解压后直接运行；macOS 为自签名包，首次打开如遇 Gatekeeper 提示请允许运行。Each archive contains the full app; macOS builds are ad hoc signed, so Gatekeeper may ask for confirmation on first launch.
           - Assets 中的 \`latest.json\` 与 \`latest.json.sig\` 供应用内自动更新使用。\`latest.json\` and \`latest.json.sig\` are used by the built-in updater.

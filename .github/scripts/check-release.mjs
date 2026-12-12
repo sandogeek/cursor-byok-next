@@ -49,17 +49,23 @@ assert.match(
 const crateVersion = read("apps/desktop/Cargo.toml").match(/^version = "([^"]+)"/m)?.[1];
 assert.match(String(crateVersion), /^\d+\.\d+\.\d+$/, "apps/desktop/Cargo.toml must give a version");
 const locked = read("Cargo.lock").match(/name = "nsh-app-cursor-byok-next"\nversion = "([^"]+)"/)?.[1];
+assert.equal(crateVersion, version, "desktop crate version must match nsh.json");
 assert.equal(locked, crateVersion, "Cargo.lock must name the desktop crate at its Cargo.toml version");
 
 // One pin for CI and the app: `nsh` rewrites `.nsh/rust`'s crates to its own
 // version, so a workflow on one `nsh` and Cargo on another would retarget the
 // app on one runner only. Cargo.toml and both workflows must agree; setup-nsh
 // only receives the version the workflow already pinned.
-const cargoNsh = read("apps/desktop/Cargo.toml").match(/^nsh-core = "=?([^"]+)"/m)?.[1];
+const cargo = read("apps/desktop/Cargo.toml");
+const cargoNsh = cargo.match(/^nsh-core = "=([^"]+)"/m)?.[1];
 assert.match(String(cargoNsh), /^\d+\.\d+\.\d+$/, "apps/desktop Cargo.toml must pin nsh-core");
+assert.equal(cargo.match(/^nsh-base = "=([^"]+)"/m)?.[1], cargoNsh, "nsh-base must match nsh-core");
+const rust = read("rust-toolchain.toml").match(/^channel = "([^"]+)"/m)?.[1];
+assert.match(String(rust), /^\d+\.\d+\.\d+$/, "rust-toolchain.toml must pin Rust");
 for (const workflow of ["ci.yml", "release.yml"]) {
-  const pinned = read(`.github/workflows/${workflow}`).match(/NSH_VERSION: "([^"]+)"/)?.[1];
-  assert.equal(pinned, cargoNsh, `.github/workflows/${workflow} must pin NSH_VERSION to ${cargoNsh}`);
+  const yaml = read(`.github/workflows/${workflow}`);
+  assert.equal(yaml.match(/^  NSH_VERSION: "([^"]+)"/m)?.[1], cargoNsh, `${workflow} must pin NSH_VERSION to ${cargoNsh}`);
+  assert.equal(yaml.match(/^  RUST_TOOLCHAIN: "([^"]+)"/m)?.[1], rust, `${workflow} must pin RUST_TOOLCHAIN to ${rust}`);
 }
 
 for (const name of ["agent_v1.proto", "aiserver_v1.proto"]) {

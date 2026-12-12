@@ -2103,26 +2103,29 @@ test("添加自定义供应商时空表单可直接关闭，已输入内容关�
   const app = await open("./test-fixtures/App.tsx", options(ready));
   await app.waitUntil(() => app.texts().includes("添加自定义供应商"));
 
+  const formVisible = () => app.texts().includes("检测协议");
+  const confirmVisible = () => app.texts().includes("放弃已填写的内容？");
   await app.press("id:providers-add-open");
-  expect(app.texts()).toContain("检测协议");
+  await app.waitUntil(formVisible);
   await app.press("id:provider-add-cancel");
-  expect(app.texts()).not.toContain("放弃已填写的内容？");
-  expect(app.texts()).not.toContain("检测协议");
+  await app.waitUntil(() => !formVisible());
+  expect(confirmVisible()).toBe(false);
 
   await app.press("id:providers-add-open");
+  await app.waitUntil(formVisible);
   await app.type("id:provider-add-name", "draft-relay");
   await app.press("id:provider-add-cancel");
-  expect(app.texts()).toContain("放弃已填写的内容？");
-  expect(app.texts()).toContain("检测协议");
+  await app.waitUntil(confirmVisible);
+  expect(formVisible()).toBe(true);
 
   await app.press("id:provider-add-discard-cancel");
-  expect(app.texts()).not.toContain("放弃已填写的内容？");
-  expect(app.texts()).toContain("检测协议");
+  await app.waitUntil(() => !confirmVisible());
+  expect(formVisible()).toBe(true);
 
   await app.press("id:provider-add-cancel");
+  await app.waitUntil(confirmVisible);
   await app.press("id:provider-add-discard");
-  expect(app.texts()).not.toContain("放弃已填写的内容？");
-  expect(app.texts()).not.toContain("检测协议");
+  await app.waitUntil(() => !confirmVisible() && !formVisible());
 });
 
 test("添加供应商的候选模型右键菜单可测试、复制、暂存图片与模型设置", async () => {

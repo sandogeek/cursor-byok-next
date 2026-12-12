@@ -17,9 +17,8 @@ set -euo pipefail
 
 key="${1:?usage: local-release-probe.sh <update.secret> <dist dir> [platforms]}"
 dist="${2:?usage: local-release-probe.sh <update.secret> <dist dir> [platforms]}"
-platforms="${3:-macos-aarch64,macos-x86_64,linux-x86_64,linux-aarch64,windows-x86_64}"
-
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+platforms="${3:-$(node "$root/.github/scripts/ci-plan.mjs" --platforms)}"
 manifest="$dist/latest.json"
 
 version="$(node -p "require('$root/apps/desktop/nsh.json').version")"

@@ -8,11 +8,12 @@ on:
         required: false
         type: string
         default: ""
-      run_package:
-        description: Build and upload desktop packages
+      skip_package:
+        description: Run all checks; the calling release builds its own packages
         required: false
         type: boolean
-        default: true
+        default: false
+  workflow_dispatch:
   pull_request:
   push:
     branches:
@@ -41,11 +42,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      package_matrix: ${{ steps.matrix.outputs.value }}
+      scope: ${{ steps.plan.outputs.scope }}
+      package_matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -59,29 +62,20 @@ jobs:
         run: npm run icons:test
       - name: Test release scripts
         run: node --test .github/scripts/*.test.mjs
-      - name: Select package matrix
-        id: matrix
+      - name: Select CI scope
+        id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          node -e '
-            const all = [
-              { platform: "macos-aarch64", target: "macos", arch: "arm64", os: "macos-15", rust_target: "" },
-              { platform: "macos-x86_64", target: "macos", arch: "x86_64", os: "macos-15", rust_target: "x86_64-apple-darwin" },
-              { platform: "linux-x86_64", target: "linux", arch: "", os: "ubuntu-24.04", rust_target: "" },
-              { platform: "linux-aarch64", target: "linux", arch: "", os: "ubuntu-24.04-arm", rust_target: "" },
-              { platform: "windows-x86_64", target: "windows", arch: "", os: "windows-latest", rust_target: "" },
-            ];
-            const matrix = process.env.EVENT_NAME === "pull_request"
-              ? all.filter((entry) => entry.platform === "linux-x86_64")
-              : all;
-            const fs = require("node:fs");
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `value=${JSON.stringify(matrix)}\n`);
-          '
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SKIP_PACKAGE: ${{ inputs.skip_package }}
+        run: node .github/scripts/ci-plan.mjs
+      - name: Validate workflows
+        if: steps.plan.outputs.scope == 'full'
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=""
 
   rust:
     name: Rust (${{ matrix.os }})
     needs: repository
+    if: needs.repository.outputs.scope != 'docs'
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +124,8 @@ jobs:
         with:
           workspaces: ". -> target"
           shared-key: ci-rust-${{ runner.os }}-${{ runner.arch }}
-          cache-all-crates: true
+          cache-all-crates: false
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.skip_package }}
 
       # `nsh` builds `.nsh/rust` into `apps/desktop/target`, outside root `./target`.
       - name: Compute nsh dependency hash
@@ -158,6 +153,7 @@ jobs:
           version: ${{ env.NSH_VERSION }}
 
       - name: Check formatting
+        if: matrix.tests
         run: cargo fmt --all -- --check
 
       - name: Run clippy
@@ -187,16 +183,28 @@ jobs:
         run: nsh build
 
       - name: Test the app
+        id: app-tests
         if: matrix.tests
         working-directory: apps/desktop
-        run: nsh test
+        run: |
+          report="$RUNNER_TEMP/nsh-tests.xml"
+          status=0
+          nsh test --junit "$report" || status=$?
+          if [[ -s "$report" ]]; then echo 'reported=true' >> "$GITHUB_OUTPUT"; fi
+          exit "$status"
 
+      # A completed test run can fail an assertion after compiling the runner.
+      # Keep its pruned dependencies for a retry, never a partial build.
       - name: Prune nsh check cache
-        if: steps.nsh-check-cache.outputs.cache-hit != 'true'
+        id: prune
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/main' && !inputs.skip_package &&
+          steps.nsh-check-cache.outputs.cache-hit != 'true' &&
+          (success() || steps.app-tests.outputs.reported == 'true')
         run: node .github/scripts/clean-nsh-target.mjs apps/desktop/target
 
       - name: Save nsh check cache
-        if: steps.nsh-check-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.prune.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -205,12 +213,11 @@ jobs:
             apps/desktop/target
           key: nsh-check-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ env.NSH_VERSION }}-${{ steps.nsh-deps.outputs.hash }}
 
-  # Verify end-to-end `nsh package` on PRs (Linux x86_64 smoke build) and build
-  # all five release platforms on `main` pushes so `main` warms `nsh-pkg-v3-*`
-  # caches and produces reusable `package-*` artifacts for tag releases.
+  # Only full builds can produce reusable packages. Release calls use checks
+  # scope regardless of the caller's event (push or workflow_dispatch).
   package:
     name: Package (${{ matrix.platform }})
-    if: github.event_name != 'workflow_call' || inputs.run_package
+    if: needs.repository.outputs.scope == 'full' || needs.repository.outputs.scope == 'smoke'
     needs: repository
     strategy:
       fail-fast: false
@@ -232,10 +239,13 @@ jobs:
           rust-toolchain: ${{ env.RUST_TOOLCHAIN }}
           nsh-version: ${{ env.NSH_VERSION }}
           out-dir: ${{ runner.temp }}/out
+          smoke: ${{ needs.repository.outputs.scope == 'smoke' }}
 
       - name: Keep the package
+        if: needs.repository.outputs.scope == 'full' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          compression-level: 0
           name: package-${{ matrix.platform }}
           path: ${{ runner.temp }}/out/Cursor-BYOK-Next-*-${{ matrix.platform }}.*
           retention-days: 7

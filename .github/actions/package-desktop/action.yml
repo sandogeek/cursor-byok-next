@@ -22,6 +22,9 @@ inputs:
   nsh-version:
     description: Pinned nsh CLI version
     required: true
+  smoke:
+    description: Fast Linux validation only, never a release artifact
+    default: "false"
   out-dir:
     description: Output directory for packaged artifacts
     required: true
@@ -52,7 +55,23 @@ runs:
     - name: Compute nsh dependency hash
       id: cache-inputs
       shell: bash
-      run: echo "deps_hash=$(node .github/scripts/nsh-deps-hash.mjs)" >> "$GITHUB_OUTPUT"
+      env:
+        SMOKE: ${{ inputs.smoke }}
+        PLATFORM: ${{ inputs.platform }}
+        RUST_VERSION: ${{ inputs.rust-toolchain }}
+        NSH_VERSION: ${{ inputs.nsh-version }}
+      run: |
+        prefix=nsh-pkg-v3
+        if [[ "$SMOKE" == true ]]; then
+          prefix=nsh-smoke-v1
+          # NSH uses a custom `runner` profile, not the Cargo release profile.
+          echo 'CARGO_PROFILE_RUNNER_LTO=off' >> "$GITHUB_ENV"
+          echo 'CARGO_PROFILE_RUNNER_CODEGEN_UNITS=16' >> "$GITHUB_ENV"
+        fi
+        prefix="${prefix}-${PLATFORM}-${RUST_VERSION}-${NSH_VERSION}-"
+        hash=$(node .github/scripts/nsh-deps-hash.mjs)
+        echo "prefix=${prefix}" >> "$GITHUB_OUTPUT"
+        echo "key=${prefix}${hash}" >> "$GITHUB_OUTPUT"
 
     - name: Restore nsh build cache
       id: nsh-cache
@@ -61,9 +80,8 @@ runs:
         path: |
           apps/desktop/.nsh/rust
           apps/desktop/target
-        key: nsh-pkg-v3-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ steps.cache-inputs.outputs.deps_hash }}
-        restore-keys: |
-          nsh-pkg-v3-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-
+        key: ${{ steps.cache-inputs.outputs.key }}
+        restore-keys: ${{ steps.cache-inputs.outputs.prefix }}
 
     - uses: native-shell/setup-nsh@1c198b17b9d7af36855917cf8c1934652c70e54c # v1.0.0
       with:
@@ -105,16 +123,16 @@ runs:
         ls -lh "${matches[0]}"
 
     - name: Prune nsh build cache
-      if: steps.nsh-cache.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && steps.nsh-cache.outputs.cache-hit != 'true'
       shell: bash
       run: node .github/scripts/clean-nsh-target.mjs apps/desktop/target
 
     - name: Save nsh build cache
-      if: steps.nsh-cache.outputs.cache-hit != 'true'
+      if: github.ref == 'refs/heads/main' && steps.nsh-cache.outputs.cache-hit != 'true'
       continue-on-error: true
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           apps/desktop/.nsh/rust
           apps/desktop/target
-        key: nsh-pkg-v3-${{ inputs.platform }}-${{ inputs.rust-toolchain }}-${{ inputs.nsh-version }}-${{ steps.cache-inputs.outputs.deps_hash }}
+        key: ${{ steps.cache-inputs.outputs.key }}
