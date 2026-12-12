@@ -78,7 +78,11 @@ export interface CustomProvidersCatalog {
   ): Promise<ProvidersSnapshot>;
   removeModel(providerId: string, modelId: string): Promise<ProvidersSnapshot>;
   testModel(providerId: string, modelId: string): Promise<DetectionView>;
-  fetchModels(providerId: string): Promise<FetchedModelView[]>;
+  fetchModels(
+    providerId: string,
+    baseUrl?: string | null,
+    protocol?: ProtocolKind | null,
+  ): Promise<FetchedModelView[]>;
   previewModels(baseUrl: string, protocol: ProtocolKind, apiKey: string): Promise<FetchedModelView[]>;
   testPreviewModel(
     baseUrl: string,
@@ -685,7 +689,11 @@ export function ProviderDetail(props: {
     fetchingModels.set(true);
     actionError.set(null);
     try {
-      const list = await catalog.fetchModels(props.provider().id);
+      const list = await catalog.fetchModels(
+        props.provider().id,
+        baseUrl().trim(),
+        protocol(),
+      );
       fetchedModels.set(list);
       fetchSearch.set("");
       pickedIds.set([]);
@@ -724,8 +732,7 @@ export function ProviderDetail(props: {
       .map((m) => ({
         id: m.id,
         displayName: m.displayName || m.id,
-        protocol:
-          m.protocol && m.protocol !== props.provider().protocol ? m.protocol : null,
+        protocol: m.protocol && m.protocol !== protocol() ? m.protocol : null,
         images: m.images,
         maxOutputTokens: m.maxOutputTokens ?? null,
         contextWindow: m.contextWindow ?? null,

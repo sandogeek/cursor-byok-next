@@ -194,8 +194,16 @@ const providers = {
     host.call<ProvidersSnapshot>("providers.setModelsEnabled", { providerId, modelIdsJson, enabled }),
   removeModel: (providerId: string, modelId: string) =>
     host.call<ProvidersSnapshot>("providers.removeModel", { providerId, modelId }),
-  fetchModels: (providerId: string) =>
-    host.call<FetchedModelView[]>("providers.fetchModels", { providerId }),
+  fetchModels: (
+    providerId: string,
+    baseUrl?: string | null,
+    protocol?: ProtocolKind | null,
+  ) =>
+    host.call<FetchedModelView[]>("providers.fetchModels", {
+      providerId,
+      baseUrl: baseUrl ?? null,
+      protocol: protocol ?? null,
+    }),
   previewModels: (baseUrl: string, protocol: ProtocolKind, apiKey: string) =>
     host.call<FetchedModelView[]>("providers.previewModels", { baseUrl, protocol, apiKey }),
   testPreviewModel: (

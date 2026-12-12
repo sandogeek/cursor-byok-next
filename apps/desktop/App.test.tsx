@@ -848,7 +848,18 @@ function options(
           );
           return providerSnap();
         },
-        "providers.fetchModels": () => fetchedCatalog,
+        "providers.fetchModels": ({
+          providerId,
+          baseUrl,
+          protocol,
+        }: {
+          providerId: string;
+          baseUrl?: string | null;
+          protocol?: ProtocolKind | null;
+        }) => {
+          calls.push(`fetchModels:${providerId}:${baseUrl ?? ""}:${protocol ?? ""}`);
+          return fetchedCatalog;
+        },
         "providers.testPreviewModel": ({
           model,
         }: {
@@ -2489,6 +2500,44 @@ test("自定义供应商支持拉取并搜索勾选 /models 以及手动添加�
   await app.press("模型设置…");
   expect(app.texts()).toContain("Gemini GenerateContent");
   await app.press("取消");
+});
+
+test("已保存的供应商修改 URL 或协议后未保存直接拉取模型时使用修改后的配置", async () => {
+  const seed: CustomProviderView[] = [
+    {
+      id: "p-edit-fetch",
+      name: "saved-gateway",
+      kind: "custom",
+      baseUrl: "https://old.example.com/v1",
+      host: "old.example.com",
+      protocol: "openai-chat",
+      enabled: true,
+      keys: [{ id: "k-1", label: "默认", maskedSecret: "sk-1...zzzz", enabled: true }],
+      models: [],
+    },
+  ];
+  const fetched: FetchedModelView[] = [
+    { id: "claude-4", displayName: "Claude 4", images: false, fast: false },
+  ];
+  const calls: string[] = [];
+  const app = await open(
+    "./test-fixtures/App.tsx",
+    options(ready, calls, emptyCalls, seed, fetched),
+  );
+  await app.waitUntil(() => app.texts().includes("saved-gateway"));
+
+  await app.press("id:provider-row-p-edit-fetch");
+  await app.waitUntil(() => app.texts().includes("0 / 0 已启用"));
+
+  await app.clear("id:provider-detail-base-url");
+  await app.type("id:provider-detail-base-url", "https://new.example.com/v1");
+  await app.press("id:provider-detail-protocol");
+  await app.press("Anthropic 兼容");
+  await app.waitUntil(() => app.texts().includes("有未保存的更改"));
+
+  await app.press("id:provider-models-fetch");
+  await app.waitUntil(() => app.texts().includes("从接口拉取模型"));
+  expect(calls).toContain("fetchModels:p-edit-fetch:https://new.example.com/v1:anthropic");
 });
 
 test("供应商模型目录点组名可整组启用与停用", async () => {

@@ -605,13 +605,18 @@ impl Providers {
         .map(Into::into)
     }
 
-    /// Fetches `/models` from the provider's configured endpoint using an enabled key.
+    /// Fetches `/models` from the provider's endpoint using an enabled key,
+    /// optionally overriding the saved base URL and protocol with unsaved form values.
     pub async fn fetch_models(
         this: Instance<Self>,
         provider_id: String,
+        base_url: Option<String>,
+        protocol: Option<ProtocolKind>,
     ) -> Result<Vec<FetchedModelView>, Error> {
         let store = this.with(|providers| providers.store.clone());
-        let fetched = store.fetch_models(&provider_id).await?;
+        let fetched = store
+            .fetch_models(&provider_id, base_url.as_deref(), protocol)
+            .await?;
         Ok(fetched.into_iter().map(Into::into).collect())
     }
 

@@ -441,12 +441,22 @@ impl ProviderStore {
         self.store.remove_model(provider_id, model_id)
     }
 
-    pub(crate) async fn fetch_models(&self, provider_id: &str) -> Result<Vec<FetchedModel>> {
+    pub(crate) async fn fetch_models(
+        &self,
+        provider_id: &str,
+        base_url_override: Option<&str>,
+        protocol_override: Option<ProtocolKind>,
+    ) -> Result<Vec<FetchedModel>> {
         let target = self.store.resolve_fetch(provider_id)?;
-        let url = Url::parse(&target.base_url)
+        let base_url = match base_url_override {
+            Some(raw) => store::normalize_base_url(raw)?,
+            None => target.base_url,
+        };
+        let protocol = protocol_override.unwrap_or(target.protocol);
+        let url = Url::parse(&base_url)
             .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
         let client = self.http.client_for(&url)?;
-        fetch::fetch_models(&client, &target.base_url, target.protocol, &target.secret).await
+        fetch::fetch_models(&client, &base_url, protocol, &target.secret).await
     }
 
     pub(crate) async fn preview_models(
@@ -547,5 +557,68 @@ impl ProviderStore {
             .map_err(|error| Error::Config(format!("invalid provider base URL: {error}")))?;
         let client = self.http.probe_client_for(&url)?;
         Ok(detect::detect_models(&client, &base_url, secret, models).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn fetch_models_uses_unsaved_url_and_protocol_overrides() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 4096];
+            let read = socket.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..read]).into_owned();
+            let body = r#"{"data":[{"id":"claude-override","display_name":"Claude Override"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            req
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ProviderStore::at(dir.path().join("providers.json")).unwrap();
+        let (provider_id, _) = store
+            .create_provider(
+                "Saved Provider",
+                "http://127.0.0.1:1/v1",
+                ProtocolKind::OpenAiChat,
+                Some("default"),
+                Some("sk-saved-secret"),
+            )
+            .unwrap();
+
+        let override_url = format!("http://{addr}/custom");
+        let models = store
+            .fetch_models(
+                &provider_id,
+                Some(&override_url),
+                Some(ProtocolKind::Anthropic),
+            )
+            .await
+            .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "claude-override");
+
+        let req = server.await.unwrap();
+        let lower = req.to_ascii_lowercase();
+        assert!(req.starts_with("GET /custom/models "), "req={req}");
+        assert!(lower.contains("x-api-key: sk-saved-secret"), "req={req}");
+
+        // Empty override must fail validation instead of silently falling back to the saved URL.
+        let empty_err = store
+            .fetch_models(&provider_id, Some("   "), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(empty_err, Error::Config(_)));
     }
 }

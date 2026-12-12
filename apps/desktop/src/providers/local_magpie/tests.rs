@@ -509,7 +509,7 @@ async fn enforces_read_only_guards_on_local_magpie() {
             .remove_model(&pid, "tokensmith/claude-opus-5-5")
             .is_err()
     );
-    assert!(store.fetch_models(&pid).await.is_err());
+    assert!(store.fetch_models(&pid, None, None).await.is_err());
 }
 
 #[tokio::test]
