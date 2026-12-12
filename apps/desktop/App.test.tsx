@@ -1688,6 +1688,8 @@ test("启动或后台发现更新时仅在侧栏与托盘亮红点不弹窗，�
   await app.press("id:nav-settings");
   await app.waitUntil(() => !app.shows("id:nav-settings-update-dot"));
   expect(app.storage()["cursor-byok-next:updates:acknowledgedVersion:dev"]).toBe("1.1.0");
+  expect(app.accessibility("id:settings-tab-about")?.selected).toBe(true);
+  expect(app.texts()).not.toContain("界面");
   expect(app.texts()).toContain("有新版本 1.1.0。");
   expect(app.texts()).toContain("重启以更新");
   expect(trayStates.at(-1)?.title).toBeUndefined();
@@ -1697,6 +1699,11 @@ test("启动或后台发现更新时仅在侧栏与托盘亮红点不弹窗，�
   expect(app.storage()["cursor-byok-next:updates:autoCheck:dev"]).toBe("false");
   await app.press("id:settings-auto-update");
   expect(app.storage()["cursor-byok-next:updates:autoCheck:dev"]).toBeUndefined();
+
+  await app.press("供应商");
+  await app.press("id:nav-settings");
+  expect(app.accessibility("id:settings-tab-all")?.selected).toBe(true);
+  expect(app.texts()).toContain("界面");
 });
 
 test("原生外观失败时仍保留外观选择", async () => {

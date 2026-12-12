@@ -102,7 +102,7 @@ const emptyProviders: ProvidersSnapshot = { providers: [] };
 const MODEL_OFF = "__off__";
 const EFFORT_DEFAULT = "__default__";
 const CANONICAL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-type SettingsCategory = "all" | "general" | "models" | "tools" | "cli" | "network" | "about";
+export type SettingsCategory = "all" | "general" | "models" | "tools" | "cli" | "network" | "about";
 const CATEGORY_ORDER: readonly SettingsCategory[] = ["all", "general", "models", "tools", "cli", "network", "about"];
 
 const FLASH_MODEL_PATTERN = /(?:^|[^a-z0-9])flash(?:[^a-z0-9]|$)/i;
@@ -128,7 +128,7 @@ function parsePort(text: string): number | null | undefined {
   return port <= 65_535 ? port : undefined;
 }
 
-export function SystemSettings() {
+export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
   const {
     takeover,
     takeoverController,
@@ -174,7 +174,7 @@ export function SystemSettings() {
   const confirmClear = signal<"details" | "all" | "captures" | null>(null);
   const capture = captureControls(takeover);
   const captureEnabled = signal(capture?.captureEnabled() ?? false);
-  const category = signal<SettingsCategory>("all");
+  const category = signal<SettingsCategory>(props.initialCategory ?? "all");
   const categoryMotion = createMotion();
   const selectCategory = (next: SettingsCategory) => {
     const prev = category();

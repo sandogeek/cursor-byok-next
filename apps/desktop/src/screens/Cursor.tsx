@@ -13,7 +13,7 @@ import { CallDetails } from "./CallDetails";
 import { Calls, type CallLog } from "./Calls";
 import { Overview } from "./Overview";
 import { Providers, type CustomProvidersCatalog } from "./Providers";
-import { SystemSettings } from "./SystemSettings";
+import { SystemSettings, type SettingsCategory } from "./SystemSettings";
 import type { ImageGenPreferences } from "./ImageGenSettings";
 import type { WebToolsPreferences } from "./WebToolsSettings";
 import {
@@ -128,6 +128,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
     }
   }
   const page = signal<Page>("providers");
+  let settingsInitialCategory: SettingsCategory = "all";
   const selectedCall = signal<string | null>(null);
   const selectedCallPreview = signal<CallRecord | null>(null);
   const closingCall = signal(false);
@@ -235,6 +236,9 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
       addProviderOpen.set(false);
     }
     if (next === "settings") {
+      if (prev !== "settings") {
+        settingsInitialCategory = hasUnreadUpdate() ? "about" : "all";
+      }
       acknowledgeCurrentUpdate();
     }
     page.set(next);
@@ -368,7 +372,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
             <Overview />
           </If>
           <If when={page() === "settings"}>
-            <SystemSettings />
+            <SystemSettings initialCategory={settingsInitialCategory} />
           </If>
           <If when={page() === "calls"}>
             <View class="relative min-h-0 flex-1">

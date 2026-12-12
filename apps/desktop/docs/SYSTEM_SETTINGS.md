@@ -96,7 +96,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 ├── 更新
 │   ├── `updates.ts` 持有全部更新状态与调度：`updateState`、`updateDialogOpen`、`autoUpdateCheck`、`acknowledgedVersion`、`lastCheckedAt`
 │   ├── 启动（非 dev）、每 30 分钟心跳（校验 6 小时壁钟间隔）与窗口聚焦 `focusChange` 执行 `quiet: true` 后台检查：不弹 `UpdateDialog`，失败时保留已有更新状态
-│   ├── 发现未读版本（`version !== acknowledgedVersion`）时点亮侧栏「系统设置」`NotificationDot`（附加无障碍提示）与托盘 `Tray.set` 菜单/小红点；进入设置页或打开/关闭更新弹窗后标记已读消隐红点，但保留设置页更新卡片与托盘菜单入口
+│   ├── 发现未读版本（`version !== acknowledgedVersion`）时点亮侧栏「系统设置」`NotificationDot`（附加无障碍提示）与托盘 `Tray.set` 菜单/小红点；红点存在时首次点击进入设置页自动切换到「关于」分类直达更新卡片并标记已读消隐红点（保留设置页更新卡片与托盘菜单入口），之后无红点时再次进入恢复默认「全部」分类；打开/关闭更新弹窗同样标记已读
 │   ├── 手动点击「检查更新」或托盘「发现新版本…」直接弹出 `UpdateDialog`；设置页「自动检查更新」开关写入 NSH Storage（`cursor-byok-next:updates:autoCheck`）
 │   ├── 点击「重启以更新」后，`UpdateDialog` 通过 `Dialog.footerBanner` 在滚动区外、底部按钮上方固定展示 `Progress` 进度条、可读字节与百分比（设置页更新卡片复用同一 `UpdateStatusBanner`），连接阶段显示不确定进度，下载/安装失败时保留已发现版本以便直接重试
 │   └── 开发态 `nsh/updater` 直接返回 `null`，不发请求，也不启动调度器
