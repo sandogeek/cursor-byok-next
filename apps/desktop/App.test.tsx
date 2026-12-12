@@ -2862,6 +2862,34 @@ test("内置 Local Magpie 默认关闭，可从列表启用并查看只读模型
   await app.waitUntil(() => app.texts().includes("已关闭的供应商 1"));
 });
 
+test("Local Magpie 空模型目录不提示拉取或手动添加", async () => {
+  const app = await open("./test-fixtures/App.tsx", options(ready, [], emptyCalls, [{
+    id: "local-magpie",
+    name: "Local Magpie",
+    kind: "local-magpie",
+    baseUrl: "http://127.0.0.1:3425",
+    host: "127.0.0.1:3425",
+    protocol: "openai-chat",
+    enabled: true,
+    keys: [],
+    models: [],
+    localMagpie: {
+      configDir: "/Users/test/.config/magpie",
+      cacheDir: "/Users/test/.cache/magpie",
+      gatewayUrl: "http://127.0.0.1:3425",
+      syncedAtMs: 1_700_000_000_000,
+      error: null,
+      imageModels: [],
+    },
+  }]));
+  await app.press("id:provider-row-local-magpie");
+  await app.waitUntil(() => app.texts().includes("模型由本地 Magpie 实时同步到内存，不支持修改、开关或删除。"));
+  expect(app.texts()).toContain("还没有同步到模型。请先在本机 Magpie 中启用模型。");
+  expect(app.texts()).not.toContain("还没有配置模型。可以从 /models 拉取，或手动添加模型 ID。");
+  expect(app.texts()).not.toContain("拉取模型");
+  expect(app.texts()).not.toContain("手动添加");
+});
+
 test("系统设置页可配置联网搜索与网页抓取后端（含 BYOK 模型原生搜索）", async () => {
   const calls: string[] = [];
   const app = await open("./test-fixtures/App.tsx", options(ready, calls, emptyCalls));

@@ -239,6 +239,7 @@ providers:
     gatewayUrl: 本地网关地址
     lastSynced: 最近同步
     modelsHint: 模型由本地 Magpie 实时同步到内存，不支持修改、开关或删除。
+    empty: 还没有同步到模型。请先在本机 Magpie 中启用模型。
     deleteBody: 将移除对本地 Magpie 的同步接入，不会修改或删除 Magpie 本身的配置。
 
 language:

@@ -239,6 +239,7 @@ providers:
     gatewayUrl: Local gateway URL
     lastSynced: Last synced
     modelsHint: Models are synced live into memory from local Magpie and cannot be edited, toggled, or removed.
+    empty: No models synced yet. Enable models in local Magpie first.
     deleteBody: Removes the sync connection to local Magpie without changing Magpie's own files.
 
 language:

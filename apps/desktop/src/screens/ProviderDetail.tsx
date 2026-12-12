@@ -1129,7 +1129,9 @@ export function ProviderDetail(props: {
               </View>
             </If>
             <If when={props.provider().models.length === 0}>
-              <Text class="py-1 text-xs text-muted-foreground">{t("providers.models.empty")}</Text>
+              <Text class="py-1 text-xs text-muted-foreground">
+                {isLocalMagpie() ? t("providers.localMagpie.empty") : t("providers.models.empty")}
+              </Text>
             </If>
             <If when={props.provider().models.length > 0}>
               <View class="gap-4">

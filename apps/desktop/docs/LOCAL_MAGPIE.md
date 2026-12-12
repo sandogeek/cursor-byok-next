@@ -31,7 +31,7 @@
 ## 必须保持的不变量
 
 1. **内存态零落盘**：`providers.json` 中 `LocalMagpie` 的 `models` 与 `keys` 恒为空（加载与保存双重清理），所有同步模型仅存在于内存 `RwLock<LocalMagpieState>`。
-2. **严格只读**：Rust `Store` 对 `LocalMagpie` 拒绝所有模型与密钥修改接口；TSX 详情页隐藏密钥卡、拉取/手动添加按钮、模型设置与移除操作，芯片点击不触发启停。
+2. **严格只读**：Rust `Store` 对 `LocalMagpie` 拒绝所有模型与密钥修改接口；TSX 详情页隐藏密钥卡、拉取/手动添加按钮、模型设置与移除操作，芯片点击不触发启停。空目录用 `providers.localMagpie.empty`，不提示从 `/models` 拉取或手动添加模型 ID。
 3. **单实例与隔离**：仅允许添加 1 个 `local-magpie` 实例，模型 ID 为 `custom:local-magpie/<magpie_model_id>`；测试均指向临时目录，不读取用户真实 `~/.config/magpie`。
 
 ## 验证命令
