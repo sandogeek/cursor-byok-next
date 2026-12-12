@@ -625,7 +625,7 @@ impl Desktop {
     }
 
     /// Opens the native folder picker and returns the chosen path, or `null`
-    /// when the user cancels or the platform does not support it.
+    /// when the user cancels or the dialog cannot be shown.
     pub async fn pick_directory(this: Instance<Self>) -> Option<String> {
         let _ = this;
         desktop::pick_directory().await

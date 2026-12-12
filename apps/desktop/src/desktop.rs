@@ -2,7 +2,10 @@
 
 use std::{fs, path::PathBuf};
 
-use nsh_core::element::PropEnum;
+use nsh_core::{
+    element::{PropEnum, pick_paths},
+    file_dialog::OpenDialog,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{error::Result, fonts::InterfaceFont};
@@ -318,24 +321,32 @@ pub async fn set_app_appearance(appearance: AppAppearance) -> Result<()> {
 
 /// Opens a native folder picker and returns the chosen path.
 ///
-/// Returns [`None`] when the user cancels, the dialog cannot be shown, or the
-/// platform has no picker (everything except macOS).
+/// Uses NSH's `pick_paths` so every desktop backend shows its own dialog
+/// (macOS `NSOpenPanel`, Windows `IFileOpenDialog`, Linux `GtkFileDialog`)
+/// owned by the app window. Returns [`None`] when the user cancels or the
+/// dialog cannot be shown.
 pub async fn pick_directory() -> Option<String> {
-    platform::pick_directory().await
+    match pick_paths(OpenDialog::folders()).await {
+        Ok(Some(paths)) => paths
+            .into_iter()
+            .next()
+            .and_then(|path| normalize_picked_path(&path.to_string_lossy())),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(%error, "native folder picker could not show");
+            None
+        }
+    }
 }
 
-/// Strips the trailing newline and slash `choose folder` appends to a POSIX
-/// path. Empty output is treated as a cancel.
-///
-/// Only macOS produces the output; the tests exercise it on every host, where
-/// an ungated copy would be dead code in the library target.
-#[cfg(any(target_os = "macos", test))]
-fn normalize_picked_path(stdout: &str) -> Option<String> {
-    let trimmed = stdout.trim();
+/// Drops the trailing newline and directory separator the platform may
+/// append. Empty output is treated as a cancel.
+fn normalize_picked_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    Some(trimmed.trim_end_matches('/').to_owned())
+    Some(trimmed.trim_end_matches(['/', '\\']).to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -424,21 +435,6 @@ mod platform {
         .await
         .map_err(|error| Error::Runtime(error.to_string()))?
     }
-
-    pub async fn pick_directory() -> Option<String> {
-        let output = tokio::process::Command::new("osascript")
-            .args(["-e", "POSIX path of (choose folder)"])
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let path = String::from_utf8(output.stdout).ok()?;
-        super::normalize_picked_path(&path)
-    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -463,14 +459,6 @@ mod platform {
     )]
     pub(super) fn set_app_appearance(_appearance: AppAppearance) -> Result<()> {
         Ok(())
-    }
-
-    #[expect(
-        clippy::unused_async,
-        reason = "the TSX binding has one signature on every platform; only macOS shows a folder picker"
-    )]
-    pub async fn pick_directory() -> Option<String> {
-        None
     }
 }
 
@@ -562,6 +550,10 @@ mod tests {
         assert_eq!(
             normalize_picked_path("/Users/me/.config/magpie/\n"),
             Some("/Users/me/.config/magpie".into())
+        );
+        assert_eq!(
+            normalize_picked_path("C:\\Users\\me\\.config\\magpie\\\r\n"),
+            Some("C:\\Users\\me\\.config\\magpie".into())
         );
         assert_eq!(normalize_picked_path("  \n"), None);
         assert_eq!(normalize_picked_path(""), None);

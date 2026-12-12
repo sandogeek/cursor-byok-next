@@ -11,7 +11,7 @@
 | 文件监控与转换 | [`src/providers/local_magpie/mod.rs`](../src/providers/local_magpie/mod.rs) | `notify` 目录监听（250ms 防抖）、新鲜度判定（优先解析 `providers-state.json`，缺失或滞后时回退 `GET /v1/models`）、网关地址发现、内存聊天/决策/图像模型转换 |
 | HTTP 兜底拉取 | [`src/providers/fetch.rs`](../src/providers/fetch.rs) | `fetch_magpie_models` 请求本地网关 `/v1/models`（携带 `X-Magpie-Prices: 1` 与 `X-Magpie-Drawers: 1`），解析 `magpie_prefers`、`magpie_price`，并分离聊天、`SystemOne` 决策与图像生成模型 |
 | 门面与流式调用 | [`src/providers/mod.rs`](../src/providers/mod.rs)、[`src/providers/client.rs`](../src/providers/client.rs) | `ProviderStore` 叠加内存模型到 `snapshot()` / `configured_models()` / `model()` / `price()`，以本地环回令牌 `"magpie"` 路由 `stream_model` 与 `test_model` |
-| 原生桥与 UI | [`src/providers/bridge.rs`](../src/providers/bridge.rs)、[`src/screens/Providers.tsx`](../src/screens/Providers.tsx)、[`src/screens/ProviderDetail.tsx`](../src/screens/ProviderDetail.tsx) | `updateLocalMagpie` / `syncLocalMagpie`、仅在启用时列表页 2s 轻量刷新、详情页只读视图 |
+| 原生桥与 UI | [`src/providers/bridge.rs`](../src/providers/bridge.rs)、[`src/screens/Providers.tsx`](../src/screens/Providers.tsx)、[`src/screens/ProviderDetail.tsx`](../src/screens/ProviderDetail.tsx)、[`src/desktop.rs`](../src/desktop.rs) | `updateLocalMagpie` / `syncLocalMagpie`、仅在启用时列表页 2s 轻量刷新、详情页只读视图；配置/缓存目录浏览走 NSH `pick_paths`（Windows `IFileOpenDialog`、macOS `NSOpenPanel`、Linux `GtkFileDialog`），挂在应用窗口上 |
 
 ## 内置列表项与手动添加的差异
 
