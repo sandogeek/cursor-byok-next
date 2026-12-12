@@ -6,7 +6,7 @@
 
 **[下载桌面版](https://github.com/sandogeek/cursor-byok-next/releases/latest)** · [快速上手](#快速上手) · [English](./README.md)
 
-> 本项目为非官方 Beta 版本。升级后可能需要重新配置供应商或重新初始化并信任本地证书颁发机构（CA）。
+> 本项目为非官方项目，与 Cursor 无关。
 
 ## 安装
 

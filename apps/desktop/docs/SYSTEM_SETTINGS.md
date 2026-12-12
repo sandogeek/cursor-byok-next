@@ -195,7 +195,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 8. **设置页读取失败不抛错给界面**（`resource` 保留最后值），也不写假数据。
 9. **TSX 不拼路径、不猜端口。** `dataDir`、`preferredProxyPort`、`proxyPort` 全部来自 `HarnessState`。
 10. **测试走临时目录替身**，不读 `~/.cursor-byok-next`，不碰真实 Cursor 配置。
-11. `**harness.json` 读失败一律降级为默认值**；字段缺失不做迁移（beta 不写兼容层），`preferredPort` 缺失由 serde 的 `Option` 自然读成"没选过"。
+11. `**harness.json` 读失败一律降级为默认值**；字段缺失由 serde 填默认值，`preferredPort` 缺失由 serde 的 `Option` 自然读成"没选过"。
 12. `**proxyPort` 与 `preferredPort` 不互相覆盖**：绑定成功只写 `proxyPort`，用户选择只写 `preferredPort`；两者经同一个 `update_intent` 在 `operation` 锁内写入。
 13. `**data_dir()` 每进程解析一次**（`OnceLock`），所有存储共用同一个目录值；默认优先级为 `CURSOR_BYOK_NEXT_DATA_DIR` > 开发态 `~/.cursor-byok-next-dev` > 打包版 `~/.cursor-byok-next`，并持有 `<data_dir>/instance.lock` 防止同目录并发实例自动恢复接管。
 14. **Dock 只在 macOS 暴露并立即生效**，默认 `Visible`；`desktop.json` 用原子写，成功后才更新 Rust 的已确认状态。

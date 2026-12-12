@@ -359,4 +359,4 @@ backend/auto_review/     # Gemini 按普通流式聊天模型纳入 Auto-Review
 
 与参考实现的差异：CCursor 的 `handlers/llm/gemini.ts` 使用 `@google/genai` SDK，本实现沿用仓库已有 `reqwest` + 有界 SSE 读取器，不引入第二套 HTTP / 重试生命周期；请求字段、思考档位与 `willContinue` 语义保持一致。参考实现按进程计数器合成缺失的工具 ID，本实现按流内工具下标生成确定 ID，便于重放与测试。模型目录额外读取 `inputTokenLimit` / `outputTokenLimit`，并在上游给出 `supportedGenerationMethods` 时仅保留支持 `generateContent` 的条目。
 
-数据库、Cursor 消息结构与 `providers.json` 形状均不变；旧配置没有迁移或兼容层，新增枚举值由现有 serde / 原子写路径直接持久化。验证覆盖原生请求体、附件与工具 schema、签名跨轮回放、连续工具结果、流式文本 / 思考 / 工具 / 引用 / usage、截断与错误流、真实 mock HTTP 路径与认证头、模型目录及 UI 选择保存。
+数据库、Cursor 消息结构与 `providers.json` 形状均不变；新增枚举值由现有 serde / 原子写路径直接持久化。验证覆盖原生请求体、附件与工具 schema、签名跨轮回放、连续工具结果、流式文本 / 思考 / 工具 / 引用 / usage、截断与错误流、真实 mock HTTP 路径与认证头、模型目录及 UI 选择保存。

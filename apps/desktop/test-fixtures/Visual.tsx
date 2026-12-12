@@ -33,9 +33,6 @@ if (host.params.showUpdate) {
 - local loop 保真：握手时的 reasoning effort、fast、max mode 会保留
 - 模型名称现已在所有页面中一致显示
 
-> [!NOTE]
-> 仍是 beta：破坏性改动会直接落，不保证配置与数据向后兼容。
-
 详见 [发布说明](https://github.com/sandogeek/cursor-byok-next/releases)。
 `,
       url: "https://example.com/app.zip",

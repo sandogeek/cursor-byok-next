@@ -406,7 +406,7 @@ jobs:
 
           - 解压后直接运行；macOS 为自签名包，首次打开如遇 Gatekeeper 提示请允许运行。Each archive contains the full app; macOS builds are ad hoc signed, so Gatekeeper may ask for confirmation on first launch.
           - Assets 中的 \`latest.json\` 与 \`latest.json.sig\` 供应用内自动更新使用。\`latest.json\` and \`latest.json.sig\` are used by the built-in updater.
-          - 当前仍为 beta 版本，不保证配置与数据跨版本向后兼容；本项目为非官方项目，与 Cursor 无关。Still in beta — breaking changes may not carry old configuration or data. Unofficial project, not affiliated with Cursor.
+          - 本项目为非官方项目，与 Cursor 无关。Unofficial project, not affiliated with Cursor.
 
           **Full Changelog**: ${changelog_url}
           EOF

@@ -6,7 +6,7 @@ Release notes template:
 2. Keep `<!-- lang:zh-CN -->` and `<!-- lang:en-US -->` markers so the in-app UpdateDialog can show only the active UI language while GitHub Releases shows both.
 3. Only include sections that have items (新增/Added, 改进/Improved, 修复/Fixed, 升级说明/Upgrade Notes).
 4. Write for users: focus on capabilities, behavior changes, and UI paths; keep each bullet to 1–2 concise sentences.
-5. Do not repeat beta notices or Cursor affiliation disclaimers here — release.yml appends them once in the footer.
+5. Do not repeat Cursor affiliation disclaimers here — release.yml appends them once in the footer.
 -->
 
 <!-- lang:zh-CN -->

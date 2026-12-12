@@ -6,7 +6,7 @@ Use your own model API in **Grok Build** (formerly Cursor). Add a provider, sele
 
 **[Download the desktop app](https://github.com/sandogeek/cursor-byok-next/releases/latest)** · [Quick start](#quick-start) · [简体中文](./README-CN.md)
 
-> Unofficial beta. An upgrade may require you to recreate your configuration or local certificate authority (CA).
+> Unofficial project, not affiliated with Cursor.
 
 ## Install
 
