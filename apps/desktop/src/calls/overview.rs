@@ -124,7 +124,7 @@ async fn load_metrics(
     .bind(range.model_hashes_json)
     .fetch_one(pool)
     .await?;
-    let token_row = sqlx::query(&format!(
+    let token_row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT
                 COALESCE(SUM({fresh_input}), 0) AS input_tokens,
                 COALESCE(SUM(COALESCE(cache_read_tokens, 0)), 0) AS cache_read_tokens,
@@ -135,7 +135,7 @@ async fn load_metrics(
                AND (? IS NULL OR created_at_ms < ?)
                AND (? IS NULL OR model_hash IN (SELECT value FROM json_each(?)))",
         fresh_input = fresh_input_sql(),
-    ))
+    )))
     .bind(range.start_ms)
     .bind(range.start_ms)
     .bind(range.end_ms)
@@ -169,7 +169,7 @@ async fn load_series(
 ) -> Result<(TokenUsageGranularity, Vec<TokenUsageBucket>), sqlx::Error> {
     let (granularity, bucket_ms, series_start_ms, bucket_count) =
         token_usage_buckets(range.start_ms, range.end_ms, requested_bucket_ms);
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT
                 (created_at_ms / {bucket_ms}) * {bucket_ms} AS bucket_start_ms,
                 COALESCE(SUM({fresh_input}), 0) AS input_tokens,
@@ -183,7 +183,7 @@ async fn load_series(
              GROUP BY bucket_start_ms
              ORDER BY bucket_start_ms",
         fresh_input = fresh_input_sql(),
-    ))
+    )))
     .bind(
         range
             .start_ms

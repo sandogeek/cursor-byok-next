@@ -692,9 +692,9 @@ impl CallStore {
     /// The most recent `limit` calls, newest first.
     pub async fn llm_calls(&self, limit: usize) -> Result<Vec<LlmCallSummary>> {
         let connected = self.connected().await?;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {LLM_CALL_COLUMNS} FROM llm_calls ORDER BY created_at_ms DESC, rowid DESC LIMIT ?"
-        ))
+        )))
         .bind(list_limit(limit))
         .fetch_all(&connected.pool)
         .await
@@ -705,9 +705,9 @@ impl CallStore {
     /// One call summary, or `None` when no row matches.
     pub async fn llm_call(&self, call_id: &str) -> Result<Option<LlmCallSummary>> {
         let connected = self.connected().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {LLM_CALL_COLUMNS} FROM llm_calls WHERE call_id = ?"
-        ))
+        )))
         .bind(call_id)
         .fetch_optional(&connected.pool)
         .await
