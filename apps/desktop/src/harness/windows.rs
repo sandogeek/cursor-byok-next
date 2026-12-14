@@ -155,7 +155,7 @@ const ENVIRONMENT_PARAM: *const u16 = windows_sys::w!("Environment");
 #[cfg(target_os = "windows")]
 const WM_SETTINGCHANGE_TIMEOUT_MS: u32 = 5_000;
 
-/// Raw WinINET proxy fields read from `HKCU\...\Internet Settings`.
+/// Raw `WinINET` proxy fields read from `HKCU\...\Internet Settings`.
 #[cfg(target_os = "windows")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct WindowsInternetProxy {
@@ -163,7 +163,7 @@ pub(super) struct WindowsInternetProxy {
     pub(super) override_list: Option<String>,
 }
 
-/// Reads the active Windows WinINET user proxy settings when `ProxyEnable` is
+/// Reads the active Windows `WinINET` user proxy settings when `ProxyEnable` is
 /// non-zero. Returns `None` when disabled or unreadable.
 #[cfg(target_os = "windows")]
 pub(super) fn read_windows_system_proxy() -> Option<WindowsInternetProxy> {
