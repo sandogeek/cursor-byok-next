@@ -5,33 +5,35 @@
 //! the path is on the allowlist. Everything else is forwarded to Cursor
 //! untouched, so an app with no backend yet still leaves Cursor fully working.
 
-use std::{
-    net::SocketAddr,
-    sync::{
-        Arc,
-        atomic::{AtomicI64, Ordering},
-    },
-};
+use std::{collections::HashSet, net::SocketAddr, sync::Arc};
 #[cfg(feature = "cursor-capture")]
 use std::{
     pin::Pin,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll},
 };
 
+#[cfg(feature = "cursor-capture")]
 use chrono::Utc;
 #[cfg(feature = "cursor-capture")]
 use hudsucker::hyper::body::Body as HttpBody;
 use hudsucker::{
     Body, HttpContext, HttpHandler, Proxy, RequestOrResponse,
     certificate_authority::RcgenAuthority,
-    hyper::{Method, Request, Response, StatusCode, Uri, header::CONTENT_TYPE},
+    hyper::{
+        Method, Request, Response, StatusCode, Uri,
+        header::{CONTENT_TYPE, UPGRADE},
+    },
     rustls::crypto::aws_lc_rs,
 };
 use parking_lot::RwLock;
-use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+use tokio::{io::AsyncWriteExt as _, net::TcpListener, sync::oneshot, task::JoinHandle};
 
-use super::{Error, Result, ca::LoadedCa};
+use super::{
+    Error, Result,
+    ca::LoadedCa,
+    upstream_proxy::{self, TrafficKind, UpstreamProxyConfig, UpstreamRoute},
+};
 
 /// The header the local backend reads to know where the request was going.
 pub const UPSTREAM_URL_HEADER: &str = "x-server-upstream-url";
@@ -214,10 +216,6 @@ async fn bind_listener(requested_port: u16) -> Result<TcpListener> {
     }
 }
 
-/// Request headers set by Cursor Glass's `agent-host-daemon` on outbound Cursor RPCs.
-const GLASS_RENDERER_HEADER: &str = "x-cursor-glass-renderer";
-const GLASS_DAEMON_VERSION_HEADER: &str = "x-cursor-agent-host-daemon-version";
-
 /// Request metadata used to decide whether a decrypted Cursor request belongs
 /// to the local backend or upstream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,13 +237,12 @@ pub enum RouteDecision {
     Tunnel,
 }
 
-/// Which requests go to the local backend, plus live observation of Glass daemon
-/// traffic passing through the proxy. The relay reads this shared value for
-/// every request, so a backend can arrive after the proxy has started.
+/// Which requests go to the local backend. The relay reads this shared value
+/// for every request, so a backend can arrive after the proxy has started.
 #[derive(Clone, Default)]
 pub struct Routing {
     backend: Arc<RwLock<Option<BackendTarget>>>,
-    glass_last_seen_ms: Arc<AtomicI64>,
+    upstream_proxy: Arc<RwLock<UpstreamProxyConfig>>,
 }
 
 #[derive(Clone, Copy)]
@@ -259,7 +256,7 @@ impl std::fmt::Debug for Routing {
         formatter
             .debug_struct("Routing")
             .field("backend", &self.backend.read().map(|target| target.addr))
-            .field("glass_last_seen_ms", &self.glass_last_seen_ms())
+            .field("upstream_proxy", &*self.upstream_proxy.read())
             .finish()
     }
 }
@@ -305,23 +302,29 @@ impl Routing {
             })
     }
 
-    /// Records that a live Cursor Glass daemon request passed through the proxy.
-    pub fn record_glass_traffic(&self) {
-        let now = Utc::now().timestamp_millis().max(1);
-        self.glass_last_seen_ms.store(now, Ordering::Relaxed);
+    /// Refreshes the upstream pass-through proxy configuration from process env
+    /// and OS system proxy settings, excluding `self_port` on loopback so
+    /// forwarding can never loop.
+    pub(super) fn refresh_upstream_proxy(&self, self_port: Option<u16>) {
+        let config = UpstreamProxyConfig::detect(self_port);
+        *self.upstream_proxy.write() = config;
     }
 
-    /// Clears the recorded Glass traffic timestamp (e.g. when stopping takeover
-    /// or relaunching Cursor).
-    pub fn clear_glass_traffic(&self) {
-        self.glass_last_seen_ms.store(0, Ordering::Relaxed);
+    #[cfg(test)]
+    fn set_upstream_proxy(&self, config: UpstreamProxyConfig) {
+        *self.upstream_proxy.write() = config;
     }
 
-    /// Epoch milliseconds when Glass daemon traffic was last observed on this proxy.
+    /// Resolves whether a non-Cursor request should go direct or chain through
+    /// the user's configured upstream proxy.
     #[must_use]
-    pub fn glass_last_seen_ms(&self) -> Option<i64> {
-        let ts = self.glass_last_seen_ms.load(Ordering::Relaxed);
-        (ts > 0).then_some(ts)
+    pub(super) fn upstream_route_for(
+        &self,
+        host: &str,
+        port: u16,
+        kind: TrafficKind,
+    ) -> UpstreamRoute {
+        self.upstream_proxy.read().route_for(host, port, kind)
     }
 }
 
@@ -345,12 +348,6 @@ impl CursorRelay {
             .get(CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        if method != Method::CONNECT
-            && is_cursor_host(&host)
-            && is_glass_daemon_request(request.headers())
-        {
-            self.routing.record_glass_traffic();
-        }
         let head = RequestHead {
             host: &host,
             method: &method,
@@ -452,15 +449,87 @@ impl CursorRelay {
 }
 
 impl HttpHandler for CursorRelay {
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "hudsucker's HttpHandler trait declares every hook async"
-    )]
     async fn handle_request(
         &mut self,
         _ctx: &HttpContext,
-        request: Request<Body>,
+        mut request: Request<Body>,
     ) -> RequestOrResponse {
+        let method = request.method().clone();
+        if method == Method::CONNECT {
+            let Some(authority) = request.uri().authority().cloned() else {
+                return bad_request("CONNECT request is missing an authority");
+            };
+            let host = authority.host().to_owned();
+            if !is_cursor_host(&host) {
+                let port = authority.port_u16().unwrap_or(443);
+                let route = self
+                    .routing
+                    .upstream_route_for(&host, port, TrafficKind::HttpsConnect);
+                let mut tunnel = match upstream_proxy::dial_upstream_tunnel(&route, &host, port)
+                    .await
+                {
+                    Ok(tunnel) => tunnel,
+                    Err(error) => {
+                        tracing::debug!(?error, host, port, "pass-through CONNECT tunnel failed");
+                        return error.into_response().into();
+                    }
+                };
+                tokio::spawn(async move {
+                    match hudsucker::hyper::upgrade::on(&mut request).await {
+                        Ok(upgraded) => {
+                            let mut client = hudsucker::hyper_util::rt::TokioIo::new(upgraded);
+                            if !tunnel.initial_read.is_empty()
+                                && let Err(error) = client.write_all(&tunnel.initial_read).await
+                            {
+                                tracing::debug!(
+                                    %error,
+                                    host,
+                                    port,
+                                    "failed forwarding initial upstream CONNECT bytes"
+                                );
+                                return;
+                            }
+                            if let Err(error) =
+                                tokio::io::copy_bidirectional(&mut client, &mut tunnel.stream).await
+                            {
+                                tracing::debug!(
+                                    %error,
+                                    host,
+                                    port,
+                                    "pass-through CONNECT tunnel closed with error"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                %error,
+                                host,
+                                port,
+                                "CONNECT upgrade failed for pass-through tunnel"
+                            );
+                        }
+                    }
+                });
+                return Response::new(Body::empty()).into();
+            }
+        } else if !request.headers().contains_key(UPGRADE)
+            && let Some(host) = request.uri().host().map(str::to_owned)
+            && !is_cursor_host(&host)
+        {
+            let port = request.uri().port_u16().unwrap_or(80);
+            if let UpstreamRoute::Proxy(proxy) =
+                self.routing
+                    .upstream_route_for(&host, port, TrafficKind::PlainHttp)
+            {
+                return match upstream_proxy::forward_plain_http(&proxy, request).await {
+                    Ok(response) => response.into(),
+                    Err(error) => {
+                        tracing::debug!(?error, host, port, "upstream plain HTTP forward failed");
+                        error.into_response().into()
+                    }
+                };
+            }
+        }
         self.relay_request(request)
     }
 
@@ -547,14 +616,141 @@ fn bad_gateway(message: &'static str) -> RequestOrResponse {
         .into()
 }
 
-fn is_glass_daemon_request(headers: &hudsucker::hyper::HeaderMap) -> bool {
-    headers.contains_key(GLASS_RENDERER_HEADER) || headers.contains_key(GLASS_DAEMON_VERSION_HEADER)
+fn bad_request(message: &'static str) -> RequestOrResponse {
+    Response::builder()
+        .status(StatusCode::BAD_REQUEST)
+        .body(Body::from(message))
+        .expect("a static bad request response is valid")
+        .into()
 }
+
+/// Loopback hosts that must always bypass the local MITM proxy so Cursor's
+/// child processes, terminals, and local dev servers never loop through it.
+pub(super) const REQUIRED_LOOPBACK_NO_PROXY: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
+
+/// Portable POSIX (`sh` / `bash` / `zsh`) snippet without single quotes that
+/// merges `$NO_PROXY` and `$no_proxy`, strips wildcard / `*.cursor.sh` entries,
+/// deduplicates case-insensitively, appends loopback exclusions, and stores the
+/// result in `_cbn_no_proxy`.
+pub(super) const POSIX_NO_PROXY_SNIPPET: &str = r#"_cbn_no_proxy=""
+_cbn_seen=","
+_cbn_rest="$(printf "%s" "${NO_PROXY:-},${no_proxy:-},localhost,127.0.0.1,::1" | tr ";" ",")"
+while [ -n "$_cbn_rest" ]; do
+  case "$_cbn_rest" in
+    *,*) _cbn_item="${_cbn_rest%%,*}"; _cbn_rest="${_cbn_rest#*,}" ;;
+    *) _cbn_item="$_cbn_rest"; _cbn_rest="" ;;
+  esac
+  while :; do
+    case "$_cbn_item" in
+      " "*|"	"*) _cbn_item="${_cbn_item#?}" ;;
+      *" "|*"	") _cbn_item="${_cbn_item%?}" ;;
+      *) break ;;
+    esac
+  done
+  [ -z "$_cbn_item" ] && continue
+  [ "$_cbn_item" = "*" ] && continue
+  _cbn_norm="$(printf "%s" "$_cbn_item" | tr A-Z a-z)"
+  _cbn_host="${_cbn_norm#*://}"
+  _cbn_host="${_cbn_host%%/*}"
+  _cbn_host="${_cbn_host%%\?*}"
+  _cbn_host="${_cbn_host%%#*}"
+  case "$_cbn_host" in
+    "["*"]"*) _cbn_host="${_cbn_host#\[}"; _cbn_host="${_cbn_host%%\]*}" ;;
+    *:*:*) ;;
+    *:[0-9]*)
+      _cbn_port="${_cbn_host##*:}"
+      case "$_cbn_port" in
+        ""|*[!0-9]*) ;;
+        *) _cbn_host="${_cbn_host%:*}" ;;
+      esac
+      ;;
+  esac
+  while [ "${_cbn_host#\*}" != "$_cbn_host" ]; do _cbn_host="${_cbn_host#\*}"; done
+  while [ "${_cbn_host#.}" != "$_cbn_host" ]; do _cbn_host="${_cbn_host#.}"; done
+  while [ "${_cbn_host%.}" != "$_cbn_host" ]; do _cbn_host="${_cbn_host%.}"; done
+  case "$_cbn_host" in
+    ""|sh|cursor.sh|*.cursor.sh) continue ;;
+  esac
+  case "$_cbn_seen" in
+    *",$_cbn_norm,"*) continue ;;
+  esac
+  _cbn_seen="${_cbn_seen}${_cbn_norm},"
+  _cbn_no_proxy="${_cbn_no_proxy:+$_cbn_no_proxy,}$_cbn_item"
+done"#;
 
 /// The hosts Cursor talks to for AI, account and dashboard traffic.
 pub fn is_cursor_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     matches!(host.as_str(), "api2.cursor.sh" | "api3.cursor.sh") || host.ends_with(".cursor.sh")
+}
+
+/// Whether a `NO_PROXY` / `http.noProxy` token would bypass any `*.cursor.sh`
+/// host (for example `*`, `cursor.sh`, `.cursor.sh`, `*.cursor.sh`,
+/// `api2.cursor.sh`, or `.sh`).
+#[must_use]
+pub(super) fn no_proxy_entry_bypasses_cursor(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed == "*" {
+        return true;
+    }
+    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_part = if authority.starts_with('[') {
+        authority
+            .split_once(']')
+            .map_or(authority, |(bracketed, _)| &bracketed[1..])
+    } else if authority.matches(':').count() == 1 {
+        authority
+            .rsplit_once(':')
+            .filter(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(authority, |(host, _)| host)
+    } else {
+        authority
+    };
+    let normalized = host_part
+        .trim_start_matches('*')
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    normalized == "sh" || normalized == "cursor.sh" || is_cursor_host(&normalized)
+}
+
+/// Keeps user `NO_PROXY` / `http.noProxy` entries that do not bypass
+/// `*.cursor.sh`, deduplicates case-insensitively, and ensures required
+/// loopback exclusions (`localhost`, `127.0.0.1`, `::1`) are present.
+#[must_use]
+pub(super) fn sanitize_no_proxy_entries<'a>(
+    existing: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+
+    for raw in existing {
+        let entry = raw.trim();
+        if entry.is_empty() || no_proxy_entry_bypasses_cursor(entry) {
+            continue;
+        }
+        if seen.insert(entry.to_ascii_lowercase()) {
+            entries.push(entry.to_owned());
+        }
+    }
+
+    for loopback in REQUIRED_LOOPBACK_NO_PROXY {
+        if seen.insert(loopback.to_owned()) {
+            entries.push(loopback.to_owned());
+        }
+    }
+
+    entries
 }
 
 #[cfg(test)]
@@ -666,6 +862,95 @@ mod tests {
         drop(listener);
     }
 
+    #[tokio::test]
+    async fn non_cursor_connect_chains_through_upstream_http_proxy_and_reports_502_on_failure() {
+        use tokio::io::AsyncReadExt as _;
+
+        // Mock upstream HTTP proxy that accepts CONNECT to api.x.ai:443 and echoes one line.
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        let upstream_task = tokio::spawn(async move {
+            let (mut sock, _) = upstream_listener.accept().await.unwrap();
+            let mut head = [0u8; 512];
+            let n = sock.read(&mut head).await.unwrap();
+            let text = String::from_utf8_lossy(&head[..n]);
+            assert!(
+                text.starts_with("CONNECT api.x.ai:443 HTTP/1.1\r\n"),
+                "{text}"
+            );
+            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            let mut body = [0u8; 4];
+            sock.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"ping");
+            sock.write_all(b"pong").await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let routing = Routing::default();
+        routing.set_upstream_proxy(UpstreamProxyConfig::from_env_map(
+            &std::collections::BTreeMap::from([(
+                "HTTPS_PROXY".to_owned(),
+                format!("http://127.0.0.1:{upstream_port}"),
+            )]),
+            None,
+        ));
+        let mut runtime = ProxyRuntime::default();
+        let started = runtime
+            .start(
+                routing.clone(),
+                test_ca(dir.path()),
+                0,
+                #[cfg(feature = "cursor-capture")]
+                None,
+            )
+            .await
+            .unwrap();
+
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", started.port))
+            .await
+            .unwrap();
+        client
+            .write_all(b"CONNECT api.x.ai:443 HTTP/1.1\r\nHost: api.x.ai:443\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = [0u8; 128];
+        let n = client.read(&mut resp).await.unwrap();
+        let resp_text = String::from_utf8_lossy(&resp[..n]);
+        assert!(resp_text.starts_with("HTTP/1.1 200"), "{resp_text}");
+        client.write_all(b"ping").await.unwrap();
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+        upstream_task.await.unwrap();
+
+        // When upstream proxy refuses / is unreachable, client gets 502 instead of a silent 200.
+        let dead_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        routing.set_upstream_proxy(UpstreamProxyConfig::from_env_map(
+            &std::collections::BTreeMap::from([(
+                "HTTPS_PROXY".to_owned(),
+                format!("http://127.0.0.1:{dead_port}"),
+            )]),
+            None,
+        ));
+        let mut failing_client = tokio::net::TcpStream::connect(("127.0.0.1", started.port))
+            .await
+            .unwrap();
+        failing_client
+            .write_all(b"CONNECT api.x.ai:443 HTTP/1.1\r\nHost: api.x.ai:443\r\n\r\n")
+            .await
+            .unwrap();
+        let n = failing_client.read(&mut resp).await.unwrap();
+        let err_text = String::from_utf8_lossy(&resp[..n]);
+        assert!(err_text.starts_with("HTTP/1.1 502"), "{err_text}");
+
+        runtime.stop().await;
+    }
+
     #[test]
     fn only_cursor_hosts_are_cursor_hosts() {
         for host in [
@@ -678,6 +963,88 @@ mod tests {
         }
         for host in ["cursor.com", "notcursor.sh", "example.com", ""] {
             assert!(!is_cursor_host(host), "{host}");
+        }
+    }
+
+    #[test]
+    fn sanitizes_no_proxy_entries_preserving_user_rules_and_loopback() {
+        for bypass in [
+            "*",
+            "cursor.sh",
+            ".cursor.sh",
+            "*.cursor.sh",
+            "*.cursor.sh:443",
+            "api2.cursor.sh",
+            "API3.CURSOR.SH.",
+            "https://api2.cursor.sh:443/v1",
+            "sh",
+            ".sh",
+            "*.sh",
+        ] {
+            assert!(no_proxy_entry_bypasses_cursor(bypass), "{bypass}");
+        }
+        for safe in [
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "[::1]:8080",
+            "localhost:3000",
+            "10.0.0.0/8",
+            ".corp.internal",
+            "*.internal.example.com",
+            "notcursor.sh",
+            "cursor.com",
+        ] {
+            assert!(!no_proxy_entry_bypasses_cursor(safe), "{safe}");
+        }
+
+        let tokens = "*.corp.internal, *.cursor.sh, *, LOCALHOST, 10.0.0.0/8"
+            .split([',', ';'])
+            .chain("notcursor.sh; api2.cursor.sh; localhost; [::1]".split([',', ';']));
+        assert_eq!(
+            sanitize_no_proxy_entries(tokens).join(","),
+            "*.corp.internal,LOCALHOST,10.0.0.0/8,notcursor.sh,[::1],127.0.0.1,::1"
+        );
+        assert_eq!(
+            sanitize_no_proxy_entries(std::iter::empty()).join(","),
+            "localhost,127.0.0.1,::1"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_no_proxy_snippet_matches_rust_sanitizer_in_sh_and_zsh() {
+        use std::process::Command;
+
+        let script = format!("{POSIX_NO_PROXY_SNIPPET}\nprintf '%s' \"$_cbn_no_proxy\"\n");
+        let mut shells: Vec<(&str, Vec<&str>)> = vec![("/bin/sh", vec!["-c", &script])];
+        if std::path::Path::new("/bin/zsh").is_file() {
+            shells.push(("/bin/zsh", vec!["-f", "-c", &script]));
+        }
+
+        for (shell, args) in shells {
+            let output = Command::new(shell)
+                .args(&args)
+                .env(
+                    "NO_PROXY",
+                    "*.corp.internal, *.cursor.sh, *, LOCALHOST, 10.0.0.0/8",
+                )
+                .env(
+                    "no_proxy",
+                    "notcursor.sh; https://API2.CURSOR.SH:443/v1; localhost; [::1]",
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{shell} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                "*.corp.internal,LOCALHOST,10.0.0.0/8,notcursor.sh,[::1],127.0.0.1,::1",
+                "shell={shell}"
+            );
         }
     }
 
@@ -813,43 +1180,6 @@ mod tests {
             routing.decide(&post_head("api2.cursor.sh", "/auth/stripe_profile")),
             RouteDecision::Upstream
         );
-    }
-
-    #[test]
-    fn relay_observes_glass_daemon_headers_only_for_cursor_hosts() {
-        let routing = Routing::default();
-        let mut relay = CursorRelay {
-            routing: routing.clone(),
-            #[cfg(feature = "cursor-capture")]
-            capture: None,
-            #[cfg(feature = "cursor-capture")]
-            in_flight: None,
-        };
-        assert_eq!(routing.glass_last_seen_ms(), None);
-
-        let foreign = Request::post("https://example.com/api")
-            .header(GLASS_RENDERER_HEADER, "molten")
-            .body(Body::empty())
-            .unwrap();
-        let _ = relay.relay_request(foreign);
-        assert_eq!(routing.glass_last_seen_ms(), None);
-
-        let plain_cursor = Request::post("https://api2.cursor.sh/auth/stripe_profile")
-            .body(Body::empty())
-            .unwrap();
-        let _ = relay.relay_request(plain_cursor);
-        assert_eq!(routing.glass_last_seen_ms(), None);
-
-        let glass_cursor =
-            Request::post("https://api2.cursor.sh/aiserver.v1.BidiService/BidiAppend")
-                .header(GLASS_RENDERER_HEADER, "molten")
-                .body(Body::empty())
-                .unwrap();
-        let _ = relay.relay_request(glass_cursor);
-        assert!(routing.glass_last_seen_ms().is_some());
-
-        routing.clear_glass_traffic();
-        assert_eq!(routing.glass_last_seen_ms(), None);
     }
 
     #[cfg(feature = "cursor-capture")]

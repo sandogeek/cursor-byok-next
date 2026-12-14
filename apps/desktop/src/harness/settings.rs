@@ -6,9 +6,10 @@
 
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Error, Result};
+use super::{Error, Result, proxy};
 
 const NO_PROXY_KEY: &str = "http.noProxy";
 /// The exact values takeover writes. A proxy is "managed" only when all of them
@@ -27,6 +28,19 @@ const MANAGED_KEYS: [&str; 5] = [
     SYSTEM_CERTS_KEY,
 ];
 const PROXY_SUPPORT_ON: &str = "on";
+
+/// Snapshot of Cursor's `http.noProxy` taken before takeover modified it,
+/// paired with the exact entries takeover wrote so cleanup only restores when
+/// the user did not edit `http.noProxy` in the meantime.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoProxyBackup {
+    /// Original JSON value of `http.noProxy`, or `None` when the key was absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<Value>,
+    /// Sanitized `http.noProxy` entries written by takeover.
+    pub written: Vec<String>,
+}
 
 /// Cursor's user settings file, edited in place.
 #[derive(Debug)]
@@ -86,15 +100,18 @@ impl SettingsStore {
         Self { path }
     }
 
-    /// Writes every managed key, and drops `http.noProxy` so no exclusion can
-    /// bypass the proxy.
+    /// Writes every managed key and sanitizes `http.noProxy` so user non-Cursor
+    /// exclusions and loopback hosts bypass the proxy while `*.cursor.sh`
+    /// cannot.
     ///
     /// # Errors
     ///
     /// Fails when the existing file cannot be parsed or the new one written.
-    pub fn write_proxy_settings(&self, proxy_url: &str) -> Result<()> {
+    pub fn write_proxy_settings(&self, proxy_url: &str) -> Result<NoProxyBackup> {
         let mut settings = self.read()?;
-        settings.remove(NO_PROXY_KEY);
+        let original = settings.get(NO_PROXY_KEY).cloned();
+        let written = sanitize_settings_no_proxy(original.as_ref());
+        settings.insert(NO_PROXY_KEY.to_owned(), no_proxy_json_value(&written));
         let url = Value::String(proxy_url.to_owned());
         settings.insert(PROXY_KEY.to_owned(), url.clone());
         settings.insert(KERBEROS_KEY.to_owned(), url);
@@ -104,23 +121,43 @@ impl SettingsStore {
         );
         settings.insert(DISABLE_HTTP2_KEY.to_owned(), Value::Bool(true));
         settings.insert(SYSTEM_CERTS_KEY.to_owned(), Value::Bool(true));
-        self.write(&settings)
+        self.write(&settings)?;
+        Ok(NoProxyBackup { original, written })
     }
 
     /// Removes the managed keys, but only when all of them still match
     /// `proxy_url`. Returns whether anything was removed. A loopback proxy
     /// belonging to another tool is not a managed signature, so it survives.
     ///
+    /// Restores pre-takeover `http.noProxy` when a backup is provided and the
+    /// user did not edit `http.noProxy` during takeover.
+    ///
     /// # Errors
     ///
     /// Fails when the file cannot be parsed or rewritten.
-    pub fn clear_proxy_settings(&self, proxy_url: &str) -> Result<bool> {
+    pub fn clear_proxy_settings(
+        &self,
+        proxy_url: &str,
+        no_proxy_backup: Option<&NoProxyBackup>,
+    ) -> Result<bool> {
         let mut settings = self.read()?;
         if !matches_managed_proxy(&settings, proxy_url) {
             return Ok(false);
         }
         for key in MANAGED_KEYS {
             settings.remove(key);
+        }
+        if let Some(backup) = no_proxy_backup
+            && settings.get(NO_PROXY_KEY) == Some(&no_proxy_json_value(&backup.written))
+        {
+            match &backup.original {
+                Some(original) => {
+                    settings.insert(NO_PROXY_KEY.to_owned(), original.clone());
+                }
+                None => {
+                    settings.remove(NO_PROXY_KEY);
+                }
+            }
         }
         self.write(&settings)?;
         Ok(true)
@@ -182,6 +219,20 @@ impl SettingsStore {
     }
 }
 
+fn sanitize_settings_no_proxy(existing: Option<&Value>) -> Vec<String> {
+    match existing {
+        Some(Value::Array(items)) => {
+            proxy::sanitize_no_proxy_entries(items.iter().filter_map(Value::as_str))
+        }
+        Some(Value::String(raw)) => proxy::sanitize_no_proxy_entries(raw.split([',', ';'])),
+        _ => proxy::sanitize_no_proxy_entries(std::iter::empty()),
+    }
+}
+
+fn no_proxy_json_value(entries: &[String]) -> Value {
+    Value::Array(entries.iter().cloned().map(Value::String).collect())
+}
+
 /// Whether `settings` hold the exact managed signature for `proxy_url`.
 fn matches_managed_proxy(settings: &BTreeMap<String, Value>, proxy_url: &str) -> bool {
     let loopback = loopback_host(proxy_url)
@@ -223,15 +274,15 @@ mod tests {
     }
 
     #[test]
-    fn writes_every_managed_key_and_removes_no_proxy() {
+    fn writes_every_managed_key_sanitizes_no_proxy_and_restores_on_clear() {
         let dir = tempfile::tempdir().unwrap();
         let settings = store(&dir);
         write_raw(
             &settings,
-            r#"{ "editor.fontSize": 14, "http.noProxy": "*.cursor.sh" }"#,
+            r#"{ "editor.fontSize": 14, "http.noProxy": "*.corp.internal, *.cursor.sh, *, localhost" }"#,
         );
 
-        settings
+        let backup = settings
             .write_proxy_settings("http://127.0.0.1:41000")
             .unwrap();
 
@@ -243,29 +294,89 @@ mod tests {
         );
         let written = settings.read().unwrap();
         assert_eq!(written.get("editor.fontSize"), Some(&Value::from(14)));
-        assert_eq!(written.get(NO_PROXY_KEY), None);
+        assert_eq!(
+            written.get(NO_PROXY_KEY),
+            Some(&serde_json::json!([
+                "*.corp.internal",
+                "localhost",
+                "127.0.0.1",
+                "::1"
+            ]))
+        );
+        assert_eq!(
+            backup.original,
+            Some(Value::from("*.corp.internal, *.cursor.sh, *, localhost"))
+        );
+
+        assert!(
+            settings
+                .clear_proxy_settings("http://127.0.0.1:41000", Some(&backup))
+                .unwrap()
+        );
+        let restored = settings.read().unwrap();
+        assert_eq!(restored.get("editor.fontSize"), Some(&Value::from(14)));
+        assert_eq!(
+            restored.get(NO_PROXY_KEY),
+            Some(&Value::from("*.corp.internal, *.cursor.sh, *, localhost"))
+        );
     }
 
     #[test]
-    fn clearing_keeps_unmanaged_keys() {
+    fn clearing_restores_absent_no_proxy_and_preserves_user_edits() {
         let dir = tempfile::tempdir().unwrap();
         let settings = store(&dir);
-        settings
+        let backup = settings
             .write_proxy_settings("http://127.0.0.1:41000")
             .unwrap();
-        let before = settings.read().unwrap().len();
+        assert_eq!(backup.original, None);
+        assert_eq!(
+            settings.read().unwrap().get(NO_PROXY_KEY),
+            Some(&serde_json::json!(["localhost", "127.0.0.1", "::1"]))
+        );
 
-        settings
-            .clear_proxy_settings("http://127.0.0.1:41000")
-            .unwrap();
-
-        let after = settings.read().unwrap();
-        assert_eq!(after.len(), before - MANAGED_KEYS.len());
+        assert!(
+            settings
+                .clear_proxy_settings("http://127.0.0.1:41000", Some(&backup))
+                .unwrap()
+        );
+        assert!(settings.read().unwrap().is_empty());
         assert!(
             !settings
                 .managed_state(Some("http://127.0.0.1:41000"))
                 .unwrap()
                 .is_applied()
+        );
+
+        // User edits `http.noProxy` while takeover is active: disabling must
+        // keep their edited exclusions instead of overwriting them.
+        let array_backup = {
+            write_raw(
+                &settings,
+                r#"{ "http.noProxy": ["*.corp.local", "api2.cursor.sh"] }"#,
+            );
+            settings
+                .write_proxy_settings("http://127.0.0.1:41000")
+                .unwrap()
+        };
+        let mut edited = settings.read().unwrap();
+        edited.insert(
+            NO_PROXY_KEY.to_owned(),
+            serde_json::json!(["*.corp.local", "my-dev.local", "localhost"]),
+        );
+        settings.write(&edited).unwrap();
+
+        assert!(
+            settings
+                .clear_proxy_settings("http://127.0.0.1:41000", Some(&array_backup))
+                .unwrap()
+        );
+        assert_eq!(
+            settings.read().unwrap().get(NO_PROXY_KEY),
+            Some(&serde_json::json!([
+                "*.corp.local",
+                "my-dev.local",
+                "localhost"
+            ]))
         );
     }
 
@@ -284,7 +395,7 @@ mod tests {
         );
         assert!(
             settings
-                .clear_proxy_settings("http://127.0.0.1:41000")
+                .clear_proxy_settings("http://127.0.0.1:41000", None)
                 .unwrap()
         );
         assert!(settings.read().unwrap().is_empty());
@@ -297,7 +408,7 @@ mod tests {
         );
         assert!(
             !settings
-                .clear_proxy_settings("http://127.0.0.1:41000")
+                .clear_proxy_settings("http://127.0.0.1:41000", None)
                 .unwrap()
         );
         assert_eq!(settings.read().unwrap().len(), 4);
@@ -305,7 +416,7 @@ mod tests {
         write_raw(&settings, r#"{ "http.proxy": "http://127.0.0.1:41000" }"#);
         assert!(
             !settings
-                .clear_proxy_settings("http://127.0.0.1:41000")
+                .clear_proxy_settings("http://127.0.0.1:41000", None)
                 .unwrap()
         );
         settings
@@ -313,7 +424,7 @@ mod tests {
             .unwrap();
         assert!(
             !settings
-                .clear_proxy_settings("http://127.0.0.1:41001")
+                .clear_proxy_settings("http://127.0.0.1:41001", None)
                 .unwrap()
         );
         assert!(

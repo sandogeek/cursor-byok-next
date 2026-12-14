@@ -148,9 +148,39 @@ impl Drop for Certificate {
 #[cfg(target_os = "windows")]
 const ENVIRONMENT_SUBKEY: *const u16 = windows_sys::w!("Environment");
 #[cfg(target_os = "windows")]
+const INTERNET_SETTINGS_SUBKEY: *const u16 =
+    windows_sys::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+#[cfg(target_os = "windows")]
 const ENVIRONMENT_PARAM: *const u16 = windows_sys::w!("Environment");
 #[cfg(target_os = "windows")]
 const WM_SETTINGCHANGE_TIMEOUT_MS: u32 = 5_000;
+
+/// Raw WinINET proxy fields read from `HKCU\...\Internet Settings`.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct WindowsInternetProxy {
+    pub(super) server: Option<String>,
+    pub(super) override_list: Option<String>,
+}
+
+/// Reads the active Windows WinINET user proxy settings when `ProxyEnable` is
+/// non-zero. Returns `None` when disabled or unreadable.
+#[cfg(target_os = "windows")]
+pub(super) fn read_windows_system_proxy() -> Option<WindowsInternetProxy> {
+    let key = RegKey::open_read_subkey(
+        INTERNET_SETTINGS_SUBKEY,
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+    )
+    .ok()
+    .flatten()?;
+    if key.get_u32("ProxyEnable").ok().flatten().unwrap_or(0) == 0 {
+        return None;
+    }
+    Some(WindowsInternetProxy {
+        server: key.get_string("ProxyServer").ok().flatten(),
+        override_list: key.get_string("ProxyOverride").ok().flatten(),
+    })
+}
 
 /// Whether the Windows user `Path` in `HKCU\Environment` already contains `entry`.
 #[cfg(target_os = "windows")]
@@ -233,26 +263,23 @@ struct RegKey(windows_sys::Win32::System::Registry::HKEY);
 #[cfg(target_os = "windows")]
 impl RegKey {
     fn open_read() -> Result<Option<Self>> {
+        Self::open_read_subkey(ENVIRONMENT_SUBKEY, "HKCU\\Environment")
+    }
+
+    fn open_read_subkey(subkey: *const u16, label: &str) -> Result<Option<Self>> {
         use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
         use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_READ, RegOpenKeyExW};
 
         let mut handle = ptr::null_mut();
-        // SAFETY: `HKEY_CURRENT_USER` and `ENVIRONMENT_SUBKEY` are valid static
-        // inputs and `handle` receives the opened `HKCU\Environment` key.
-        let status = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                ENVIRONMENT_SUBKEY,
-                0,
-                KEY_READ,
-                &raw mut handle,
-            )
-        };
+        // SAFETY: `HKEY_CURRENT_USER` and `subkey` are valid static null-terminated
+        // UTF-16 inputs and `handle` receives the opened registry key.
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &raw mut handle) };
         if status == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
         if status != ERROR_SUCCESS {
-            return Err(win32_reg_error("open", "HKCU\\Environment", status));
+            return Err(win32_reg_error("open", label, status));
         }
         Ok(Some(Self(handle)))
     }
@@ -283,6 +310,36 @@ impl RegKey {
             return Err(win32_reg_error("create", "HKCU\\Environment", status));
         }
         Ok(Self(handle))
+    }
+
+    fn get_u32(&self, name: &str) -> Result<Option<u32>> {
+        use windows_sys::Win32::Foundation::{
+            ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE,
+        };
+        use windows_sys::Win32::System::Registry::{RRF_RT_REG_DWORD, RegGetValueW};
+
+        let wide_name = encode_wide(name);
+        let mut value: u32 = 0;
+        let mut byte_len =
+            u32::try_from(std::mem::size_of::<u32>()).expect("u32 byte size always fits in u32");
+        // SAFETY: `self.0` is an open registry key, `wide_name` is null-terminated
+        // UTF-16, and `value` has space for `byte_len` bytes of `REG_DWORD`.
+        let status = unsafe {
+            RegGetValueW(
+                self.0,
+                ptr::null(),
+                wide_name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                ptr::null_mut(),
+                (&raw mut value).cast(),
+                &raw mut byte_len,
+            )
+        };
+        match status {
+            ERROR_SUCCESS => Ok(Some(value)),
+            ERROR_FILE_NOT_FOUND | ERROR_UNSUPPORTED_TYPE => Ok(None),
+            other => Err(win32_reg_error("read", name, other)),
+        }
     }
 
     fn get_string(&self, name: &str) -> Result<Option<String>> {

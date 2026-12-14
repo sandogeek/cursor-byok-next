@@ -47,8 +47,6 @@ const baseTakeover = {
   initializeCa: () => host.call<HarnessState>("cursor.initializeCa"),
   setEnabled: (enabled: boolean) => host.call<HarnessState>("cursor.setEnabled", { enabled }),
   setPreferredPort: (port: number | null) => host.call<HarnessState>("cursor.setPreferredPort", { port }),
-  launchCursor: () => host.call<HarnessState>("cursor.launchCursor"),
-  setGlassShortcut: (enabled: boolean) => host.call<HarnessState>("cursor.setGlassShortcut", { enabled }),
   setGrokCliEnabled: (enabled: boolean) => host.call<HarnessState>("cursor.setGrokCliEnabled", { enabled }),
   setGrokCliSettings: (settings: HarnessState["grokCli"]["settings"]) =>
     host.call<HarnessState>("cursor.setGrokCliSettings", { settings }),

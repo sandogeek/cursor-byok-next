@@ -61,12 +61,9 @@ tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
-    "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Security_Cryptography",
-    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",
-    "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

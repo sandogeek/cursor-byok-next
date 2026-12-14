@@ -18,7 +18,7 @@ use nsh_core::prelude::JsObject;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::{Error, Result, account};
+use super::{Error, Result, account, proxy};
 
 /// Optional BYOK model overrides for Grok CLI daemon-route side-calls.
 ///
@@ -440,10 +440,13 @@ impl GrokCliStore {
         let ca = self.ca_cert_path();
         let token = account::local_token().unwrap_or_default();
         let extra = settings.env_overrides();
+        let loopback_no_proxy = proxy::REQUIRED_LOOPBACK_NO_PROXY.join(",");
         if matches!(self.target, PathTarget::WindowsUserPath) || cfg!(target_os = "windows") {
             let mut parts = vec![
                 format!("$env:HTTPS_PROXY={}", ps_quote_str(proxy)),
                 format!("$env:HTTP_PROXY={}", ps_quote_str(proxy)),
+                "$env:ALL_PROXY=$null".to_owned(),
+                format!("$env:NO_PROXY={}", ps_quote_str(&loopback_no_proxy)),
                 "$env:NODE_USE_ENV_PROXY='1'".to_owned(),
                 "$env:NODE_USE_SYSTEM_CA='1'".to_owned(),
                 format!("$env:NODE_EXTRA_CA_CERTS={}", ps_quote(&ca)),
@@ -457,8 +460,13 @@ impl GrokCliStore {
             parts.join("; ")
         } else {
             let mut parts = vec![
+                "env -u ALL_PROXY -u all_proxy".to_owned(),
                 format!("HTTPS_PROXY={}", posix_quote_str(proxy)),
                 format!("HTTP_PROXY={}", posix_quote_str(proxy)),
+                format!("https_proxy={}", posix_quote_str(proxy)),
+                format!("http_proxy={}", posix_quote_str(proxy)),
+                format!("NO_PROXY={}", posix_quote_str(&loopback_no_proxy)),
+                format!("no_proxy={}", posix_quote_str(&loopback_no_proxy)),
                 "NODE_USE_ENV_PROXY=1".to_owned(),
                 "NODE_USE_SYSTEM_CA=1".to_owned(),
                 format!("NODE_EXTRA_CA_CERTS={}", posix_quote(&ca)),
@@ -600,6 +608,11 @@ fn render_posix_launcher(data_dir: &Path, local_token: &str, settings: &GrokCliS
             "  if [ -z \"${{{key}:-}}\" ]; then export {key}={quoted}; fi"
         );
     }
+    let no_proxy_snippet = proxy::POSIX_NO_PROXY_SNIPPET
+        .lines()
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
         r#"#!/bin/sh
 # Managed by Cursor-BYOK-Next. Changes are overwritten when reinstalled.
@@ -624,10 +637,16 @@ if [ -f "$_cbn_state" ] && [ -f "$_cbn_ca" ]; then
 fi
 if [ -n "$_cbn_port" ]; then
   _cbn_proxy="http://127.0.0.1:$_cbn_port"
-{extra_exports}  if [ -z "${{CURSOR_AUTH_TOKEN:-}}" ] && [ -z "${{CURSOR_API_KEY:-}}" ]; then
+{no_proxy_snippet}
+{extra_exports}  unset ALL_PROXY all_proxy
+  if [ -z "${{CURSOR_AUTH_TOKEN:-}}" ] && [ -z "${{CURSOR_API_KEY:-}}" ]; then
     exec env \
       HTTPS_PROXY="$_cbn_proxy" \
       HTTP_PROXY="$_cbn_proxy" \
+      https_proxy="$_cbn_proxy" \
+      http_proxy="$_cbn_proxy" \
+      NO_PROXY="$_cbn_no_proxy" \
+      no_proxy="$_cbn_no_proxy" \
       NODE_USE_ENV_PROXY=1 \
       NODE_USE_SYSTEM_CA=1 \
       NODE_EXTRA_CA_CERTS="$_cbn_ca" \
@@ -638,6 +657,10 @@ if [ -n "$_cbn_port" ]; then
   exec env \
     HTTPS_PROXY="$_cbn_proxy" \
     HTTP_PROXY="$_cbn_proxy" \
+    https_proxy="$_cbn_proxy" \
+    http_proxy="$_cbn_proxy" \
+    NO_PROXY="$_cbn_no_proxy" \
+    no_proxy="$_cbn_no_proxy" \
     NODE_USE_ENV_PROXY=1 \
     NODE_USE_SYSTEM_CA=1 \
     NODE_EXTRA_CA_CERTS="$_cbn_ca" \
@@ -687,8 +710,10 @@ if exist \"%_cbn_state%\" if exist \"%_cbn_ca%\" (\r\n\
   )\r\n\
 )\r\n\
 if defined _cbn_port (\r\n\
+  call :_cbn_merge_no_proxy\r\n\
   set \"HTTPS_PROXY=http://127.0.0.1:%_cbn_port%\"\r\n\
   set \"HTTP_PROXY=http://127.0.0.1:%_cbn_port%\"\r\n\
+  set \"ALL_PROXY=\"\r\n\
   set \"NODE_USE_ENV_PROXY=1\"\r\n\
   set \"NODE_USE_SYSTEM_CA=1\"\r\n\
   set \"NODE_EXTRA_CA_CERTS=%_cbn_ca%\"\r\n\
@@ -699,7 +724,42 @@ if defined _cbn_port (\r\n\
   )\r\n\
 )\r\n\
 grok %*\r\n\
-exit /b %ERRORLEVEL%\r\n"
+exit /b %ERRORLEVEL%\r\n\
+\r\n\
+:_cbn_merge_no_proxy\r\n\
+setlocal EnableDelayedExpansion\r\n\
+set \"_cbn_out=\"\r\n\
+set \"_cbn_seen=,\"\r\n\
+set \"_cbn_rest=%NO_PROXY%,localhost,127.0.0.1,::1\"\r\n\
+:_cbn_np_loop\r\n\
+if not defined _cbn_rest goto :_cbn_np_done\r\n\
+for /f \"tokens=1* delims=,;\" %%A in (\"!_cbn_rest!\") do (\r\n\
+  set \"_cbn_item=%%~A\"\r\n\
+  set \"_cbn_rest=%%B\"\r\n\
+)\r\n\
+for /f \"tokens=* delims= \t\" %%A in (\"!_cbn_item!\") do set \"_cbn_item=%%A\"\r\n\
+if not defined _cbn_item goto :_cbn_np_loop\r\n\
+if \"!_cbn_item!\"==\"*\" goto :_cbn_np_loop\r\n\
+if /i \"!_cbn_item!\"==\"sh\" goto :_cbn_np_loop\r\n\
+if /i \"!_cbn_item!\"==\".sh\" goto :_cbn_np_loop\r\n\
+if /i \"!_cbn_item!\"==\"*.sh\" goto :_cbn_np_loop\r\n\
+if /i \"!_cbn_item!\"==\"cursor.sh\" goto :_cbn_np_loop\r\n\
+if /i \"!_cbn_item:~-10!\"==\".cursor.sh\" goto :_cbn_np_loop\r\n\
+if /i \"!_cbn_item:~-14!\"==\".cursor.sh:443\" goto :_cbn_np_loop\r\n\
+for /f \"delims=\" %%K in (\"!_cbn_item!\") do (\r\n\
+  if /i \"!_cbn_seen:,%%K,=!\"==\"!_cbn_seen!\" (\r\n\
+    set \"_cbn_seen=!_cbn_seen!%%K,\"\r\n\
+    if defined _cbn_out (\r\n\
+      set \"_cbn_out=!_cbn_out!,%%K\"\r\n\
+    ) else (\r\n\
+      set \"_cbn_out=%%K\"\r\n\
+    )\r\n\
+  )\r\n\
+)\r\n\
+goto :_cbn_np_loop\r\n\
+:_cbn_np_done\r\n\
+endlocal & set \"NO_PROXY=%_cbn_out%\"\r\n\
+exit /b 0\r\n"
     )
 }
 
@@ -816,6 +876,11 @@ mod tests {
         let launcher = fs::read_to_string(store.posix_launcher()).unwrap();
         assert!(launcher.starts_with("#!/bin/sh\n"));
         assert!(launcher.contains("GROK_HTTP_COMPATIBILITY=http1.1"));
+        assert!(launcher.contains("https_proxy=\"$_cbn_proxy\""));
+        assert!(launcher.contains("http_proxy=\"$_cbn_proxy\""));
+        assert!(launcher.contains("unset ALL_PROXY all_proxy"));
+        assert!(launcher.contains("NO_PROXY=\"$_cbn_no_proxy\""));
+        assert!(launcher.contains("localhost,127.0.0.1,::1"));
 
         // Reinstalling is idempotent and does not duplicate the managed block.
         store
@@ -844,7 +909,10 @@ mod tests {
         assert!(cmd.contains("setlocal EnableExtensions"));
         assert!(cmd.contains(r#"set "_cbn_dir=C:\Users\demo\.cursor-byok-next""#));
         assert!(cmd.contains(r#"set "GROK_HTTP_COMPATIBILITY=http1.1""#));
+        assert!(cmd.contains(r#"set "ALL_PROXY=""#));
         assert!(cmd.contains(r#"set "CURSOR_AUTH_TOKEN=demo-token""#));
+        assert!(cmd.contains("call :_cbn_merge_no_proxy"));
+        assert!(cmd.contains("localhost,127.0.0.1,::1"));
         assert!(cmd.contains("grok %*"));
     }
 
@@ -991,5 +1059,77 @@ mod tests {
             r#"if not defined GROK_SESSION_SUMMARY_MODEL set "GROK_SESSION_SUMMARY_MODEL=custom:acme/fast-summary""#
         ));
         assert!(!cmd.contains("GROK_TITLE_REFRESH"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_launcher_overrides_lowercase_proxies_and_unsets_all_proxy() {
+        use std::process::Command;
+
+        let dir = tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(data_dir.join("ca")).unwrap();
+        fs::write(data_dir.join("ca").join("ca.crt"), "stub-ca").unwrap();
+        fs::write(
+            data_dir.join("harness.json"),
+            r#"{"enabled": true, "proxyPort": 61234}"#,
+        )
+        .unwrap();
+
+        let fake_bin = dir.path().join("fake-bin");
+        fs::create_dir_all(&fake_bin).unwrap();
+        let fake_grok = fake_bin.join("grok");
+        fs::write(
+            &fake_grok,
+            "#!/bin/sh\nprintf 'HTTPS_PROXY=%s\\nhttps_proxy=%s\\nHTTP_PROXY=%s\\nhttp_proxy=%s\\nALL_PROXY=%s\\nall_proxy=%s\\nNO_PROXY=%s\\nno_proxy=%s\\n' \
+\"${HTTPS_PROXY-<unset>}\" \"${https_proxy-<unset>}\" \"${HTTP_PROXY-<unset>}\" \"${http_proxy-<unset>}\" \
+\"${ALL_PROXY-<unset>}\" \"${all_proxy-<unset>}\" \"${NO_PROXY-<unset>}\" \"${no_proxy-<unset>}\"\n",
+        )
+        .unwrap();
+        set_executable(&fake_grok).unwrap();
+
+        let store = GrokCliStore::at(
+            data_dir,
+            Some(dir.path().join(".zshrc")),
+            dir.path().join("config.toml"),
+        );
+        store
+            .set_installed(super::super::TakeoverIntent::Enabled)
+            .unwrap();
+
+        let path_env = format!(
+            "{}:{}",
+            fake_bin.display(),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned())
+        );
+        let output = Command::new(store.posix_launcher())
+            .env("PATH", path_env)
+            .env("HTTPS_PROXY", "http://127.0.0.1:7890")
+            .env("https_proxy", "http://127.0.0.1:7890")
+            .env("HTTP_PROXY", "http://127.0.0.1:7890")
+            .env("http_proxy", "http://127.0.0.1:7890")
+            .env("ALL_PROXY", "socks5://127.0.0.1:7890")
+            .env("all_proxy", "socks5://127.0.0.1:7890")
+            .env("NO_PROXY", "*.corp.internal,*.cursor.sh,*")
+            .env("no_proxy", "api2.cursor.sh")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "grokk failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            stdout,
+            "HTTPS_PROXY=http://127.0.0.1:61234\n\
+https_proxy=http://127.0.0.1:61234\n\
+HTTP_PROXY=http://127.0.0.1:61234\n\
+http_proxy=http://127.0.0.1:61234\n\
+ALL_PROXY=<unset>\n\
+all_proxy=<unset>\n\
+NO_PROXY=*.corp.internal,localhost,127.0.0.1,::1\n\
+no_proxy=*.corp.internal,localhost,127.0.0.1,::1\n"
+        );
     }
 }

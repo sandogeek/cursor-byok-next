@@ -17,8 +17,6 @@ export interface CursorTakeover {
   initializeCa(): Promise<HarnessState>;
   setEnabled(enabled: boolean): Promise<HarnessState>;
   setPreferredPort(port: number | null): Promise<HarnessState>;
-  launchCursor(): Promise<HarnessState>;
-  setGlassShortcut(enabled: boolean): Promise<HarnessState>;
   setGrokCliEnabled(enabled: boolean): Promise<HarnessState>;
   setGrokCliSettings(settings: GrokCliSettings): Promise<HarnessState>;
 }
@@ -29,14 +27,6 @@ export const initialHarnessState: HarnessState = {
   integration: "disabled",
   settingsApplied: false,
   preferredProxyPort: null,
-  glass: {
-    health: "disabled",
-    daemonRunning: false,
-    launchedWithProxy: false,
-    cursorInstalled: false,
-    shortcutSupported: false,
-    shortcutInstalled: false,
-  },
   dataDir: "",
   grokCli: {
     supported: false,
@@ -89,8 +79,6 @@ export interface TakeoverController {
   initialize(): Promise<void>;
   requestToggle(checked: boolean): void;
   confirmDisable(): void;
-  launchCursor(): void;
-  toggleGlassShortcut(checked: boolean): void;
   toggleGrokCli(checked: boolean): void;
   openDetail(): void;
   closeDialog(): void;
@@ -178,14 +166,6 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
     void perform(() => takeover.setEnabled(false));
   };
 
-  const launchCursor = () => {
-    void perform(() => takeover.launchCursor());
-  };
-
-  const toggleGlassShortcut = (checked: boolean) => {
-    void perform(() => takeover.setGlassShortcut(checked));
-  };
-
   const toggleGrokCli = (checked: boolean) => {
     void perform(() => takeover.setGrokCliEnabled(checked));
   };
@@ -256,8 +236,6 @@ export function createTakeoverController(takeover: CursorTakeover): TakeoverCont
     initialize,
     requestToggle,
     confirmDisable,
-    launchCursor,
-    toggleGlassShortcut,
     toggleGrokCli,
     openDetail,
     closeDialog,
@@ -472,29 +450,6 @@ const TAKEOVER_DOCK_ORIGIN: DialogOrigin = {
   scaleY: 0.24,
 };
 
-function glassStatusLabel(health: HarnessState["glass"]["health"]) {
-  if (health === "proxied") return t("takeover.glass.status.proxied");
-  if (health === "ready") return t("takeover.glass.status.ready");
-  if (health === "untracked") return t("takeover.glass.status.untracked");
-  return t("takeover.glass.status.disabled");
-}
-
-function glassStatusTone(health: HarnessState["glass"]["health"]): "neutral" | "success" | "warning" {
-  if (health === "proxied") return "success";
-  if (health === "untracked") return "warning";
-  return "neutral";
-}
-
-function glassBody(glass: HarnessState["glass"]) {
-  if (!glass.cursorInstalled) return t("takeover.glass.body.notInstalled");
-  if (glass.health === "proxied") return t("takeover.glass.body.proxied");
-  if (glass.health === "ready") return t("takeover.glass.body.ready");
-  if (glass.health === "untracked") {
-    return t("takeover.glass.body.untracked", { pid: String(glass.daemonPid ?? "?") });
-  }
-  return t("takeover.glass.body.disabled");
-}
-
 export function TakeoverDialog(props: {
   origin?: DialogOrigin | null;
   onOpenSettings: () => void;
@@ -562,67 +517,6 @@ export function TakeoverDialog(props: {
               </If>
               <If when={!c.enabled() && !c.degraded()}>
                 <Text class="text-xs text-muted-foreground">{t("takeover.ready.body.disabled")}</Text>
-              </If>
-            </Surface>
-
-            <Surface class="gap-2.5 px-3 py-2.5">
-              <View class="flex-row items-center justify-between gap-3">
-                <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                  <Text class="text-sm font-medium text-card-foreground">{t("takeover.glass.title")}</Text>
-                  <StatusBadge
-                    label={glassStatusLabel(c.current().glass.health)}
-                    tone={glassStatusTone(c.current().glass.health)}
-                  />
-                </View>
-                <Button
-                  testID="takeover-glass-launch"
-                  label={
-                    c.current().glass.daemonRunning
-                      ? t("takeover.glass.relaunch")
-                      : t("takeover.glass.launch")
-                  }
-                  variant={c.current().glass.health === "untracked" ? "primary" : "secondary"}
-                  size="sm"
-                  loading={c.busy()}
-                  disabled={!c.enabled() || !c.current().glass.cursorInstalled || c.loading()}
-                  onPress={c.launchCursor}
-                />
-              </View>
-              <Text
-                class={`text-xs leading-relaxed ${
-                  c.current().glass.health === "untracked" ? "text-warning" : "text-muted-foreground"
-                }`}
-              >
-                {glassBody(c.current().glass)}
-              </Text>
-              <If when={c.current().glass.shortcutSupported}>
-                <View class="gap-1.5 border-t border-border/60 pt-2">
-                  <View class="flex-row items-center justify-between gap-3">
-                    <Text class="min-w-0 flex-1 text-xs font-medium text-card-foreground">
-                      {t("takeover.glass.shortcutTitle")}
-                    </Text>
-                    <Switch
-                      testID="takeover-glass-shortcut-switch"
-                      checked={c.current().glass.shortcutInstalled}
-                      label={
-                        c.current().glass.shortcutInstalled
-                          ? t("takeover.glass.shortcutUninstall")
-                          : t("takeover.glass.shortcutInstall")
-                      }
-                      disabled={
-                        c.busy()
-                        || c.loading()
-                        || (!c.current().glass.shortcutInstalled && !c.current().glass.cursorInstalled)
-                      }
-                      onChange={({ checked }) => c.toggleGlassShortcut(checked)}
-                    />
-                  </View>
-                  <Text class="text-xs leading-relaxed text-muted-foreground">
-                    {c.current().glass.shortcutInstalled
-                      ? t("takeover.glass.shortcutInstalled", { path: c.current().glass.shortcutPath ?? "" })
-                      : t("takeover.glass.shortcutUninstalled", { path: c.current().glass.shortcutPath ?? "" })}
-                  </Text>
-                </View>
               </If>
             </Surface>
 

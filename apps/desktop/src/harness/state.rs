@@ -9,7 +9,7 @@ use std::{fs, num::NonZeroU16, path::PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::Result;
+use super::{Result, settings::NoProxyBackup};
 
 /// The port the user asked takeover to bind.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,7 +72,7 @@ impl<'de> Deserialize<'de> for PortChoice {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessState {
     /// Whether the user turned takeover on.
@@ -84,6 +84,10 @@ pub struct HarnessState {
     /// survives a run that could not bind it.
     #[serde(default)]
     pub preferred_port: PortChoice,
+    /// Pre-takeover snapshot of Cursor's `http.noProxy` so disabling takeover
+    /// or cleaning stale settings can restore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_no_proxy: Option<NoProxyBackup>,
     /// Whether outbound Cursor API traffic should be recorded. Only present
     /// when the `cursor-capture` feature is compiled in; older files without
     /// the key load as `false`. The JSON key is `captureEnabled`.
@@ -145,11 +149,11 @@ impl HarnessStateStore {
     ///
     /// Fails when the directory cannot be created, the state cannot be
     /// serialized, or the file cannot be written.
-    pub fn save(&self, state: HarnessState) -> Result<()> {
+    pub fn save(&self, state: &HarnessState) -> Result<()> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut data = serde_json::to_vec_pretty(&state)?;
+        let mut data = serde_json::to_vec_pretty(state)?;
         data.push(b'\n');
         crate::storage::write(&self.path, &data)?;
         Ok(())
@@ -176,11 +180,20 @@ mod tests {
             enabled: true,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Fixed(NonZeroU16::new(41000).unwrap()),
+            saved_no_proxy: Some(NoProxyBackup {
+                original: Some(serde_json::json!(["*.corp.internal"])),
+                written: vec![
+                    "*.corp.internal".to_owned(),
+                    "localhost".to_owned(),
+                    "127.0.0.1".to_owned(),
+                    "::1".to_owned(),
+                ],
+            }),
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
 
-        store.save(state).unwrap();
+        store.save(&state).unwrap();
 
         assert_eq!(store.load(), state);
     }
@@ -193,16 +206,18 @@ mod tests {
             enabled: false,
             proxy_port: Some(41000),
             preferred_port: PortChoice::Unset,
+            saved_no_proxy: None,
             #[cfg(feature = "cursor-capture")]
             capture_enabled: false,
         };
 
-        store.save(state).unwrap();
+        store.save(&state).unwrap();
 
         assert_eq!(store.load(), state);
         let raw = std::fs::read_to_string(&store.path).unwrap();
         // An explicit null, not an omitted key: the choice is visible in the file.
         assert!(raw.contains("\"preferredPort\": null"), "{raw}");
+        assert!(!raw.contains("savedNoProxy"), "{raw}");
     }
 
     #[test]
@@ -217,6 +232,7 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                saved_no_proxy: None,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             }
@@ -263,10 +279,11 @@ mod tests {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: choice,
+                saved_no_proxy: None,
                 #[cfg(feature = "cursor-capture")]
                 capture_enabled: false,
             };
-            store.save(state).unwrap();
+            store.save(&state).unwrap();
             assert_eq!(store.load().preferred_port, choice, "{choice:?}");
         }
     }
@@ -291,10 +308,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = HarnessStateStore::at(dir.path().join("harness.json"));
         store
-            .save(HarnessState {
+            .save(&HarnessState {
                 enabled: true,
                 proxy_port: Some(41000),
                 preferred_port: PortChoice::Unset,
+                saved_no_proxy: None,
             })
             .unwrap();
         let raw = std::fs::read_to_string(&store.path).unwrap();
@@ -322,9 +340,10 @@ mod tests {
             enabled: false,
             proxy_port: None,
             preferred_port: PortChoice::Unset,
+            saved_no_proxy: None,
             capture_enabled: true,
         };
-        store.save(state).unwrap();
+        store.save(&state).unwrap();
         assert!(store.load().capture_enabled);
         let raw = std::fs::read_to_string(&store.path).unwrap();
         assert!(raw.contains("\"captureEnabled\": true"), "{raw}");
