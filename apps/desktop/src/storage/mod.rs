@@ -20,7 +20,7 @@ use std::{
 
 mod atomic;
 mod lock;
-pub(crate) use atomic::{write, write_with_mode};
+pub(crate) use atomic::{write, write_if_unchanged, write_with_mode};
 pub(crate) use lock::{FileLock, LockHolder, LockOutcome, describe_holder};
 
 const DIRECTORY_NAME: &str = ".cursor-byok-next";

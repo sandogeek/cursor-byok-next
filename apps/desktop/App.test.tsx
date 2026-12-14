@@ -26,6 +26,14 @@ const missing: HarnessState = {
   settingsApplied: false,
   preferredProxyPort: null,
   dataDir: "/Users/test/.cursor-byok-next",
+  agentsWindow: {
+    state: "disabled",
+    targetPaths: ["/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs"],
+    pendingAction: null,
+    manualCommand: null,
+    canRunInTerminal: false,
+    canOpenAppManagement: true,
+  },
   grokCli: {
     supported: true,
     installed: false,
@@ -261,6 +269,38 @@ function options(
           calls.push(`port:${port}`);
           current = { ...current, preferredProxyPort: port };
           return current;
+        },
+        "cursor.setAgentsWindowEnabled": ({ enabled: next }: { enabled: boolean }) => {
+          calls.push(next ? "agents-window-on" : "agents-window-off");
+          current = {
+            ...current,
+            agentsWindow: {
+              ...current.agentsWindow,
+              state: next ? "enabled" : "disabled",
+              pendingAction: null,
+              manualCommand: null,
+              canRunInTerminal: false,
+            },
+          };
+          return current;
+        },
+        "cursor.runAgentsWindowCommand": () => {
+          calls.push("agents-window-run");
+          const applied = current.agentsWindow.pendingAction === "apply";
+          current = {
+            ...current,
+            agentsWindow: {
+              ...current.agentsWindow,
+              state: applied ? "enabled" : "disabled",
+              pendingAction: null,
+              manualCommand: null,
+              canRunInTerminal: false,
+            },
+          };
+          return current;
+        },
+        "cursor.openAppManagementSettings": () => {
+          calls.push("agents-window-permissions");
         },
         "cursor.setGrokCliEnabled": ({ enabled: next }: { enabled: boolean }) => {
           calls.push(next ? "grok-cli-on" : "grok-cli-off");
@@ -910,10 +950,35 @@ test("关闭接管先确认，再调用真实状态边界", async () => {
   expect(app.texts()).toContain("本地 CA 已就绪");
 });
 
-test("代理与设置不一致时显示降级状态", async () => {
-  const app = await open("./test-fixtures/App.tsx", options({ ...ready, integration: "degraded", proxyUrl: "http://127.0.0.1:39831" }));
+test("降级时仍能从侧栏关闭正在运行的代理", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options({ ...enabled, integration: "degraded" }, calls));
   expect(app.texts()).toContain("Cursor · 状态异常");
-  expect(app.texts()).toContain("本地代理与 Cursor 配置不一致，请刷新状态或重新开启接管。");
+  expect(app.texts()).toContain("本地代理仍在运行，但接管未完全生效。可以刷新状态或关闭接管。");
+  await app.press("id:takeover-dock-switch");
+  expect(calls).toEqual([]);
+  expect(app.texts().some((text) => text.includes("Agents Window"))).toBe(true);
+  await app.press("关闭接管");
+  expect(calls).toEqual(["disable"]);
+});
+
+test("CA 失效不阻止从详情关闭代理", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options({ ...enabled, integration: "degraded", ca: "invalid" }, calls));
+  await app.press("id:takeover-dock-button");
+  await app.press("id:takeover-dialog-switch");
+  await app.press("关闭接管");
+  expect(calls).toEqual(["disable"]);
+});
+
+test("代理已停但文件恢复失败时，可以在没有 CA 的情况下重试清理", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options({ ...missing, integration: "degraded" }, calls));
+  await app.press("id:takeover-dock-button");
+  await app.press("重试清理");
+  expect(calls).toEqual([]);
+  await app.press("关闭接管");
+  expect(calls).toEqual(["disable"]);
 });
 
 test("侧栏接管状态卡跨页面可查看详情、复制代理并替换弹窗关闭接管", async () => {
@@ -933,6 +998,69 @@ test("侧栏接管状态卡跨页面可查看详情、复制代理并替换弹�
   await app.press("关闭接管");
   expect(calls).toContain("disable");
   expect(app.texts()).toContain("Cursor · 未接管");
+});
+
+test("Agents Window 接管在详情弹窗中有独立开关与状态，不触发主接管降级", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(enabled, calls));
+  expect(app.texts()).toContain("Cursor · 已接管");
+  await app.press("id:takeover-dock-button");
+  expect(app.texts()).toContain("Agents Window");
+  expect(app.texts()).toContain("未开启");
+  await app.press("id:takeover-agents-window-switch");
+  expect(calls).toContain("agents-window-on");
+  expect(app.texts()).toContain("已开启");
+  await app.press("id:takeover-agents-window-switch");
+  expect(calls).toContain("agents-window-off");
+  expect(app.texts()).toContain("未开启");
+});
+
+test("Agents Window 权限受限时在 macOS 引导 App 管理授权并支持重试与复制命令", async () => {
+  const calls: string[] = [];
+  const staged: HarnessState = {
+    ...enabled,
+    agentsWindow: {
+      state: "disabled",
+      targetPaths: ["/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs"],
+      pendingAction: "apply",
+      manualCommand: "sh '/Users/test/.cursor-byok-next/daemon-patch/apply.sh'",
+      canRunInTerminal: false,
+      canOpenAppManagement: true,
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", options(staged, calls));
+  expect(app.texts()).toContain("Cursor · 已接管");
+  await app.press("id:takeover-dock-button");
+  expect(app.texts()).toContain("等待应用");
+  expect(app.texts()).toContain("sh '/Users/test/.cursor-byok-next/daemon-patch/apply.sh'");
+  await app.press("id:takeover-agents-window-copy");
+  expect(calls).toContain("copy:sh '/Users/test/.cursor-byok-next/daemon-patch/apply.sh'");
+  await app.press("id:takeover-agents-window-permissions");
+  expect(calls).toContain("agents-window-permissions");
+  await app.press("id:takeover-agents-window-retry");
+  expect(calls).toContain("agents-window-on");
+  expect(app.texts()).toContain("已开启");
+});
+
+test("Agents Window 在 Windows/Linux 权限受限时支持直接授权执行", async () => {
+  const calls: string[] = [];
+  const staged: HarnessState = {
+    ...enabled,
+    platform: "windows",
+    agentsWindow: {
+      state: "disabled",
+      targetPaths: ["C:\\Program Files\\cursor\\resources\\app\\extensions\\cursor-agent-host\\dist\\agent-host-daemon\\dist\\bin\\daemon.cjs"],
+      pendingAction: "apply",
+      manualCommand: "powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\Users\\test\\.cursor-byok-next\\daemon-patch\\apply.ps1'",
+      canRunInTerminal: true,
+      canOpenAppManagement: false,
+    },
+  };
+  const app = await open("./test-fixtures/App.tsx", options(staged, calls));
+  await app.press("id:takeover-dock-button");
+  await app.press("id:takeover-agents-window-run");
+  expect(calls).toContain("agents-window-run");
+  expect(app.texts()).toContain("已开启");
 });
 
 test("接管详情与系统设置共享代理端口状态", async () => {

@@ -264,7 +264,7 @@ takeover:
     missing: 未初始化本地 CA
     untrusted: 等待信任本地 CA
     invalid: 本地 CA 无效
-    degraded: 配置不一致，点击修复
+    degraded: 接管异常，查看详情
     error: 无法读取状态
   banner:
     missing: 配置好的供应商暂无法接入 Cursor，请先初始化本地 CA。
@@ -290,7 +290,9 @@ takeover:
     body:
       enabled: Cursor 正在通过本地代理连接。
       disabled: 开启接管后，Cursor 才会使用本地代理。
-      degraded: 本地代理与 Cursor 配置不一致，请刷新状态或重新开启接管。
+      degraded: 本地代理仍在运行，但接管未完全生效。可以刷新状态或关闭接管。
+      cleanup: 本地代理未运行。请检查文件权限，然后重试清理接管配置。
+    retryCleanup: 重试清理
   dialog:
     detail:
       title: Cursor 接管
@@ -304,7 +306,7 @@ takeover:
       changePort: 前往设置
     disable:
       title: 关闭接管 Cursor？
-      body: 关闭后将移除本应用写入的 Cursor 本地代理配置，其他代理设置不受影响。
+      body: 仅移除本应用的代理配置，不会结束后台任务。若正在使用 Agents Window，请先完成任务，关闭接管后重启 Cursor，以免后台进程继续连接已停止的代理。
       confirm: 关闭接管
     ca:
       title: 安装本地 CA
@@ -312,6 +314,39 @@ takeover:
       confirm: 复制命令
       hint: 将下方命令粘贴到终端执行，然后回到此页刷新状态。
       copied: 命令已复制
+  agentsWindow:
+    title: Agents Window
+    status:
+      enabled: 已开启
+      disabled: 未开启
+      outdated: 需更新
+      notFound: 未检测到
+      unreadable: 无法读取
+      pendingApply: 等待应用
+      pendingRestore: 等待还原
+    switch:
+      enable: 开启 Agents Window 接管
+      disable: 关闭 Agents Window 接管
+    update: 更新钩子
+    body:
+      notFound: 未在常见安装路径检测到 Cursor 的 daemon.cjs。
+      disabled: 为 Agents Window 后台进程（daemon.cjs）注入代理钩子；主接管关闭时自动不生效，不影响主接管状态。
+      enabledActive: 已应用 Agents Window 代理钩子。若后台进程已在运行，请重启 Cursor 使其生效。
+      enabledIdle: 已应用 Agents Window 代理钩子，开启上方「Cursor 接管」后生效。
+      outdated: 检测到 Cursor 更新或数据目录变更，需要重新应用代理钩子。
+      unreadable: 无法读取 Cursor 的 daemon.cjs，请检查文件权限。
+    pending:
+      applyHint: 无法直接修改 Cursor 安装目录内的 daemon.cjs（需要管理员权限）。已准备好带 SHA-256 校验的应用脚本，可授权执行或复制命令运行，完成后刷新状态。
+      restoreHint: 无法直接还原 Cursor 安装目录内的 daemon.cjs（需要管理员权限）。已准备好带 SHA-256 校验的还原脚本，可授权执行或复制命令运行，完成后刷新状态。
+      applyHintMac: macOS 的「App 管理」权限拦截了修改 /Applications/Cursor.app（输入密码或 sudo 也无法绕过）。请打开「系统设置 → 隐私与安全性 → App 管理」勾选本应用（开发运行需勾选启动它的终端或 IDE），然后点击「重试应用」直接生效；也可复制下方命令在已授权终端执行。
+      restoreHintMac: macOS 的「App 管理」权限拦截了还原 /Applications/Cursor.app（输入密码或 sudo 也无法绕过）。请打开「系统设置 → 隐私与安全性 → App 管理」勾选本应用（开发运行需勾选启动它的终端或 IDE），然后点击「重试还原」直接生效；也可复制下方命令在已授权终端执行。
+      retryApply: 重试应用
+      retryRestore: 重试还原
+      runMac: 在终端中执行
+      runWindows: 以管理员身份执行
+      runLinux: 授权执行
+      copyCommand: 复制命令
+      openPermissions: 打开 App 管理设置
   cli:
     title: 原生 Grok CLI（grokk）
     installed: 已安装

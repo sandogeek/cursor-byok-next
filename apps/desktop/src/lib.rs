@@ -46,8 +46,9 @@ pub use self::desktop::{AppAppearance, WindowPresence};
 pub use self::fonts::InterfaceFont;
 pub use self::harness::GrokCliSettings;
 use self::harness::{
-    CaState as HarnessCa, CursorHarness, Error as HarnessError, GrokCliStatus, HarnessPaths,
-    HarnessStatus, IntegrationState as HarnessIntegration,
+    AgentsWindowAction as HarnessAgentsWindowAction, AgentsWindowState as HarnessAgentsWindowState,
+    AgentsWindowStatus, CaState as HarnessCa, CursorHarness, Error as HarnessError, GrokCliStatus,
+    HarnessPaths, HarnessStatus, IntegrationState as HarnessIntegration,
 };
 pub use self::loop_service::{
     AskQuestionGuidance, AskQuestionMode, AskQuestionSettings, SubagentMode,
@@ -674,6 +675,83 @@ impl From<HarnessIntegration> for IntegrationState {
     }
 }
 
+/// Observed on-disk state of Cursor's Agents Window (`daemon.cjs`) proxy hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AgentsWindowPatchState {
+    /// No Cursor `daemon.cjs` installation was discovered.
+    NotFound,
+    /// `daemon.cjs` exists and does not carry our managed proxy hook.
+    Disabled,
+    /// Every discovered `daemon.cjs` carries our current managed proxy hook.
+    Enabled,
+    /// At least one target carries an older block or targets disagree.
+    Outdated,
+    /// At least one target could not be read or inspected.
+    Unreadable,
+}
+
+impl From<HarnessAgentsWindowState> for AgentsWindowPatchState {
+    fn from(value: HarnessAgentsWindowState) -> Self {
+        match value {
+            HarnessAgentsWindowState::NotFound => Self::NotFound,
+            HarnessAgentsWindowState::Disabled => Self::Disabled,
+            HarnessAgentsWindowState::Enabled => Self::Enabled,
+            HarnessAgentsWindowState::Outdated => Self::Outdated,
+            HarnessAgentsWindowState::Unreadable => Self::Unreadable,
+        }
+    }
+}
+
+/// Staged Agents Window helper action waiting for terminal or elevated execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AgentsWindowPendingAction {
+    /// Apply or refresh the managed `daemon.cjs` proxy hook.
+    Apply,
+    /// Strip the managed proxy hook and restore the original `daemon.cjs`.
+    Restore,
+}
+
+impl From<HarnessAgentsWindowAction> for AgentsWindowPendingAction {
+    fn from(value: HarnessAgentsWindowAction) -> Self {
+        match value {
+            HarnessAgentsWindowAction::Apply => Self::Apply,
+            HarnessAgentsWindowAction::Restore => Self::Restore,
+        }
+    }
+}
+
+/// Independent Agents Window (`daemon.cjs`) integration state shown in the UI.
+#[derive(Debug, Clone, PartialEq, Eq, JsObject)]
+pub struct AgentsWindowState {
+    /// Observed on-disk state of discovered `daemon.cjs` files.
+    pub state: AgentsWindowPatchState,
+    /// Discovered existing `daemon.cjs` file paths.
+    pub target_paths: Vec<String>,
+    /// Present when direct writing hit OS permission limits and a verified
+    /// helper script is staged and awaiting execution.
+    pub pending_action: Option<AgentsWindowPendingAction>,
+    /// Copyable terminal command for the staged helper script.
+    pub manual_command: Option<String>,
+    /// Whether the platform can launch the staged command directly in Terminal
+    /// or via OS elevation.
+    pub can_run_in_terminal: bool,
+    /// Whether this platform offers macOS App Management privacy settings.
+    pub can_open_app_management: bool,
+}
+
+impl From<AgentsWindowStatus> for AgentsWindowState {
+    fn from(value: AgentsWindowStatus) -> Self {
+        Self {
+            state: value.state.into(),
+            target_paths: value.target_paths,
+            pending_action: value.pending_action.map(Into::into),
+            manual_command: value.manual_command,
+            can_run_in_terminal: value.can_run_in_terminal,
+            can_open_app_management: value.can_open_app_management,
+        }
+    }
+}
+
 /// Native `grok` / `cursor-agent` CLI shell wrapper state.
 #[derive(Debug, Clone, PartialEq, Eq, JsObject)]
 pub struct GrokCliState {
@@ -716,6 +794,7 @@ impl From<HarnessStatus> for HarnessState {
             preferred_proxy_port: value.preferred_proxy_port,
             data_dir: value.data_dir,
             ca_install_command: value.ca_install_command,
+            agents_window: value.agents_window.into(),
             grok_cli: value.grok_cli.into(),
         }
     }
@@ -743,6 +822,8 @@ pub struct HarnessState {
     pub data_dir: String,
     /// The command that trusts the CA; the app cannot run it (it needs sudo).
     pub ca_install_command: Option<String>,
+    /// Independent Agents Window (`daemon.cjs`) hook state and staged fallback command.
+    pub agents_window: AgentsWindowState,
     /// Native `grok` / `cursor-agent` CLI shell wrapper state.
     pub grok_cli: GrokCliState,
 }
@@ -794,8 +875,15 @@ impl Harness {
     pub async fn status(this: Instance<Self>) -> Result<HarnessState, HarnessError> {
         let (harness, mut backend) =
             this.with(|harness| (Arc::clone(&harness.inner), harness.backend.clone()));
-        attach_backend(&harness, &mut backend).await?;
-        Ok(harness.status().await.into())
+        let attachment = attach_backend(&harness, &mut backend).await;
+        let mut status = harness.status().await;
+        if let Err(error) = attachment {
+            tracing::warn!(%error, "could not attach local backend while probing harness status");
+            if status.proxy_url.is_some() {
+                status.integration = HarnessIntegration::Degraded;
+            }
+        }
+        Ok(status.into())
     }
 
     /// Turns takeover on or off. Enabling fails, without touching Cursor, when
@@ -810,7 +898,9 @@ impl Harness {
     ) -> Result<HarnessState, HarnessError> {
         let (harness, mut backend) =
             this.with(|harness| (Arc::clone(&harness.inner), harness.backend.clone()));
-        attach_backend(&harness, &mut backend).await?;
+        if enabled {
+            attach_backend(&harness, &mut backend).await?;
+        }
         harness.set_takeover(enabled.into()).await.map(Into::into)
     }
 
@@ -848,6 +938,41 @@ impl Harness {
             .set_preferred_port(port)
             .await
             .map(Into::into)
+    }
+
+    /// Applies or removes the independent Agents Window (`daemon.cjs`) proxy hook.
+    ///
+    /// When direct writes hit OS permission restrictions, a verified helper script
+    /// is staged under `<data_dir>/daemon-patch/` and returned via `agentsWindow`.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the switch maps 1:1 to a TSX boolean; an enum would only move the translation to the screen"
+    )]
+    pub async fn set_agents_window_enabled(
+        this: Instance<Self>,
+        enabled: bool,
+    ) -> Result<HarnessState, HarnessError> {
+        this.with(|harness| Arc::clone(&harness.inner))
+            .set_agents_window(enabled.into())
+            .await
+            .map(Into::into)
+    }
+
+    /// Launches the staged Agents Window helper script in Terminal / OS elevation.
+    pub async fn run_agents_window_command(
+        this: Instance<Self>,
+    ) -> Result<HarnessState, HarnessError> {
+        this.with(|harness| Arc::clone(&harness.inner))
+            .run_agents_window_command()
+            .await
+            .map(Into::into)
+    }
+
+    /// Opens macOS System Settings -> Privacy & Security -> App Management.
+    pub async fn open_app_management_settings(this: Instance<Self>) -> Result<(), HarnessError> {
+        this.with(|harness| Arc::clone(&harness.inner))
+            .open_app_management_settings()
+            .await
     }
 
     /// Installs or removes the managed shell wrapper for the native `grok` CLI.

@@ -264,7 +264,7 @@ takeover:
     missing: Local CA not initialized
     untrusted: Waiting to trust local CA
     invalid: Local CA invalid
-    degraded: Settings disagree, click to fix
+    degraded: Takeover issue, view details
     error: Could not read status
   banner:
     missing: Configured providers cannot reach Cursor until the local CA is initialized.
@@ -290,7 +290,9 @@ takeover:
     body:
       enabled: Cursor is connecting through the local proxy.
       disabled: Turn on takeover before Cursor uses the local proxy.
-      degraded: The proxy and Cursor's settings disagree. Refresh, or turn takeover off and on again.
+      degraded: The local proxy is running, but takeover is incomplete. Refresh the status or stop takeover.
+      cleanup: The local proxy is not running. Check file permissions, then retry cleanup.
+    retryCleanup: Retry cleanup
   dialog:
     detail:
       title: Cursor takeover
@@ -304,7 +306,7 @@ takeover:
       changePort: Settings
     disable:
       title: Stop taking over Cursor?
-      body: This removes the proxy settings this app wrote. Other proxy settings stay as they are.
+      body: This removes only this app’s proxy settings and won’t stop background tasks. If you use Agents Window, finish your tasks first and restart Cursor afterward so it doesn’t keep using the stopped proxy.
       confirm: Stop takeover
     ca:
       title: Install the local CA
@@ -312,6 +314,39 @@ takeover:
       confirm: Copy command
       hint: Paste the command into a terminal, then come back and refresh this page.
       copied: Command copied
+  agentsWindow:
+    title: Agents Window
+    status:
+      enabled: Enabled
+      disabled: Disabled
+      outdated: Update needed
+      notFound: Not found
+      unreadable: Unreadable
+      pendingApply: Pending apply
+      pendingRestore: Pending restore
+    switch:
+      enable: Enable Agents Window takeover
+      disable: Disable Agents Window takeover
+    update: Update hook
+    body:
+      notFound: Could not find Cursor's daemon.cjs in standard installation paths.
+      disabled: Injects a proxy hook into the Agents Window background daemon (daemon.cjs). Automatically becomes a no-op when main takeover is off.
+      enabledActive: Agents Window proxy hook is installed. Restart Cursor if the background daemon is already running.
+      enabledIdle: Agents Window proxy hook is installed and will take effect once Cursor takeover above is enabled.
+      outdated: Detected a Cursor update or data directory change. Re-apply the hook to stay up to date.
+      unreadable: Could not read Cursor's daemon.cjs. Check file permissions.
+    pending:
+      applyHint: Cannot write directly to daemon.cjs inside Cursor's install directory (administrator permissions required). A SHA-256 verified apply script is ready—run it elevated or copy the command, then refresh.
+      restoreHint: Cannot restore daemon.cjs directly inside Cursor's install directory (administrator permissions required). A SHA-256 verified restore script is ready—run it elevated or copy the command, then refresh.
+      applyHintMac: macOS App Management blocks modifying /Applications/Cursor.app (even with sudo or an administrator password). Open System Settings → Privacy & Security → App Management, enable this app (or the launching terminal/IDE in dev mode), then click Retry apply; or copy the command below into an already-authorized terminal.
+      restoreHintMac: macOS App Management blocks restoring /Applications/Cursor.app (even with sudo or an administrator password). Open System Settings → Privacy & Security → App Management, enable this app (or the launching terminal/IDE in dev mode), then click Retry restore; or copy the command below into an already-authorized terminal.
+      retryApply: Retry apply
+      retryRestore: Retry restore
+      runMac: Run in Terminal
+      runWindows: Run as Administrator
+      runLinux: Authorize & run
+      copyCommand: Copy command
+      openPermissions: Open App Management
   cli:
     title: Native Grok CLI (grokk)
     installed: Installed

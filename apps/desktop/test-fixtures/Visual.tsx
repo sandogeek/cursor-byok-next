@@ -56,6 +56,14 @@ const state: HarnessState = {
   preferredProxyPort: null,
   dataDir: "/Users/test/.cursor-byok-next",
   caInstallCommand: "sudo security add-trusted-cert placeholder-ca.crt",
+  agentsWindow: {
+    state: "disabled",
+    targetPaths: ["/Applications/Cursor.app/Contents/Resources/app/extensions/cursor-agent-host/dist/agent-host-daemon/dist/bin/daemon.cjs"],
+    pendingAction: null,
+    manualCommand: null,
+    canRunInTerminal: false,
+    canOpenAppManagement: true,
+  },
   grokCli: {
     supported: true,
     installed: false,
@@ -79,6 +87,9 @@ const takeover = {
   initializeCa: async () => state,
   setEnabled: async () => state,
   setPreferredPort: async (_port: number | null) => state,
+  setAgentsWindowEnabled: async (_enabled: boolean) => state,
+  runAgentsWindowCommand: async () => state,
+  openAppManagementSettings: async () => {},
   setGrokCliEnabled: async (_enabled: boolean) => state,
   setGrokCliSettings: async () => state,
 };

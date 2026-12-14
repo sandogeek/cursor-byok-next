@@ -16,7 +16,13 @@ use std::{
 /// Fails when the parent directory cannot be created, the temporary file cannot
 /// be written and flushed, or the rename fails.
 pub(crate) fn write(path: &Path, data: &[u8]) -> io::Result<()> {
-    write_inner(path, data, ModeSource::Preserve)
+    write_inner(path, data, ModeSource::Preserve, None)
+}
+
+/// Recheck a shared file after flushing the temporary, just before rename.
+/// This narrows the race with uncoordinated writers; it isn't an atomic CAS.
+pub(crate) fn write_if_unchanged(path: &Path, expected: &[u8], data: &[u8]) -> io::Result<()> {
+    write_inner(path, data, ModeSource::Preserve, Some(expected))
 }
 
 /// Replaces `path` with `data` and sets `mode` on Unix; other platforms keep
@@ -26,7 +32,7 @@ pub(crate) fn write(path: &Path, data: &[u8]) -> io::Result<()> {
 ///
 /// Same as [`write`], plus a failure to apply `mode`.
 pub(crate) fn write_with_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
-    write_inner(path, data, ModeSource::Explicit(mode))
+    write_inner(path, data, ModeSource::Explicit(mode), None)
 }
 
 /// Where the replacement's Unix mode comes from.
@@ -39,8 +45,15 @@ enum ModeSource {
     Explicit(u32),
 }
 
-fn write_inner(path: &Path, data: &[u8], mode: ModeSource) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
+fn write_inner(
+    path: &Path,
+    data: &[u8],
+    mode: ModeSource,
+    expected: Option<&[u8]>,
+) -> io::Result<()> {
+    if expected.is_none()
+        && let Some(parent) = path.parent()
+    {
         fs::create_dir_all(parent)?;
     }
     let temporary = temporary_path(path);
@@ -52,6 +65,14 @@ fn write_inner(path: &Path, data: &[u8], mode: ModeSource) -> io::Result<()> {
         ModeSource::Explicit(mode) => Some(mode),
     };
     write_file(&temporary, data, mode)?;
+    if let Some(expected) = expected
+        && (!fs::symlink_metadata(path)?.is_file() || fs::read(path)? != expected)
+    {
+        return Err(io::Error::other(format!(
+            "{} changed before replacement",
+            path.display()
+        )));
+    }
     // The rename carries the temporary's mode onto `path`, so the mode is
     // applied in exactly one place.
     let replaced = replace(&temporary, path);
@@ -149,6 +170,20 @@ impl Drop for TemporaryFile<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_write_rejects_same_length_edits_and_deleted_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared");
+        fs::write(&path, b"edit").unwrap();
+        assert!(write_if_unchanged(&path, b"orig", b"replacement").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"edit");
+        write_if_unchanged(&path, b"edit", b"saved").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"saved");
+        fs::remove_file(&path).unwrap();
+        assert!(write_if_unchanged(&path, b"saved", b"replacement").is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn replaces_an_existing_file_and_leaves_no_temporary() {

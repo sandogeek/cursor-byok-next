@@ -269,7 +269,7 @@ impl Routing {
     }
 
     /// The backend the relay should use, or `None` when none is connected.
-    fn backend(&self) -> Option<SocketAddr> {
+    pub(super) fn backend(&self) -> Option<SocketAddr> {
         self.backend
             .read()
             .as_ref()

@@ -15,6 +15,7 @@
 
 mod account;
 mod ca;
+mod daemon_patch;
 mod grok_cli;
 mod process;
 mod proxy;
@@ -36,6 +37,7 @@ use crate::storage::{FileLock, LockHolder, LockOutcome, describe_holder};
 use self::{
     account::AccountStore,
     ca::{CaManager, LoadedCa},
+    daemon_patch::CursorDaemonPatcher,
     grok_cli::GrokCliStore,
     proxy::{ProxyRuntime, Routing},
     settings::{ManagedSettings, NoProxyBackup, SettingsStore},
@@ -43,6 +45,7 @@ use self::{
 };
 
 pub use self::account::request_uses_local_cursor_token;
+pub use self::daemon_patch::{AgentsWindowAction, AgentsWindowState, AgentsWindowStatus};
 pub use self::grok_cli::{
     GrokCliSettings, GrokCliStatus, GrokSideCallModels, subscribe_grok_side_call_models,
 };
@@ -130,7 +133,7 @@ impl From<bool> for TakeoverIntent {
 pub enum IntegrationState {
     Disabled,
     Enabled,
-    /// The proxy and the settings disagree: one of them is stale.
+    /// Settings, proxy, CA or local integrations are not all healthy.
     Degraded,
 }
 
@@ -151,6 +154,8 @@ pub struct HarnessStatus {
     /// Where this app keeps `harness.json`, the CA, providers and settings.
     pub data_dir: String,
     pub ca_install_command: Option<String>,
+    /// Independent Agents Window (`daemon.cjs`) hook state and staged fallback command.
+    pub agents_window: AgentsWindowStatus,
     /// Native `grok` / `cursor-agent` CLI shell wrapper state.
     pub grok_cli: GrokCliStatus,
 }
@@ -163,6 +168,7 @@ pub struct HarnessPaths {
     pub ca: CaManager,
     pub state: HarnessStateStore,
     pub grok_cli: GrokCliStore,
+    daemon_patch: CursorDaemonPatcher,
     /// The app's own directory, shown in system settings.
     pub data_dir: PathBuf,
     takeover_lock: PathBuf,
@@ -187,6 +193,7 @@ impl HarnessPaths {
             ca: CaManager::at(data_dir.join("ca")),
             state: HarnessStateStore::at(data_dir.join("harness.json")),
             grok_cli: GrokCliStore::managed(data_dir.clone())?,
+            daemon_patch: CursorDaemonPatcher::managed(data_dir.clone()),
             data_dir,
             takeover_lock: crate::storage::takeover_lock_path(),
             allow_auto_restore: !crate::storage::data_dir_contended(),
@@ -275,16 +282,20 @@ impl CursorHarness {
             let proxy = self.proxy.lock().await;
             (proxy.url(), proxy.port())
         };
-        self.routing.set_backend_addr(addr, provides);
-        // Starting local routing while takeover runs applies the account and
-        // settings a fresh enable would, so the two paths cannot drift.
-        match url {
-            Some(url) => {
-                self.refresh_upstream_proxy(port).await;
-                self.apply_and_record_backup(&url).await
+        // Publish the new route only after all fallible work succeeds. A failed
+        // attach keeps the previous route and the same address can be retried.
+        if self.routing.backend() != Some(addr)
+            && let Some(url) = url
+        {
+            if !self.intent.read().enabled || self.ca_state().await != CaState::Ready {
+                return Ok(());
             }
-            None => Ok(()),
+            self.refresh_upstream_proxy(port).await;
+            let backup = self.apply_for_backend(&url).await?;
+            self.record_backup(backup).await?;
         }
+        self.routing.set_backend_addr(addr, provides);
+        Ok(())
     }
 
     pub async fn proxy_port(&self) -> Option<u16> {
@@ -292,13 +303,16 @@ impl CursorHarness {
     }
 
     /// Drops the proxy a previous, crashed run left in `settings.json`.
-    /// Returns `true` when it did. A running harness is never stale.
+    /// Returns `true` when it removed something. A running harness is never stale.
     pub async fn cleanup_stale_settings(&self) -> Result<bool> {
         let _operation = self.operation.lock().await;
         if self.proxy.lock().await.running() {
             return Ok(false);
         }
-        if self.foreign_takeover_holder().await.is_some() {
+        let Some(_cleanup_lease) = self.try_acquire_cleanup_lease().await else {
+            return Ok(false);
+        };
+        if self.live_foreign_managed_proxy().await.is_some() {
             return Ok(false);
         }
         let Some(url) = self.saved_proxy_url() else {
@@ -411,6 +425,47 @@ impl CursorHarness {
         Ok(current)
     }
 
+    /// Enables or disables the independent Agents Window (`daemon.cjs`) hook.
+    ///
+    /// Enabling requires a trusted CA before touching Cursor files. When direct
+    /// writes hit OS permission restrictions, a verified helper script is staged
+    /// under `<data_dir>/daemon-patch/` and surfaced in `status.agents_window`.
+    pub async fn set_agents_window(&self, intent: TakeoverIntent) -> Result<HarnessStatus> {
+        let _operation = self.operation.lock().await;
+        if intent.is_enabled() && self.ca_state().await != CaState::Ready {
+            return Err(Error::Config(
+                "trust the local CA before enabling Agents Window takeover".into(),
+            ));
+        }
+        let paths = Arc::clone(&self.paths);
+        blocking("the Agents Window integration task failed", move || {
+            paths.daemon_patch.set_enabled(intent)
+        })
+        .await?;
+        Ok(self.report().await)
+    }
+
+    /// Launches the staged Agents Window helper script via the platform terminal
+    /// or elevation dialog and returns the refreshed harness status.
+    pub async fn run_agents_window_command(&self) -> Result<HarnessStatus> {
+        let _operation = self.operation.lock().await;
+        let paths = Arc::clone(&self.paths);
+        blocking("the Agents Window helper launch task failed", move || {
+            paths.daemon_patch.run_pending_command()
+        })
+        .await?;
+        Ok(self.report().await)
+    }
+
+    /// Opens macOS System Settings -> Privacy & Security -> App Management.
+    pub async fn open_app_management_settings(&self) -> Result<()> {
+        let _operation = self.operation.lock().await;
+        blocking("the macOS App Management settings task failed", || {
+            CursorDaemonPatcher::open_app_management_settings()
+        })
+        .await
+    }
+
     /// Installs or removes the managed shell wrapper for the native `grok` CLI.
     pub async fn set_grok_cli(&self, intent: TakeoverIntent) -> Result<HarnessStatus> {
         let _operation = self.operation.lock().await;
@@ -511,11 +566,14 @@ impl CursorHarness {
                 (false, false, Ok(ManagedSettings::NotConfigured | ManagedSettings::Missing)) => {
                     IntegrationState::Disabled
                 }
-                (true, true, _) => IntegrationState::Enabled,
+                (true, true, _) if ca == CaState::Ready && self.intent.read().enabled => {
+                    IntegrationState::Enabled
+                }
                 _ => IntegrationState::Degraded,
             };
             (settings_applied, integration)
         };
+        let agents_window = self.agents_window_status().await;
         let grok_cli = self.grok_cli_status(proxy_url.as_deref()).await;
         HarnessStatus {
             platform: std::env::consts::OS.to_owned(),
@@ -527,6 +585,7 @@ impl CursorHarness {
             preferred_proxy_port: self.intent.read().preferred_port.as_boundary(),
             data_dir: self.paths.data_dir.display().to_string(),
             ca_install_command: self.paths.ca.install_command(),
+            agents_window,
             grok_cli,
         }
     }
@@ -716,7 +775,8 @@ impl CursorHarness {
             .await
             .is_ok_and(ManagedSettings::is_applied);
         self.refresh_upstream_proxy(port).await;
-        self.apply_and_record_backup(url).await?;
+        let backup = self.apply(url).await?;
+        self.record_backup(backup).await?;
         if !was_applied {
             self.quit_cursor_if_running().await;
         }
@@ -774,7 +834,8 @@ impl CursorHarness {
             self.release_takeover_lease().await;
             return Ok(());
         }
-        if self.foreign_takeover_holder().await.is_none()
+        if let Some(_cleanup_lease) = self.try_acquire_cleanup_lease().await
+            && self.live_foreign_managed_proxy().await.is_none()
             && let Some(url) = self.saved_proxy_url()
             && !is_loopback_proxy_listening(&url).await
         {
@@ -822,17 +883,43 @@ impl CursorHarness {
         }
         let lock_path = self.paths.takeover_lock.clone();
         let data_dir = self.paths.data_dir.clone();
-        let outcome = blocking("the takeover lock probe task failed", move || {
+        match blocking("the takeover lock probe task failed", move || {
             Ok(FileLock::try_acquire(&lock_path, Some(&data_dir))?)
         })
         .await
-        .ok()?;
-        match outcome {
-            LockOutcome::Acquired(lock) => {
+        {
+            Ok(LockOutcome::Acquired(lock)) => {
                 drop(lock);
                 None
             }
-            LockOutcome::HeldByOther(holder) => Some(holder),
+            Ok(LockOutcome::HeldByOther(holder)) => Some(holder),
+            Err(error) => {
+                tracing::warn!(%error, "could not probe takeover lock; assuming contention");
+                Some(None)
+            }
+        }
+    }
+
+    /// Acquires and holds the takeover lock for the entire duration of shared
+    /// file cleanup (`settings.json` + `daemon.cjs`), preventing TOCTOU races
+    /// with another instance enabling takeover concurrently.
+    async fn try_acquire_cleanup_lease(&self) -> Option<CleanupLease> {
+        if self.takeover_lease.lock().await.is_some() {
+            return Some(CleanupLease::AlreadyOwned);
+        }
+        let lock_path = self.paths.takeover_lock.clone();
+        let data_dir = self.paths.data_dir.clone();
+        match blocking("the takeover cleanup lock task failed", move || {
+            Ok(FileLock::try_acquire(&lock_path, Some(&data_dir))?)
+        })
+        .await
+        {
+            Ok(LockOutcome::Acquired(lock)) => Some(CleanupLease::Temporary(lock)),
+            Ok(LockOutcome::HeldByOther(_)) => None,
+            Err(error) => {
+                tracing::warn!(%error, "could not acquire takeover lock for cleanup; skipping");
+                None
+            }
         }
     }
 
@@ -869,18 +956,22 @@ impl CursorHarness {
     }
 
     /// Points Cursor at a running proxy: the local account when this app serves
-    /// the backend, then Cursor's `settings.json`.
+    /// the backend, and Cursor's `settings.json`.
     async fn apply(&self, proxy_url: &str) -> Result<NoProxyBackup> {
         if self.routing.has_backend() {
-            self.paths.account.inject_if_missing().await?;
+            self.apply_for_backend(proxy_url).await
+        } else {
+            self.write_proxy_settings(proxy_url).await
         }
+    }
+
+    async fn apply_for_backend(&self, proxy_url: &str) -> Result<NoProxyBackup> {
+        self.paths.account.inject_if_missing().await?;
         self.write_proxy_settings(proxy_url).await
     }
 
-    /// Applies proxy settings and persists the initial `http.noProxy` backup
-    /// when none is recorded yet.
-    async fn apply_and_record_backup(&self, proxy_url: &str) -> Result<()> {
-        let backup = self.apply(proxy_url).await?;
+    /// Keep the initial `http.noProxy` value across re-application.
+    async fn record_backup(&self, backup: NoProxyBackup) -> Result<()> {
         if self.intent.read().saved_no_proxy.is_none() {
             self.update_intent(|intent| {
                 if intent.saved_no_proxy.is_none() {
@@ -890,6 +981,28 @@ impl CursorHarness {
             .await?;
         }
         Ok(())
+    }
+
+    async fn agents_window_status(&self) -> AgentsWindowStatus {
+        let paths = Arc::clone(&self.paths);
+        match blocking("the Agents Window inspection task failed", move || {
+            Ok(paths.daemon_patch.status())
+        })
+        .await
+        {
+            Ok(status) => status,
+            Err(error) => {
+                tracing::warn!(%error, "could not inspect Agents Window daemon hook");
+                AgentsWindowStatus {
+                    state: AgentsWindowState::Unreadable,
+                    target_paths: Vec::new(),
+                    pending_action: None,
+                    manual_command: None,
+                    can_run_in_terminal: false,
+                    can_open_app_management: cfg!(target_os = "macos"),
+                }
+            }
+        }
     }
 
     /// Quits a running Cursor so freshly written proxy settings take effect on
@@ -912,6 +1025,17 @@ impl CursorHarness {
 enum LeaseCheck {
     Acquired,
     Contended(Option<LockHolder>),
+}
+
+enum CleanupLease {
+    AlreadyOwned,
+    Temporary(
+        #[expect(
+            dead_code,
+            reason = "held for the duration of shared-file cleanup so another instance cannot race"
+        )]
+        FileLock,
+    ),
 }
 
 fn conflict_error(holder: Option<&LockHolder>, live_url: Option<&str>) -> Error {
@@ -983,26 +1107,62 @@ mod tests {
         harness_with(dir, dir.path().join("takeover.lock"), AutoRestore::Allowed)
     }
 
-    fn harness_with(
+    #[derive(Clone, Copy)]
+    enum CaTrust {
+        System,
+        TrustedForTest,
+    }
+
+    fn harness_with_options(
         dir: &tempfile::TempDir,
         takeover_lock: PathBuf,
         auto_restore: AutoRestore,
+        daemon_targets: Vec<PathBuf>,
+        ca_trust: CaTrust,
     ) -> CursorHarness {
+        let ca = match ca_trust {
+            CaTrust::System => CaManager::at(dir.path().join("ca")),
+            CaTrust::TrustedForTest => CaManager::at_trusted_for_test(dir.path().join("ca")),
+        };
         CursorHarness::new(HarnessPaths {
             settings: SettingsStore::at(dir.path().join("settings.json")),
             account: AccountStore::at(dir.path().join("state.vscdb")),
-            ca: CaManager::at(dir.path().join("ca")),
+            ca,
             state: HarnessStateStore::at(dir.path().join("harness.json")),
             grok_cli: GrokCliStore::at(
                 dir.path().to_path_buf(),
                 Some(dir.path().join(".zshrc")),
                 dir.path().join("grok-config.toml"),
             ),
+            daemon_patch: CursorDaemonPatcher::at(dir.path().to_path_buf(), daemon_targets),
             data_dir: dir.path().to_path_buf(),
             takeover_lock,
             allow_auto_restore: matches!(auto_restore, AutoRestore::Allowed),
             live_cursor_session: false,
         })
+    }
+
+    fn harness_with_daemon(
+        dir: &tempfile::TempDir,
+        takeover_lock: PathBuf,
+        auto_restore: AutoRestore,
+        daemon_targets: Vec<PathBuf>,
+    ) -> CursorHarness {
+        harness_with_options(
+            dir,
+            takeover_lock,
+            auto_restore,
+            daemon_targets,
+            CaTrust::System,
+        )
+    }
+
+    fn harness_with(
+        dir: &tempfile::TempDir,
+        takeover_lock: PathBuf,
+        auto_restore: AutoRestore,
+    ) -> CursorHarness {
+        harness_with_daemon(dir, takeover_lock, auto_restore, Vec::new())
     }
 
     #[tokio::test]
@@ -1361,6 +1521,261 @@ mod tests {
                 .paths
                 .settings
                 .managed_state(Some(&live_url))
+                .unwrap()
+                .is_applied()
+        );
+    }
+
+    const SAMPLE_DAEMON_SCRIPT: &str =
+        "\"use strict\";\nvoid runDaemonProcess(process.argv.slice(2)).then(()=>{});\n";
+
+    #[tokio::test]
+    async fn main_takeover_never_touches_daemon_cjs_or_degrades_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = dir.path().join("daemon.cjs");
+        fs::write(&daemon, "console.log('unrecognized entrypoint');\n").unwrap();
+
+        let harness = harness_with_options(
+            &dir,
+            dir.path().join("takeover.lock"),
+            AutoRestore::Allowed,
+            vec![daemon.clone()],
+            CaTrust::TrustedForTest,
+        );
+        harness.initialize_ca().unwrap();
+
+        let enabled = harness.set_takeover(TakeoverIntent::Enabled).await.unwrap();
+        assert_eq!(enabled.ca, CaState::Ready);
+        assert_eq!(enabled.integration, IntegrationState::Enabled);
+        assert!(enabled.settings_applied);
+        assert_eq!(enabled.agents_window.state, AgentsWindowState::Disabled);
+        assert_eq!(
+            fs::read_to_string(&daemon).unwrap(),
+            "console.log('unrecognized entrypoint');\n"
+        );
+
+        let polled = harness.status().await;
+        assert_eq!(polled.integration, IntegrationState::Enabled);
+
+        let disabled = harness
+            .set_takeover(TakeoverIntent::Disabled)
+            .await
+            .unwrap();
+        assert_eq!(disabled.integration, IntegrationState::Disabled);
+        assert!(!disabled.settings_applied);
+        assert_eq!(disabled.proxy_port, None);
+        assert_eq!(harness.proxy_port().await, None);
+    }
+
+    #[tokio::test]
+    async fn independent_agents_window_switch_respects_ca_and_decouples_from_main_takeover() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = dir.path().join("daemon.cjs");
+        fs::write(&daemon, SAMPLE_DAEMON_SCRIPT).unwrap();
+
+        let untrusted = harness_with_daemon(
+            &dir,
+            dir.path().join("takeover.lock"),
+            AutoRestore::Allowed,
+            vec![daemon.clone()],
+        );
+        // Invariant 1: untrusted CA must never touch daemon.cjs.
+        untrusted.initialize_ca().unwrap();
+        assert!(
+            untrusted
+                .set_agents_window(TakeoverIntent::Enabled)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&daemon).unwrap(), SAMPLE_DAEMON_SCRIPT);
+
+        let harness = harness_with_options(
+            &dir,
+            dir.path().join("takeover.lock"),
+            AutoRestore::Allowed,
+            vec![daemon.clone()],
+            CaTrust::TrustedForTest,
+        );
+        harness.initialize_ca().unwrap();
+
+        // Agents Window can be enabled independently even while main takeover is off.
+        let patched_status = harness
+            .set_agents_window(TakeoverIntent::Enabled)
+            .await
+            .unwrap();
+        assert_eq!(patched_status.integration, IntegrationState::Disabled);
+        assert_eq!(
+            patched_status.agents_window.state,
+            AgentsWindowState::Enabled
+        );
+        assert_ne!(fs::read_to_string(&daemon).unwrap(), SAMPLE_DAEMON_SCRIPT);
+
+        // Enabling and disabling main takeover leaves the independent daemon hook intact.
+        let main_on = harness.set_takeover(TakeoverIntent::Enabled).await.unwrap();
+        assert_eq!(main_on.integration, IntegrationState::Enabled);
+        assert_eq!(main_on.agents_window.state, AgentsWindowState::Enabled);
+
+        let main_off = harness
+            .set_takeover(TakeoverIntent::Disabled)
+            .await
+            .unwrap();
+        assert_eq!(main_off.integration, IntegrationState::Disabled);
+        assert_eq!(main_off.agents_window.state, AgentsWindowState::Enabled);
+        assert!(!harness.cleanup_stale_settings().await.unwrap());
+        assert_ne!(fs::read_to_string(&daemon).unwrap(), SAMPLE_DAEMON_SCRIPT);
+
+        // Even if the CA becomes invalid later, restoring daemon.cjs still works.
+        fs::remove_file(harness.paths.ca.cert_path()).unwrap();
+        let restored = harness
+            .set_agents_window(TakeoverIntent::Disabled)
+            .await
+            .unwrap();
+        assert_eq!(restored.ca, CaState::Invalid);
+        assert_eq!(restored.agents_window.state, AgentsWindowState::Disabled);
+        assert_eq!(fs::read_to_string(&daemon).unwrap(), SAMPLE_DAEMON_SCRIPT);
+    }
+
+    #[tokio::test]
+    async fn failed_attach_does_not_publish_the_address_or_skip_the_next_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let harness = harness_with_options(
+            &dir,
+            dir.path().join("takeover.lock"),
+            AutoRestore::Allowed,
+            Vec::new(),
+            CaTrust::TrustedForTest,
+        );
+        harness.initialize_ca().unwrap();
+        harness.set_takeover(TakeoverIntent::Enabled).await.unwrap();
+        let settings = dir.path().join("settings.json");
+        let saved = fs::read(&settings).unwrap();
+        fs::write(&settings, "{").unwrap();
+        let addr = "127.0.0.1:43125".parse().unwrap();
+        assert!(harness.set_backend_addr(addr, |_| false).await.is_err());
+        assert_eq!(harness.routing.backend(), None);
+        assert!(harness.set_backend_addr(addr, |_| false).await.is_err());
+        fs::write(&settings, saved).unwrap();
+        harness.set_backend_addr(addr, |_| false).await.unwrap();
+        assert_eq!(harness.routing.backend(), Some(addr));
+        harness
+            .set_takeover(TakeoverIntent::Disabled)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn status_and_backend_attach_do_not_write_files_after_ca_becomes_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = dir.path().join("daemon.cjs");
+        fs::write(&daemon, SAMPLE_DAEMON_SCRIPT).unwrap();
+
+        let harness = harness_with_options(
+            &dir,
+            dir.path().join("takeover.lock"),
+            AutoRestore::Allowed,
+            vec![daemon.clone()],
+            CaTrust::TrustedForTest,
+        );
+        harness.initialize_ca().unwrap();
+        harness.set_takeover(TakeoverIntent::Enabled).await.unwrap();
+
+        // Losing trust alone must degrade the running proxy.
+        fs::remove_file(harness.paths.ca.cert_path()).unwrap();
+        let invalid = harness.status().await;
+        assert_eq!(invalid.integration, IntegrationState::Degraded);
+        assert!(invalid.proxy_url.is_some());
+
+        // Neither attaching a new backend nor polling status may write daemon.cjs when CA is invalid.
+        let backend: SocketAddr = "127.0.0.1:43124".parse().unwrap();
+        harness.set_backend_addr(backend, |_| false).await.unwrap();
+        let status = harness.status().await;
+        assert_eq!(status.ca, CaState::Invalid);
+        assert_eq!(status.integration, IntegrationState::Degraded);
+        assert_eq!(fs::read_to_string(&daemon).unwrap(), SAMPLE_DAEMON_SCRIPT);
+
+        let _ = harness.set_takeover(TakeoverIntent::Disabled).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agents_window_permission_denied_stages_command_without_degrading_main_takeover() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("cursor-app");
+        fs::create_dir_all(&app_dir).unwrap();
+        let daemon = app_dir.join("daemon.cjs");
+        fs::write(&daemon, SAMPLE_DAEMON_SCRIPT).unwrap();
+
+        let harness = harness_with_options(
+            &dir,
+            dir.path().join("takeover.lock"),
+            AutoRestore::Allowed,
+            vec![daemon.clone()],
+            CaTrust::TrustedForTest,
+        );
+        harness.initialize_ca().unwrap();
+
+        let main_on = harness.set_takeover(TakeoverIntent::Enabled).await.unwrap();
+        assert_eq!(main_on.integration, IntegrationState::Enabled);
+
+        fs::set_permissions(&app_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let staged = harness
+            .set_agents_window(TakeoverIntent::Enabled)
+            .await
+            .unwrap();
+        assert_eq!(staged.integration, IntegrationState::Enabled);
+        assert_eq!(staged.agents_window.state, AgentsWindowState::Disabled);
+        assert_eq!(
+            staged.agents_window.pending_action,
+            Some(AgentsWindowAction::Apply)
+        );
+        assert!(staged.agents_window.manual_command.is_some());
+
+        // Restore write permission and clean up tempdir cleanly.
+        fs::set_permissions(&app_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        harness
+            .set_takeover(TakeoverIntent::Disabled)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn commit_rollback_clears_settings_and_stops_proxy_when_intent_save_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = dir.path().join("daemon.cjs");
+        fs::write(&daemon, SAMPLE_DAEMON_SCRIPT).unwrap();
+
+        let blocked_parent = dir.path().join("blocked-state-parent");
+        fs::write(&blocked_parent, b"not a directory").unwrap();
+
+        let harness = CursorHarness::new(HarnessPaths {
+            settings: SettingsStore::at(dir.path().join("settings.json")),
+            account: AccountStore::at(dir.path().join("state.vscdb")),
+            ca: CaManager::at_trusted_for_test(dir.path().join("ca")),
+            state: HarnessStateStore::at(blocked_parent.join("harness.json")),
+            grok_cli: GrokCliStore::at(
+                dir.path().to_path_buf(),
+                Some(dir.path().join(".zshrc")),
+                dir.path().join("grok-config.toml"),
+            ),
+            daemon_patch: CursorDaemonPatcher::at(dir.path().to_path_buf(), vec![daemon.clone()]),
+            data_dir: dir.path().to_path_buf(),
+            takeover_lock: dir.path().join("takeover.lock"),
+            allow_auto_restore: true,
+            live_cursor_session: false,
+        });
+        harness.initialize_ca().unwrap();
+
+        assert!(harness.enable().await.is_err());
+        assert_eq!(harness.proxy_port().await, None);
+        assert_eq!(fs::read_to_string(&daemon).unwrap(), SAMPLE_DAEMON_SCRIPT);
+        assert!(
+            !harness
+                .paths
+                .settings
+                .managed_state(None)
                 .unwrap()
                 .is_applied()
         );

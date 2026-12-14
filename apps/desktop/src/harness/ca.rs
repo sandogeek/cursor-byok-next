@@ -51,17 +51,41 @@ const CA_LIFETIME: Duration = Duration::days(3652);
 /// Backdated `not_before`, so a clock a few minutes slow still accepts the CA.
 const CLOCK_SKEW: Duration = Duration::minutes(5);
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrustProbe {
+    System,
+    AlwaysTrusted,
+}
+
 /// Owns the CA files: generating them once, loading them, and telling whether
 /// the system trusts them.
 #[derive(Debug)]
 pub struct CaManager {
     dir: PathBuf,
+    #[cfg(test)]
+    trust_probe: TrustProbe,
 }
 
 impl CaManager {
     /// A manager over an explicit `ca` directory, for tests and for the real data dir.
     pub fn at(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            #[cfg(test)]
+            trust_probe: TrustProbe::System,
+        }
+    }
+
+    /// Test-only constructor that skips the OS trust store lookup once a valid
+    /// CA certificate and key exist on disk, allowing full harness lifecycle
+    /// tests without touching the host keychain.
+    #[cfg(test)]
+    pub(super) fn at_trusted_for_test(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            trust_probe: TrustProbe::AlwaysTrusted,
+        }
     }
 
     /// The PEM certificate the system trust store holds.
@@ -89,6 +113,10 @@ impl CaManager {
             (Ok(cert), Ok(key)) => {
                 if parse_issuer(&cert, &key).is_err() {
                     return Ok(CaState::Invalid);
+                }
+                #[cfg(test)]
+                if self.trust_probe == TrustProbe::AlwaysTrusted {
+                    return Ok(CaState::Ready);
                 }
                 Ok(if is_installed(&cert)? {
                     CaState::Ready
