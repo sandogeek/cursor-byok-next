@@ -9,7 +9,7 @@
 
 mod crypto;
 
-use std::{fs, path::Path, sync::Arc};
+use std::{fmt::Write as _, fs, path::Path, sync::Arc};
 
 use chrono::Utc;
 use nsh_core::{
@@ -17,6 +17,7 @@ use nsh_core::{
     file_dialog::{FileFilter, OpenDialog, SaveDialog},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use self::crypto::{
     DecryptError, EncryptedPayload, EnvelopeSecrets, decrypt_payload, encrypt_payload, envelope_aad,
@@ -24,7 +25,7 @@ use self::crypto::{
 use crate::{
     Error, Result,
     backend::{
-        catalog::{CatalogSettings, CatalogState},
+        catalog::{CatalogRollbackSnapshot, CatalogSettings, CatalogState},
         image_gen::{
             ImageGenSettings,
             config::{
@@ -36,7 +37,7 @@ use crate::{
             WebToolsSettings,
             config::{
                 SecretMode as WebToolsSecretMode, SecretRestoreMode as WebToolsSecretRestoreMode,
-                WebToolsConfig,
+                WebToolsConfig, WebToolsRollbackSnapshot,
             },
         },
     },
@@ -44,8 +45,8 @@ use crate::{
     fonts::InterfaceFont,
     harness::{GrokCliSettings, PortChoice},
     providers::{
-        CustomProviderRecord, ProviderImportMode, ProviderImportStats, ProviderStore, SecretPolicy,
-        summarize_backup_providers,
+        CustomProviderRecord, ProviderImportMode, ProviderImportStats, ProviderStore,
+        ProvidersRollbackSnapshot, SecretPolicy, summarize_backup_providers,
     },
 };
 
@@ -242,6 +243,7 @@ pub struct BackupPreview {
 pub struct BackupInspectResult {
     pub status: BackupInspectStatus,
     pub file_name: String,
+    pub content_digest: String,
     pub format_version: u32,
     pub exported_at: String,
     pub app_version: String,
@@ -254,6 +256,7 @@ pub struct BackupInspectResult {
 #[derive(Debug, Clone, PartialEq, Eq, JsObject)]
 pub struct BackupImportRequest {
     pub path: String,
+    pub expected_digest: String,
     pub scope: BackupImportScope,
     pub mode: BackupImportMode,
     pub password: Option<String>,
@@ -265,6 +268,7 @@ pub struct BackupImportResult {
     pub scope: BackupImportScope,
     pub mode: BackupImportMode,
     pub includes_secrets: bool,
+    pub providers_included: bool,
     pub custom_provider_count: u32,
     pub added_providers: u32,
     pub updated_providers: u32,
@@ -299,6 +303,19 @@ struct BackupPayload {
     desktop: Option<BackupDesktopPreferences>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui: Option<BackupUiPreferences>,
+}
+
+impl BackupPayload {
+    const fn has_any_section(&self) -> bool {
+        self.providers.is_some()
+            || self.catalog.is_some()
+            || self.web_tools.is_some()
+            || self.image_gen.is_some()
+            || self.grok_cli.is_some()
+            || self.harness.is_some()
+            || self.desktop.is_some()
+            || self.ui.is_some()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -380,7 +397,15 @@ impl BackupStores {
         } else {
             EnvelopeSecrets::Omitted
         };
-        let password = normalize_password(request.password.as_deref());
+        let password = match request.password.as_deref() {
+            None => None,
+            Some("") => {
+                return Err(Error::Config(
+                    "backup encryption password must not be empty".into(),
+                ));
+            }
+            Some(value) => Some(value),
+        };
 
         let providers = self.providers.export_backup(secret_policy);
         let provider_summary = summarize_backup_providers(&providers);
@@ -399,14 +424,15 @@ impl BackupStores {
             ui: Some(request.client_state.ui.clone().normalize()),
         };
 
-        let envelope = build_envelope(
-            payload,
-            &request.app_version,
-            envelope_secrets,
-            password.as_deref(),
-        )?;
+        let envelope = build_envelope(payload, &request.app_version, envelope_secrets, password)?;
         let mut bytes = serde_json::to_vec_pretty(&envelope)?;
         bytes.push(b'\n');
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BACKUP_FILE_BYTES {
+            return Err(Error::Config(format!(
+                "backup file exceeds the {} MiB limit",
+                MAX_BACKUP_FILE_BYTES / (1024 * 1024)
+            )));
+        }
 
         if let Some(parent) = target.parent()
             && !parent.as_os_str().is_empty()
@@ -430,7 +456,7 @@ impl BackupStores {
     pub fn inspect_path(&self, path: &str, password: Option<&str>) -> Result<BackupInspectResult> {
         let _ = self;
         let target = non_empty_path(path)?;
-        let envelope = read_envelope(target)?;
+        let (envelope, content_digest) = read_envelope(target)?;
         let file_name = display_file_name(target);
         let encrypted = envelope.encryption.is_some();
 
@@ -438,6 +464,7 @@ impl BackupStores {
             DecodedEnvelope::NeedsPassword => Ok(BackupInspectResult {
                 status: BackupInspectStatus::NeedsPassword,
                 file_name,
+                content_digest,
                 format_version: envelope.version,
                 exported_at: envelope.exported_at,
                 app_version: envelope.app_version,
@@ -448,6 +475,7 @@ impl BackupStores {
             DecodedEnvelope::WrongPassword => Ok(BackupInspectResult {
                 status: BackupInspectStatus::WrongPassword,
                 file_name,
+                content_digest,
                 format_version: envelope.version,
                 exported_at: envelope.exported_at,
                 app_version: envelope.app_version,
@@ -466,6 +494,7 @@ impl BackupStores {
                 Ok(BackupInspectResult {
                     status: BackupInspectStatus::Ready,
                     file_name,
+                    content_digest,
                     format_version: envelope.version,
                     exported_at: envelope.exported_at,
                     app_version: envelope.app_version,
@@ -516,18 +545,20 @@ impl BackupStores {
             ImageGenSecretRestoreMode::Overwrite
         };
 
-        // Snapshot pre-import Rust store state for best-effort rollback on disk errors.
-        let prev_providers = self.providers.export_backup(SecretPolicy::Include);
-        let prev_catalog = self.catalog.export_state();
-        let prev_web_tools = self.web_tools.export_config(WebToolsSecretMode::Include);
+        let mut rollback_providers = None;
+        let mut rollback_catalog = None;
+        let mut rollback_web_tools = None;
 
-        let touched_providers = payload.providers.is_some();
         let provider_stats = if let Some(ref providers) = payload.providers {
-            self.providers
-                .import_backup_sync(providers, request.mode.into(), secret_policy)?
+            let (stats, snapshot) =
+                self.providers
+                    .import_backup_sync(providers, request.mode.into(), secret_policy)?;
+            rollback_providers = Some(snapshot);
+            Some(stats)
         } else {
-            ProviderImportStats::default()
+            None
         };
+        let touched_providers = provider_stats.is_some();
 
         if request.scope == BackupImportScope::ProvidersOnly {
             return Ok((
@@ -541,27 +572,40 @@ impl BackupStores {
             ));
         }
 
-        if let Some(catalog) = payload.catalog
-            && let Err(error) = self.catalog.replace_state(catalog)
-        {
-            self.rollback_providers(&prev_providers);
-            return Err(error);
+        if let Some(catalog) = payload.catalog {
+            let snapshot = match self.catalog.snapshot_for_rollback() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    self.rollback_written(rollback_web_tools, rollback_catalog, rollback_providers);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.catalog.replace_state(catalog) {
+                self.rollback_written(rollback_web_tools, rollback_catalog, rollback_providers);
+                return Err(error);
+            }
+            rollback_catalog = Some(snapshot);
         }
 
-        if let Some(web_tools) = payload.web_tools
-            && let Err(error) = self.web_tools.replace_config(web_tools, web_restore)
-        {
-            self.rollback_catalog(prev_catalog);
-            self.rollback_providers(&prev_providers);
-            return Err(error);
+        if let Some(web_tools) = payload.web_tools {
+            let snapshot = match self.web_tools.snapshot_for_rollback() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    self.rollback_written(rollback_web_tools, rollback_catalog, rollback_providers);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.web_tools.replace_config(web_tools, web_restore) {
+                self.rollback_written(rollback_web_tools, rollback_catalog, rollback_providers);
+                return Err(error);
+            }
+            rollback_web_tools = Some(snapshot);
         }
 
         if let Some(image_gen) = payload.image_gen
             && let Err(error) = self.image_gen.replace_config(image_gen, image_restore)
         {
-            self.rollback_web_tools(prev_web_tools);
-            self.rollback_catalog(prev_catalog);
-            self.rollback_providers(&prev_providers);
+            self.rollback_written(rollback_web_tools, rollback_catalog, rollback_providers);
             return Err(error);
         }
 
@@ -585,24 +629,26 @@ impl BackupStores {
         ))
     }
 
-    fn rollback_providers(&self, previous: &[CustomProviderRecord]) {
-        if let Err(error) = self.providers.restore_backup_raw_sync(previous) {
-            tracing::error!(%error, "failed to roll back providers after backup import error");
-        }
-    }
-
-    fn rollback_catalog(&self, previous: CatalogState) {
-        if let Err(error) = self.catalog.replace_state(previous) {
-            tracing::error!(%error, "failed to roll back catalog settings after backup import error");
-        }
-    }
-
-    fn rollback_web_tools(&self, previous: WebToolsConfig) {
-        if let Err(error) = self
-            .web_tools
-            .replace_config(previous, WebToolsSecretRestoreMode::Overwrite)
+    fn rollback_written(
+        &self,
+        web_tools: Option<WebToolsRollbackSnapshot>,
+        catalog: Option<CatalogRollbackSnapshot>,
+        providers: Option<ProvidersRollbackSnapshot>,
+    ) {
+        if let Some(previous) = web_tools
+            && let Err(error) = self.web_tools.restore_rollback(previous)
         {
             tracing::error!(%error, "failed to roll back web tools settings after backup import error");
+        }
+        if let Some(previous) = catalog
+            && let Err(error) = self.catalog.restore_rollback(previous)
+        {
+            tracing::error!(%error, "failed to roll back catalog settings after backup import error");
+        }
+        if let Some(previous) = providers
+            && let Err(error) = self.providers.restore_backup_rollback_sync(previous)
+        {
+            tracing::error!(%error, "failed to roll back providers after backup import error");
         }
     }
 }
@@ -692,7 +738,7 @@ fn build_envelope(
     }
 }
 
-fn read_envelope(path: &Path) -> Result<BackupEnvelope> {
+fn read_envelope(path: &Path) -> Result<(BackupEnvelope, String)> {
     let meta = fs::metadata(path)?;
     if meta.len() > MAX_BACKUP_FILE_BYTES {
         return Err(Error::Config(format!(
@@ -700,8 +746,15 @@ fn read_envelope(path: &Path) -> Result<BackupEnvelope> {
             MAX_BACKUP_FILE_BYTES / (1024 * 1024)
         )));
     }
-    let raw = fs::read_to_string(path)?;
-    let envelope: BackupEnvelope = serde_json::from_str(&raw)
+    let raw_bytes = fs::read(path)?;
+    if u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX) > MAX_BACKUP_FILE_BYTES {
+        return Err(Error::Config(format!(
+            "backup file exceeds the {} MiB limit",
+            MAX_BACKUP_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+    let content_digest = sha256_hex(&raw_bytes);
+    let envelope: BackupEnvelope = serde_json::from_slice(&raw_bytes)
         .map_err(|error| Error::Config(format!("invalid backup JSON: {error}")))?;
     if envelope.format != BACKUP_FORMAT {
         return Err(Error::Config(format!(
@@ -716,12 +769,21 @@ fn read_envelope(path: &Path) -> Result<BackupEnvelope> {
         )));
     }
     match (&envelope.encryption, &envelope.payload) {
-        (Some(_), None) | (None, Some(_)) => Ok(envelope),
+        (Some(_), None) | (None, Some(_)) => Ok((envelope, content_digest)),
         (Some(_), Some(_)) => Err(Error::Config(
             "backup file cannot contain both encrypted and plaintext payloads".into(),
         )),
         (None, None) => Err(Error::Config("backup file is missing its payload".into())),
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 fn decode_payload(envelope: &BackupEnvelope, password: Option<&str>) -> Result<DecodedEnvelope> {
@@ -759,7 +821,13 @@ fn decode_for_import(
     request: &BackupImportRequest,
 ) -> Result<(EnvelopeSecrets, SecretPolicy, Box<BackupPayload>)> {
     let target = non_empty_path(&request.path)?;
-    let envelope = read_envelope(target)?;
+    let (envelope, actual_digest) = read_envelope(target)?;
+    let expected_digest = request.expected_digest.trim();
+    if expected_digest.is_empty() || !expected_digest.eq_ignore_ascii_case(&actual_digest) {
+        return Err(Error::Config(
+            "backup file changed since preview; please reopen the file and preview it again".into(),
+        ));
+    }
     let payload = match decode_payload(&envelope, request.password.as_deref())? {
         DecodedEnvelope::NeedsPassword => {
             return Err(Error::Config(
@@ -793,6 +861,11 @@ fn decode_for_import(
 }
 
 fn validate_payload(payload: &BackupPayload, secrets: SecretPolicy) -> Result<()> {
+    if !payload.has_any_section() {
+        return Err(Error::Config(
+            "backup file does not contain any recognizable settings".into(),
+        ));
+    }
     if let Some(ref providers) = payload.providers {
         ProviderStore::validate_backup(providers, secrets)?;
     }
@@ -842,13 +915,16 @@ fn summarize_payload(payload: &BackupPayload) -> BackupPreview {
 fn build_import_result(
     request: &BackupImportRequest,
     secrets: EnvelopeSecrets,
-    stats: ProviderImportStats,
+    stats: Option<ProviderImportStats>,
     imported_client_state: BackupImportedClientState,
 ) -> BackupImportResult {
+    let providers_included = stats.is_some();
+    let stats = stats.unwrap_or_default();
     BackupImportResult {
         scope: request.scope,
         mode: request.mode,
         includes_secrets: secrets == EnvelopeSecrets::Included,
+        providers_included,
         custom_provider_count: saturating_u32(stats.total_custom_providers),
         added_providers: saturating_u32(stats.added_providers),
         updated_providers: saturating_u32(stats.updated_providers),
@@ -886,760 +962,4 @@ const fn default_true() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use tempfile::TempDir;
-
-    use super::*;
-    use crate::{
-        backend::{
-            ContextPreset,
-            catalog::OfficialModels,
-            image_gen::{ImageGenCredentialSource, ImageGenMode, ImageGenPatch, ImageGenProtocol},
-            web_tools::{
-                FetchProviderKind, SearchProviderKind, SearchProviderPatch, WebToolMode,
-                WebToolsPatch,
-            },
-        },
-        loop_service::{AskQuestionGuidance, AskQuestionMode, AskQuestionSettings, SubagentMode},
-        providers::{AddModelInput, ModelHeader, ProtocolKind, Toggle},
-    };
-
-    struct TestEnv {
-        dir: TempDir,
-        stores: BackupStores,
-        providers: ProviderStore,
-        catalog: Arc<CatalogSettings>,
-        web_tools: Arc<WebToolsSettings>,
-        image_gen: Arc<ImageGenSettings>,
-    }
-
-    impl TestEnv {
-        fn new() -> Self {
-            let dir = TempDir::new().unwrap();
-            let root = dir.path();
-            let magpie_cfg = root.join("magpie-cfg");
-            let magpie_cache = root.join("magpie-cache");
-            fs::create_dir_all(&magpie_cfg).unwrap();
-            fs::create_dir_all(&magpie_cache).unwrap();
-
-            let providers = ProviderStore::at_with_local_magpie(
-                root.join("providers.json"),
-                magpie_cfg.to_str().unwrap(),
-                magpie_cache.to_str().unwrap(),
-            )
-            .unwrap();
-            let catalog = Arc::new(CatalogSettings::at(root.join("catalog.json")));
-            let web_tools = Arc::new(WebToolsSettings::at(root.join("web-tools.json")));
-            let image_gen = Arc::new(ImageGenSettings::at(root.join("image-gen.json")));
-            let stores = BackupStores::new(
-                providers.clone(),
-                Arc::clone(&catalog),
-                Arc::clone(&web_tools),
-                Arc::clone(&image_gen),
-            );
-            Self {
-                dir,
-                stores,
-                providers,
-                catalog,
-                web_tools,
-                image_gen,
-            }
-        }
-
-        fn path(&self, name: &str) -> String {
-            self.dir.path().join(name).to_string_lossy().into_owned()
-        }
-    }
-
-    fn sample_client_state() -> BackupClientState {
-        BackupClientState {
-            preferred_proxy_port: Some(41234),
-            grok_cli: GrokCliSettings {
-                prompt_suggestions: false,
-                prompt_suggestions_model: Some("custom:acme/gpt-5".into()),
-                prompt_suggestions_reasoning_effort: Some("low".into()),
-                turn_summary: false,
-                title_refresh: true,
-                session_recap: false,
-                session_summary_model: Some("custom:acme/gpt-5".into()),
-                session_summary_reasoning_effort: Some("high".into()),
-            },
-            desktop: BackupDesktopPreferences {
-                show_dock_icon: false,
-                silent_start: true,
-                interface_font: InterfaceFont::Enhanced,
-            },
-            ui: BackupUiPreferences {
-                appearance: AppAppearance::Dark,
-                locale: Some("en-US".into()),
-                auto_update_check: false,
-            },
-        }
-    }
-
-    fn seed_source(env: &TestEnv) -> String {
-        let (acme_id, _) = env
-            .providers
-            .create_provider(
-                "Acme",
-                "https://acme.example/v1",
-                ProtocolKind::OpenAiResponses,
-                Some("Primary"),
-                Some("sk-acme-secret-123456"),
-            )
-            .unwrap();
-        env.providers
-            .add_models(
-                &acme_id,
-                vec![AddModelInput {
-                    id: "gpt-5".into(),
-                    display_name: "GPT-5".into(),
-                    headers: vec![ModelHeader {
-                        name: "x-custom-auth".into(),
-                        value: "header-secret-xyz".into(),
-                    }],
-                    ..AddModelInput::default()
-                }],
-            )
-            .unwrap();
-
-        env.catalog
-            .set_default_context(ContextPreset::K500)
-            .unwrap();
-        env.catalog
-            .set_official_models(OfficialModels::Hidden)
-            .unwrap();
-        env.catalog
-            .set_auto_review_model(Some(format!("custom:{acme_id}/gpt-5")))
-            .unwrap();
-        env.catalog
-            .set_auto_review_reasoning_effort(Some("medium".into()))
-            .unwrap();
-        env.catalog
-            .set_commit_message_model(Some(format!("custom:{acme_id}/gpt-5")))
-            .unwrap();
-        env.catalog
-            .set_ask_question(AskQuestionSettings {
-                enabled_modes: vec![AskQuestionMode::Agent],
-                anti_tool_description: false,
-                guidance: AskQuestionGuidance::Full,
-                anti_user_rule: true,
-                anti_system_reminder: true,
-                auto_reject_first: true,
-            })
-            .unwrap();
-        env.catalog.set_subagent_mode(SubagentMode::Async).unwrap();
-
-        env.web_tools
-            .update(&WebToolsPatch {
-                search_mode: WebToolMode::Local,
-                search_providers: vec![SearchProviderPatch {
-                    kind: SearchProviderKind::Tavily,
-                    enabled: true,
-                    api_key: Some("tvly-secret-999999".into()),
-                    base_url: None,
-                    model_id: None,
-                    reasoning_effort: None,
-                    grok_protocol: None,
-                    grok_x_search: None,
-                }],
-                search_parallel: true,
-                search_max_results: 15,
-                fetch_mode: WebToolMode::Local,
-                fetch_provider: FetchProviderKind::Jina,
-                fetch_andi_api_key: None,
-                fetch_andi_base_url: None,
-                fetch_jina_api_key: Some("jina-secret-888888".into()),
-                fetch_firecrawl_api_key: None,
-                fetch_firecrawl_base_url: None,
-            })
-            .unwrap();
-
-        env.image_gen
-            .update(&ImageGenPatch {
-                mode: ImageGenMode::Local,
-                protocol: ImageGenProtocol::Gemini,
-                credential_source: ImageGenCredentialSource::Custom,
-                provider_id: None,
-                model: Some("imagen-4".into()),
-                base_url: Some("https://img.example/v1".into()),
-                api_key: Some("img-secret-777777".into()),
-            })
-            .unwrap();
-
-        acme_id
-    }
-
-    fn assert_full_replace_state(dst: &TestEnv, acme_id: &str, imported: &BackupImportResult) {
-        let dst_providers = dst.providers.snapshot();
-        assert!(
-            dst_providers.providers.iter().any(|p| p.id == acme_id),
-            "imported custom provider must exist"
-        );
-        assert!(
-            !dst_providers
-                .providers
-                .iter()
-                .any(|p| p.name == "LocalOnly"),
-            "replace mode must drop local-only custom providers"
-        );
-        assert!(
-            dst_providers
-                .providers
-                .iter()
-                .any(|p| p.kind == crate::providers::ProviderKind::LocalMagpie),
-            "Local Magpie singleton must remain present"
-        );
-        assert_eq!(dst.catalog.default_context(), ContextPreset::K500);
-        assert!(dst.catalog.hide_official_models());
-        assert_eq!(
-            dst.catalog.auto_review_model().as_deref(),
-            Some(format!("custom:{acme_id}/gpt-5").as_str())
-        );
-        assert_eq!(dst.catalog.subagent_mode(), SubagentMode::Async);
-        assert_eq!(
-            dst.web_tools.config().fetch.jina_api_key,
-            "jina-secret-888888"
-        );
-        assert_eq!(dst.image_gen.config().api_key, "img-secret-777777");
-        assert_eq!(
-            imported.imported_client_state.harness,
-            Some(BackupPortPreference {
-                preferred_proxy_port: Some(41234),
-            })
-        );
-        assert_eq!(
-            imported.imported_client_state.desktop,
-            Some(sample_client_state().desktop)
-        );
-        assert_eq!(
-            imported.imported_client_state.ui,
-            Some(sample_client_state().ui)
-        );
-    }
-
-    #[tokio::test]
-    async fn plaintext_export_inspect_and_full_replace_round_trip() {
-        let src = TestEnv::new();
-        let acme_id = seed_source(&src);
-        let backup_path = src.path("full-backup.json");
-
-        let exported = src
-            .stores
-            .export_to_path(&BackupExportRequest {
-                path: backup_path.clone(),
-                include_secrets: true,
-                password: None,
-                app_version: "0.1.6".into(),
-                client_state: sample_client_state(),
-            })
-            .unwrap();
-        assert!(!exported.encrypted, "expected plaintext export");
-        assert!(exported.includes_secrets, "expected secrets included");
-        assert_eq!(exported.custom_provider_count, 1);
-        assert_eq!(exported.model_count, 1);
-        assert_eq!(exported.key_count, 1);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&backup_path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "backup file must be owner-read/write only");
-        }
-
-        let dst = TestEnv::new();
-        dst.providers
-            .create_provider(
-                "LocalOnly",
-                "https://local.example/v1",
-                ProtocolKind::OpenAiChat,
-                None,
-                None,
-            )
-            .unwrap();
-        let auto_review_rx = dst.catalog.subscribe_auto_review();
-        let subagent_rx = dst.catalog.subscribe_subagent_mode();
-
-        let inspected = dst.stores.inspect_path(&backup_path, None).unwrap();
-        assert_eq!(inspected.status, BackupInspectStatus::Ready);
-        let preview = inspected.preview.unwrap();
-        assert_eq!(preview.custom_provider_count, 1);
-        assert!(preview.sections.contains(&BackupSection::Providers));
-        assert!(preview.sections.contains(&BackupSection::Catalog));
-        assert!(preview.sections.contains(&BackupSection::WebTools));
-        assert!(preview.sections.contains(&BackupSection::ImageGen));
-
-        let imported = dst
-            .stores
-            .import_from_path(&BackupImportRequest {
-                path: backup_path,
-                scope: BackupImportScope::All,
-                mode: BackupImportMode::Replace,
-                password: None,
-            })
-            .await
-            .unwrap();
-        assert_eq!(imported.scope, BackupImportScope::All);
-        assert_eq!(imported.added_providers, 1);
-        assert_eq!(imported.preserved_providers, 0);
-        assert!(auto_review_rx.has_changed().unwrap());
-        assert!(subagent_rx.has_changed().unwrap());
-        assert_full_replace_state(&dst, &acme_id, &imported);
-    }
-
-    #[tokio::test]
-    async fn encrypted_backup_prompts_rejects_wrong_password_and_imports_with_right_password() {
-        let src = TestEnv::new();
-        let _acme = seed_source(&src);
-        let backup_path = src.path("encrypted-backup.json");
-
-        let exported = src
-            .stores
-            .export_to_path(&BackupExportRequest {
-                path: backup_path.clone(),
-                include_secrets: true,
-                password: Some("correct-horse-battery".into()),
-                app_version: "0.1.6".into(),
-                client_state: sample_client_state(),
-            })
-            .unwrap();
-        assert!(exported.encrypted);
-
-        let raw = fs::read_to_string(&backup_path).unwrap();
-        assert!(
-            !raw.contains("sk-acme-secret-123456"),
-            "encrypted backup must not contain plaintext secrets"
-        );
-        assert!(
-            !raw.contains("tvly-secret-999999"),
-            "encrypted backup must not contain plaintext web tool keys"
-        );
-
-        let dst = TestEnv::new();
-        let needs_pw = dst.stores.inspect_path(&backup_path, None).unwrap();
-        assert_eq!(needs_pw.status, BackupInspectStatus::NeedsPassword);
-        assert!(needs_pw.preview.is_none());
-
-        let wrong_pw = dst
-            .stores
-            .inspect_path(&backup_path, Some("wrong-password"))
-            .unwrap();
-        assert_eq!(wrong_pw.status, BackupInspectStatus::WrongPassword);
-        assert!(wrong_pw.preview.is_none());
-
-        let ready = dst
-            .stores
-            .inspect_path(&backup_path, Some("correct-horse-battery"))
-            .unwrap();
-        assert_eq!(ready.status, BackupInspectStatus::Ready);
-        assert_eq!(ready.preview.unwrap().custom_provider_count, 1);
-
-        let imported = dst
-            .stores
-            .import_from_path(&BackupImportRequest {
-                path: backup_path,
-                scope: BackupImportScope::All,
-                mode: BackupImportMode::Merge,
-                password: Some("correct-horse-battery".into()),
-            })
-            .await
-            .unwrap();
-        assert_eq!(imported.custom_provider_count, 1);
-        assert_eq!(dst.image_gen.config().api_key, "img-secret-777777");
-    }
-
-    fn seed_destination_tool_secrets(dst: &TestEnv) {
-        dst.web_tools
-            .update(&WebToolsPatch {
-                search_mode: WebToolMode::Local,
-                search_providers: vec![SearchProviderPatch {
-                    kind: SearchProviderKind::Tavily,
-                    enabled: false,
-                    api_key: Some("tvly-local-keep".into()),
-                    base_url: None,
-                    model_id: None,
-                    reasoning_effort: None,
-                    grok_protocol: None,
-                    grok_x_search: None,
-                }],
-                search_parallel: false,
-                search_max_results: 10,
-                fetch_mode: WebToolMode::Local,
-                fetch_provider: FetchProviderKind::Builtin,
-                fetch_andi_api_key: None,
-                fetch_andi_base_url: None,
-                fetch_jina_api_key: Some("jina-local-keep".into()),
-                fetch_firecrawl_api_key: None,
-                fetch_firecrawl_base_url: None,
-            })
-            .unwrap();
-        dst.image_gen
-            .update(&ImageGenPatch {
-                mode: ImageGenMode::Upstream,
-                protocol: ImageGenProtocol::OpenAiImages,
-                credential_source: ImageGenCredentialSource::Custom,
-                provider_id: None,
-                model: None,
-                base_url: None,
-                api_key: Some("img-local-keep".into()),
-            })
-            .unwrap();
-    }
-
-    async fn seed_destination_with_local_secrets(src: &TestEnv, acme_id: &str) -> TestEnv {
-        let seed_full_path = src.path("seed-dst.json");
-        src.stores
-            .export_to_path(&BackupExportRequest {
-                path: seed_full_path.clone(),
-                include_secrets: true,
-                password: None,
-                app_version: "0.1.6".into(),
-                client_state: sample_client_state(),
-            })
-            .unwrap();
-        let dst = TestEnv::new();
-        dst.stores
-            .import_from_path(&BackupImportRequest {
-                path: seed_full_path,
-                scope: BackupImportScope::ProvidersOnly,
-                mode: BackupImportMode::Replace,
-                password: None,
-            })
-            .await
-            .unwrap();
-        dst.providers
-            .update_provider(
-                acme_id,
-                "Acme Old",
-                "https://old.example/v1",
-                ProtocolKind::OpenAiChat,
-            )
-            .unwrap();
-        let existing_key_id = dst
-            .providers
-            .snapshot()
-            .providers
-            .into_iter()
-            .find(|p| p.id == acme_id)
-            .unwrap()
-            .keys[0]
-            .id
-            .clone();
-        dst.providers
-            .update_key(
-                acme_id,
-                &existing_key_id,
-                "LocalKey",
-                Some("sk-dst-local-key-0001"),
-            )
-            .unwrap();
-        dst.providers
-            .update_models(
-                acme_id,
-                vec![crate::providers::ModelUpdate {
-                    model_id: "gpt-5".into(),
-                    display_name: "Old GPT-5".into(),
-                    protocol: None,
-                    images: false,
-                    max_output_tokens: None,
-                    context_window: None,
-                    price: None,
-                    efforts: None,
-                    fast: true,
-                    call_id_policy: crate::providers::CallIdPolicy::default(),
-                    system_prompt: None,
-                    headers: vec![ModelHeader {
-                        name: "x-local-header".into(),
-                        value: "keep-me".into(),
-                    }],
-                }],
-            )
-            .unwrap();
-        dst.providers
-            .create_provider(
-                "KeepMe",
-                "https://keep.example/v1",
-                ProtocolKind::Anthropic,
-                Some("KeepKey"),
-                Some("sk-keep-me-12345"),
-            )
-            .unwrap();
-        seed_destination_tool_secrets(&dst);
-        dst
-    }
-
-    #[tokio::test]
-    async fn redacted_export_strips_secrets_and_merge_preserves_existing_local_keys() {
-        let src = TestEnv::new();
-        let acme_id = seed_source(&src);
-        let backup_path = src.path("redacted-backup.json");
-
-        let exported = src
-            .stores
-            .export_to_path(&BackupExportRequest {
-                path: backup_path.clone(),
-                include_secrets: false,
-                password: None,
-                app_version: "0.1.6".into(),
-                client_state: sample_client_state(),
-            })
-            .unwrap();
-        assert!(!exported.includes_secrets);
-        assert_eq!(exported.key_count, 0);
-
-        let raw = fs::read_to_string(&backup_path).unwrap();
-        for leaked in [
-            "sk-acme-secret-123456",
-            "header-secret-xyz",
-            "tvly-secret-999999",
-            "jina-secret-888888",
-            "img-secret-777777",
-        ] {
-            assert!(
-                !raw.contains(leaked),
-                "redacted backup leaked secret '{leaked}'"
-            );
-        }
-
-        let dst = seed_destination_with_local_secrets(&src, &acme_id).await;
-        let imported = dst
-            .stores
-            .import_from_path(&BackupImportRequest {
-                path: backup_path,
-                scope: BackupImportScope::All,
-                mode: BackupImportMode::Merge,
-                password: None,
-            })
-            .await
-            .unwrap();
-        assert_eq!(imported.updated_providers, 1);
-        assert_eq!(imported.preserved_providers, 1);
-        assert_eq!(imported.custom_provider_count, 2);
-
-        let dst_snap = dst.providers.snapshot();
-        let acme = dst_snap.providers.iter().find(|p| p.id == acme_id).unwrap();
-        assert_eq!(acme.base_url, "https://acme.example/v1");
-        assert_eq!(acme.protocol, ProtocolKind::OpenAiResponses);
-        assert_eq!(
-            acme.keys.len(),
-            1,
-            "local keys must be preserved on redacted merge"
-        );
-        assert_eq!(acme.keys[0].label, "LocalKey");
-        let model = acme.models.iter().find(|m| m.id == "gpt-5").unwrap();
-        assert_eq!(model.display_name, "GPT-5");
-        assert_eq!(
-            model.headers.len(),
-            1,
-            "local model headers must be preserved"
-        );
-        assert_eq!(model.headers[0].value, "keep-me");
-        assert!(
-            dst_snap.providers.iter().any(|p| p.name == "KeepMe"),
-            "merge mode must keep local-only provider"
-        );
-        let tavily = dst
-            .web_tools
-            .config()
-            .search
-            .providers
-            .into_iter()
-            .find(|p| p.kind == SearchProviderKind::Tavily)
-            .unwrap();
-        assert!(tavily.enabled);
-        assert_eq!(tavily.api_key, "tvly-local-keep");
-        assert_eq!(dst.web_tools.config().fetch.jina_api_key, "jina-local-keep");
-        assert_eq!(dst.image_gen.config().api_key, "img-local-keep");
-    }
-
-    #[tokio::test]
-    async fn providers_only_scope_leaves_all_other_settings_untouched() {
-        let src = TestEnv::new();
-        let acme_id = seed_source(&src);
-        let backup_path = src.path("providers-only-test.json");
-        src.stores
-            .export_to_path(&BackupExportRequest {
-                path: backup_path.clone(),
-                include_secrets: true,
-                password: None,
-                app_version: "0.1.6".into(),
-                client_state: sample_client_state(),
-            })
-            .unwrap();
-
-        let dst = TestEnv::new();
-        dst.providers
-            .create_provider(
-                "LocalOnly",
-                "https://local.example/v1",
-                ProtocolKind::OpenAiChat,
-                None,
-                None,
-            )
-            .unwrap();
-        dst.catalog
-            .set_default_context(ContextPreset::K800)
-            .unwrap();
-        dst.catalog.set_subagent_mode(SubagentMode::Sync).unwrap();
-        dst.image_gen
-            .update(&ImageGenPatch {
-                mode: ImageGenMode::Upstream,
-                protocol: ImageGenProtocol::OpenAiImages,
-                credential_source: ImageGenCredentialSource::Provider,
-                provider_id: None,
-                model: None,
-                base_url: None,
-                api_key: Some("stay-untouched".into()),
-            })
-            .unwrap();
-
-        // First test ProvidersOnly + Merge
-        let merged = dst
-            .stores
-            .import_from_path(&BackupImportRequest {
-                path: backup_path.clone(),
-                scope: BackupImportScope::ProvidersOnly,
-                mode: BackupImportMode::Merge,
-                password: None,
-            })
-            .await
-            .unwrap();
-        assert_eq!(merged.scope, BackupImportScope::ProvidersOnly);
-        assert_eq!(merged.added_providers, 1);
-        assert_eq!(merged.preserved_providers, 1);
-        assert_eq!(
-            merged.imported_client_state,
-            BackupImportedClientState::default()
-        );
-        assert_eq!(dst.catalog.default_context(), ContextPreset::K800);
-        assert!(!dst.catalog.hide_official_models());
-        assert_eq!(dst.catalog.subagent_mode(), SubagentMode::Sync);
-        assert_eq!(dst.image_gen.config().api_key, "stay-untouched");
-        assert!(
-            dst.providers
-                .snapshot()
-                .providers
-                .iter()
-                .any(|p| p.id == acme_id)
-        );
-        assert!(
-            dst.providers
-                .snapshot()
-                .providers
-                .iter()
-                .any(|p| p.name == "LocalOnly")
-        );
-
-        // Then test ProvidersOnly + Replace (drops LocalOnly, still keeps catalog/image_gen untouched)
-        let replaced = dst
-            .stores
-            .import_from_path(&BackupImportRequest {
-                path: backup_path,
-                scope: BackupImportScope::ProvidersOnly,
-                mode: BackupImportMode::Replace,
-                password: None,
-            })
-            .await
-            .unwrap();
-        assert_eq!(replaced.custom_provider_count, 1);
-        assert_eq!(replaced.preserved_providers, 0);
-        assert_eq!(
-            replaced.imported_client_state,
-            BackupImportedClientState::default()
-        );
-        assert!(
-            !dst.providers
-                .snapshot()
-                .providers
-                .iter()
-                .any(|p| p.name == "LocalOnly")
-        );
-        assert_eq!(dst.catalog.default_context(), ContextPreset::K800);
-        assert_eq!(dst.image_gen.config().api_key, "stay-untouched");
-    }
-
-    #[tokio::test]
-    async fn invalid_backups_are_rejected_without_modifying_existing_state() {
-        let env = TestEnv::new();
-        let (existing_id, _) = env
-            .providers
-            .create_provider(
-                "Existing",
-                "https://existing.example/v1",
-                ProtocolKind::OpenAiChat,
-                Some("K"),
-                Some("sk-existing"),
-            )
-            .unwrap();
-        env.providers
-            .set_provider_enabled(&existing_id, Toggle::Enabled)
-            .await
-            .unwrap();
-
-        // 1. Unrecognized format
-        let wrong_format = env.path("wrong-format.json");
-        fs::write(
-            &wrong_format,
-            r#"{"format":"other","version":1,"exportedAt":"2026-01-01T00:00:00Z","includesSecrets":false,"payload":{}}"#,
-        )
-        .unwrap();
-        assert!(env.stores.inspect_path(&wrong_format, None).is_err());
-
-        // 2. Unsupported version
-        let bad_version = env.path("bad-version.json");
-        fs::write(
-            &bad_version,
-            r#"{"format":"cursor-byok-next-backup","version":99,"exportedAt":"2026-01-01T00:00:00Z","includesSecrets":false,"payload":{}}"#,
-        )
-        .unwrap();
-        assert!(env.stores.inspect_path(&bad_version, None).is_err());
-
-        // 3. Invalid provider URL inside payload
-        let bad_url = env.path("bad-url.json");
-        fs::write(
-            &bad_url,
-            r#"{"format":"cursor-byok-next-backup","version":1,"exportedAt":"2026-01-01T00:00:00Z","includesSecrets":false,"payload":{"providers":[{"id":"bad","name":"Bad","kind":"custom","baseUrl":"ftp://nope","protocol":"openai-chat","enabled":true,"keys":[],"models":[]}]}}"#,
-        )
-        .unwrap();
-        assert!(
-            env.stores
-                .import_from_path(&BackupImportRequest {
-                    path: bad_url,
-                    scope: BackupImportScope::All,
-                    mode: BackupImportMode::Replace,
-                    password: None,
-                })
-                .await
-                .is_err()
-        );
-
-        // 4. ProvidersOnly on backup without providers section
-        let no_providers = env.path("no-providers.json");
-        fs::write(
-            &no_providers,
-            r#"{"format":"cursor-byok-next-backup","version":1,"exportedAt":"2026-01-01T00:00:00Z","includesSecrets":false,"payload":{"catalog":{"defaultContext":"500k"}}}"#,
-        )
-        .unwrap();
-        assert!(
-            env.stores
-                .import_from_path(&BackupImportRequest {
-                    path: no_providers,
-                    scope: BackupImportScope::ProvidersOnly,
-                    mode: BackupImportMode::Merge,
-                    password: None,
-                })
-                .await
-                .is_err()
-        );
-
-        // Existing provider must remain intact.
-        let snap = env.providers.snapshot();
-        assert!(
-            snap.providers.iter().any(|p| p.id == existing_id),
-            "failed imports must never mutate existing providers"
-        );
-    }
-}
+mod tests;

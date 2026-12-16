@@ -6,6 +6,7 @@ mod client;
 mod detect;
 mod fetch;
 mod local_magpie;
+mod snapshots;
 mod store;
 
 use std::sync::{Arc, OnceLock};
@@ -30,13 +31,15 @@ pub use bridge::{
     ProviderModelView, Providers, ProvidersSnapshot,
 };
 pub(crate) use fetch::FetchedModel;
-pub use store::ProviderKind;
+pub use snapshots::ProviderKind;
+pub(crate) use snapshots::{
+    AddModelInput, CustomProviderSnapshot, LocalMagpieStatusSnapshot, ModelHeader, ModelPrice,
+    ModelPriceTier, ModelUpdate, ProviderImageModelSnapshot, ProviderKeySnapshot,
+    ProviderModelSnapshot, ProvidersSnapshotData,
+};
 pub(crate) use store::{
-    AddModelInput, CustomProviderRecord, CustomProviderSnapshot, LocalMagpieStatusSnapshot,
-    ModelHeader, ModelPrice, ModelPriceTier, ModelUpdate, ProviderImageModelSnapshot,
-    ProviderImportMode, ProviderImportStats, ProviderKeySnapshot, ProviderModelSnapshot,
-    ProvidersSnapshotData, ResolvedProviderEndpoint, SecretPolicy, Toggle,
-    summarize_backup_providers,
+    CustomProviderRecord, ProviderImportMode, ProviderImportStats, ProvidersRollbackSnapshot,
+    ResolvedProviderEndpoint, SecretPolicy, Toggle, summarize_backup_providers,
 };
 
 use client::HttpClients;
@@ -356,17 +359,15 @@ impl ProviderStore {
         incoming: &[CustomProviderRecord],
         mode: ProviderImportMode,
         secrets: SecretPolicy,
-    ) -> Result<ProviderImportStats> {
+    ) -> Result<(ProviderImportStats, ProvidersRollbackSnapshot)> {
         self.store.import_records(incoming, mode, secrets)
     }
 
-    pub(crate) fn restore_backup_raw_sync(&self, previous: &[CustomProviderRecord]) -> Result<()> {
-        let _ = self.store.import_records(
-            previous,
-            ProviderImportMode::Replace,
-            SecretPolicy::Include,
-        )?;
-        Ok(())
+    pub(crate) fn restore_backup_rollback_sync(
+        &self,
+        snapshot: ProvidersRollbackSnapshot,
+    ) -> Result<()> {
+        self.store.restore_rollback(snapshot)
     }
 
     pub(crate) async fn refresh_local_magpie_runtime(&self) {

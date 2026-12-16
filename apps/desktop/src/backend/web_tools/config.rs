@@ -461,6 +461,36 @@ impl WebToolsSettings {
         config
     }
 
+    pub(crate) fn snapshot_for_rollback(&self) -> Result<WebToolsRollbackSnapshot> {
+        let state = self.state.read().clone();
+        let disk_bytes = match fs::read(&self.path) {
+            Ok(data) => Some(data),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(WebToolsRollbackSnapshot { state, disk_bytes })
+    }
+
+    pub(crate) fn restore_rollback(&self, snapshot: WebToolsRollbackSnapshot) -> Result<()> {
+        match snapshot.disk_bytes.as_deref() {
+            Some(data) => {
+                if let Some(parent) = self.path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                crate::storage::write_with_mode(&self.path, data, 0o600)?;
+            }
+            None => match fs::remove_file(&self.path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            },
+        }
+        *self.state.write() = snapshot.state;
+        Ok(())
+    }
+
     pub(crate) fn replace_config(
         &self,
         incoming: WebToolsConfig,
@@ -513,6 +543,12 @@ impl WebToolsSettings {
 pub(crate) enum SecretMode {
     Include,
     Redact,
+}
+
+/// Raw pre-import web-tools state used to roll back a partially failed backup import.
+pub(crate) struct WebToolsRollbackSnapshot {
+    state: WebToolsConfig,
+    disk_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

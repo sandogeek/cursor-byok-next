@@ -488,6 +488,7 @@ const backup = {
     exportedAt: "2026-12-16T10:00:00Z",
     appVersion: "0.1.6",
     encrypted: false,
+    contentDigest: "visual-mock-digest",
     includesSecrets: true,
     preview: {
       customProviderCount: 2,
@@ -510,6 +511,7 @@ const backup = {
     scope: "all" as const,
     mode: "merge" as const,
     includesSecrets: true,
+    providersIncluded: true,
     customProviderCount: 2,
     addedProviders: 1,
     updatedProviders: 1,

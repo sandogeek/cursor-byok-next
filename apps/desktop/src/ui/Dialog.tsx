@@ -40,6 +40,7 @@ export function Dialog(props: {
   children?: JSX.Element;
   cancelLabel?: string;
   cancelTestID?: string;
+  cancelDisabled?: boolean;
   confirmLabel?: string;
   confirmTestID?: string;
   confirmDisabled?: boolean;
@@ -289,6 +290,7 @@ export function Dialog(props: {
           <Button
             label={props.cancelLabel ?? t("common.cancel")}
             testID={props.cancelTestID}
+            disabled={props.cancelDisabled}
             onPress={props.onCancel}
           />
           <If when={props.confirmLabel}>

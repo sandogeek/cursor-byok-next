@@ -213,12 +213,12 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
    * the latter is the desktop shell's, as NSH's `setColorScheme` stops at the
    * views. Failing to tint the bar must not undo the choice itself.
    */
-  const applyAppearance = (value: Appearance) => {
+  const applyAppearance = async (value: Appearance): Promise<void> => {
     appearance.set(value);
-    chooseAppearance(value);
     desktopService.setAppearance(value).catch((cause: unknown) => {
       console.warn("the native window appearance did not change", cause);
     });
+    await chooseAppearance(value);
   };
 
   const perform = async (operation: () => Promise<void>) => {
@@ -467,14 +467,18 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
   };
 
   const collectBackupClientState = async (): Promise<BackupClientState> => {
-    const [savedAppearance, savedLocale] = await Promise.all([
+    const [savedAppearance, savedLocale, desktopState, harnessState] = await Promise.all([
       readAppearance(),
       readLocale(),
+      desktopService.snapshot(),
+      takeover.status(),
     ]);
-    const desktopState = desktop() ?? initialDesktop;
+    syncFontStateFromDesktop(desktopState);
+    desktop.mutate(desktopState);
+    takeoverController.mutate(harnessState);
     return {
-      preferredProxyPort: current().preferredProxyPort ?? null,
-      grokCli: current().grokCli.settings ?? defaultGrokCliSettings,
+      preferredProxyPort: harnessState.preferredProxyPort ?? null,
+      grokCli: harnessState.grokCli.settings ?? defaultGrokCliSettings,
       desktop: {
         showDockIcon: desktopState.showDockIcon,
         silentStart: desktopState.silentStart,
@@ -526,8 +530,22 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
       try {
         let nextDesktop = await desktopService.setSilentStart(imported.desktop.silentStart);
         nextDesktop = await desktopService.setDockIconVisible(imported.desktop.showDockIcon);
-        nextDesktop = await desktopService.setInterfaceFont(imported.desktop.interfaceFont);
-        syncFontStateFromDesktop(nextDesktop);
+        if (current().platform === "windows") {
+          const updatedFont = await chooseInterfaceFont(
+            desktopService,
+            imported.desktop.interfaceFont,
+          );
+          if (updatedFont != null) {
+            nextDesktop = updatedFont;
+          } else {
+            warnings.push(
+              t("settings.font.downloadFailed", { message: fontDownloadError() }),
+            );
+          }
+        } else {
+          nextDesktop = await desktopService.setInterfaceFont(imported.desktop.interfaceFont);
+          syncFontStateFromDesktop(nextDesktop);
+        }
         desktop.mutate(nextDesktop);
       } catch (cause) {
         warnings.push(errorText(cause));
@@ -535,9 +553,21 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
     }
 
     if (imported.ui != null) {
-      applyAppearance(imported.ui.appearance);
-      chooseLocale(imported.ui.locale ?? null);
-      setAutoUpdateCheck(imported.ui.autoUpdateCheck);
+      try {
+        await applyAppearance(imported.ui.appearance);
+      } catch (cause) {
+        warnings.push(errorText(cause));
+      }
+      try {
+        await chooseLocale(imported.ui.locale ?? null);
+      } catch (cause) {
+        warnings.push(errorText(cause));
+      }
+      try {
+        await setAutoUpdateCheck(imported.ui.autoUpdateCheck);
+      } catch (cause) {
+        warnings.push(errorText(cause));
+      }
     }
 
     return warnings.length > 0 ? warnings.join("; ") : null;
@@ -773,7 +803,11 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
                   label={t("settings.appearance.title")}
                   value={appearance()}
                   options={appearanceOptions()}
-                  onChange={(next) => applyAppearance(next as Appearance)}
+                  onChange={(next) => {
+                    void applyAppearance(next as Appearance).catch((cause: unknown) => {
+                      error.set(errorText(cause));
+                    });
+                  }}
                 />
               </SettingRow>
               <SettingRow title={t("settings.language.title")} description={t("settings.language.description")} divided>
@@ -783,7 +817,11 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
                     testID="settings-language"
                     value={localePreference()}
                     items={languageItems()}
-                    onChange={(value) => chooseLocale(value === "system" ? null : value)}
+                    onChange={(value) => {
+                      void chooseLocale(value === "system" ? null : value).catch((cause: unknown) => {
+                        error.set(errorText(cause));
+                      });
+                    }}
                   />
                 </View>
               </SettingRow>
@@ -1191,7 +1229,11 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
                   checked={autoUpdateCheck()}
                   testID="settings-auto-update"
                   label={t("settings.updates.autoCheckTitle")}
-                  onChange={({ checked }) => setAutoUpdateCheck(checked)}
+                  onChange={({ checked }) => {
+                    void setAutoUpdateCheck(checked).catch((cause: unknown) => {
+                      error.set(errorText(cause));
+                    });
+                  }}
                 />
               </SettingRow>
               <If when={updateState().update !== null && (updateState().status === "available" || updateState().status === "downloading" || updateState().status === "ready" || updateState().status === "failed")}>

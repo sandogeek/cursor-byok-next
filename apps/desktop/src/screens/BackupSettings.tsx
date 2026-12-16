@@ -98,11 +98,16 @@ export function BackupSettings(props: {
 
   const controlsDisabled = () => props.busy() || working();
 
-  const closeExportDialog = () => {
+  const resetExportDialog = () => {
     exportOpen.set(false);
     exportPassword.set("");
     exportConfirmPassword.set("");
     exportError.set("");
+  };
+
+  const closeExportDialog = () => {
+    if (working()) return;
+    resetExportDialog();
   };
 
   const openExportDialog = () => {
@@ -114,11 +119,16 @@ export function BackupSettings(props: {
     exportOpen.set(true);
   };
 
-  const closeImportDialog = () => {
+  const resetImportDialog = () => {
     importPath.set(null);
     importInspect.set(null);
     importPassword.set("");
     importError.set("");
+  };
+
+  const closeImportDialog = () => {
+    if (working()) return;
+    resetImportDialog();
   };
 
   const exportPasswordValidation = () => {
@@ -138,6 +148,9 @@ export function BackupSettings(props: {
 
   const submitExport = async () => {
     if (exportConfirmDisabled()) return;
+    const reqIncludeSecrets = includeSecrets();
+    const reqPassword = encryptEnabled() ? exportPassword() : null;
+    const reqAppVersion = props.appVersion();
     working.set(true);
     exportError.set("");
     props.onError("");
@@ -147,12 +160,12 @@ export function BackupSettings(props: {
       const clientState = await props.collectClientState();
       const result = await props.backup.exportBackup({
         path,
-        includeSecrets: includeSecrets(),
-        password: encryptEnabled() ? exportPassword() : null,
-        appVersion: props.appVersion(),
+        includeSecrets: reqIncludeSecrets,
+        password: reqPassword,
+        appVersion: reqAppVersion,
         clientState,
       });
-      closeExportDialog();
+      resetExportDialog();
       exportNotice.set(
         t(
           result.encrypted
@@ -197,11 +210,12 @@ export function BackupSettings(props: {
 
   const decryptImport = async () => {
     const path = importPath();
-    if (!path || importPassword().length === 0 || controlsDisabled()) return;
+    const password = importPassword();
+    if (!path || password.length === 0 || controlsDisabled()) return;
     working.set(true);
     importError.set("");
     try {
-      const inspected = await props.backup.inspectBackup(path, importPassword());
+      const inspected = await props.backup.inspectBackup(path, password);
       importInspect.set(inspected);
       if (inspected.status === "wrong-password") {
         importError.set(t("settings.backup.passwordDialog.wrongPassword"));
@@ -219,37 +233,50 @@ export function BackupSettings(props: {
   const confirmImport = async () => {
     const path = importPath();
     const inspected = importInspect();
+    const scope = importScope();
+    const mode = importMode();
+    const password = inspected?.encrypted ? importPassword() : null;
     if (!path || !inspected || inspected.status !== "ready" || controlsDisabled()) return;
     working.set(true);
     importError.set("");
     try {
       const result = await props.backup.importBackup({
         path,
-        scope: importScope(),
-        mode: importMode(),
-        password: inspected.encrypted ? importPassword() : null,
+        expectedDigest: inspected.contentDigest,
+        scope,
+        mode,
+        password,
       });
       const partialWarning = await props.onImported(result);
-      closeImportDialog();
+      resetImportDialog();
       if (partialWarning) {
         importNoticeTone.set("warning");
         importNotice.set(t("settings.backup.importPartialWarning", { message: partialWarning }));
       } else {
         importNoticeTone.set("muted");
-        importNotice.set(
-          t(
-            result.scope === "providers-only"
-              ? "settings.backup.importSuccessProvidersOnly"
-              : "settings.backup.importSuccessAll",
-            {
+        if (result.scope === "providers-only") {
+          importNotice.set(
+            t("settings.backup.importSuccessProvidersOnly", {
               providers: String(result.customProviderCount),
               added: String(result.addedProviders),
               updated: String(result.updatedProviders),
               preserved: String(result.preservedProviders),
               models: String(result.modelCount),
-            },
-          ),
-        );
+            }),
+          );
+        } else if (!result.providersIncluded) {
+          importNotice.set(t("settings.backup.importSuccessSettingsOnly"));
+        } else {
+          importNotice.set(
+            t("settings.backup.importSuccessAll", {
+              providers: String(result.customProviderCount),
+              added: String(result.addedProviders),
+              updated: String(result.updatedProviders),
+              preserved: String(result.preservedProviders),
+              models: String(result.modelCount),
+            }),
+          );
+        }
       }
     } catch (cause) {
       importError.set(errorText(cause));
@@ -363,6 +390,10 @@ export function BackupSettings(props: {
         titleIcon="archive"
         description={t("settings.backup.exportDialog.description")}
         cancelLabel={t("common.cancel")}
+        cancelTestID="backup-export-cancel"
+        cancelDisabled={working()}
+        closeOnEscape={!working()}
+        closeOnBackdropPress={!working()}
         confirmLabel={t("settings.backup.exportDialog.confirm")}
         confirmTestID="backup-export-confirm"
         confirmDisabled={exportConfirmDisabled()}
@@ -476,6 +507,10 @@ export function BackupSettings(props: {
           fileName: importInspect()?.fileName ?? "",
         })}
         cancelLabel={t("common.cancel")}
+        cancelTestID="backup-import-password-cancel"
+        cancelDisabled={working()}
+        closeOnEscape={!working()}
+        closeOnBackdropPress={!working()}
         confirmLabel={t("settings.backup.passwordDialog.confirm")}
         confirmTestID="backup-import-decrypt"
         confirmDisabled={controlsDisabled() || importPassword().length === 0}
@@ -516,6 +551,10 @@ export function BackupSettings(props: {
         titleIcon="archive"
         description={t("settings.backup.importDialog.description")}
         cancelLabel={t("common.cancel")}
+        cancelTestID="backup-import-cancel"
+        cancelDisabled={working()}
+        closeOnEscape={!working()}
+        closeOnBackdropPress={!working()}
         confirmLabel={t("settings.backup.importDialog.confirm")}
         confirmTestID="backup-import-confirm"
         confirmDisabled={importConfirmDisabled()}

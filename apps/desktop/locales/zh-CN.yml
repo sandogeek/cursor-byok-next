@@ -604,6 +604,7 @@ settings:
     importDescription: 从备份文件恢复配置，支持导入前预览并选择恢复范围与合并或覆盖。
     importAction: 导入备份…
     importSuccessAll: "已恢复全部配置：共 %{providers} 个供应商（新增 %{added}、更新 %{updated}、保留 %{preserved}）、%{models} 个模型。"
+    importSuccessSettingsOnly: "已恢复备份中包含的系统设置，未修改本地供应商与模型。"
     importSuccessProvidersOnly: "已仅恢复供应商与模型：共 %{providers} 个供应商（新增 %{added}、更新 %{updated}、保留 %{preserved}）、%{models} 个模型，其他设置保持不变。"
     importPartialWarning: "主配置已导入，但部分桌面偏好应用失败：%{message}"
     exportDialog:
@@ -640,8 +641,8 @@ settings:
       providerSummary: "%{providers} 个自定义供应商 · %{models} 个模型 · %{keys} 个密钥"
       sectionsLabel: 包含配置项
       providersOnlySkippedHint: 仅恢复供应商与模型，其余配置项将被跳过。
-      noSecretsMergeHint: 此备份不含 API 密钥；合并模式会保留本地已有同名供应商与工具的密钥。
-      noSecretsMergeProvidersHint: 此备份不含 API 密钥；合并模式会保留本地已有同名供应商的密钥，新增供应商需随后补充密钥。
+      noSecretsMergeHint: 此备份不含 API 密钥；合并模式会保留本地已有相同 ID 的供应商与工具的密钥。
+      noSecretsMergeProvidersHint: 此备份不含 API 密钥；合并模式会保留本地已有相同 ID 的供应商的密钥，新增供应商需随后补充密钥。
       noSecretsReplaceHint: 此备份不含 API 密钥；覆盖模式会清空已有密钥，如需保留请切换到合并模式。
       noSecretsReplaceProvidersHint: 此备份不含 API 密钥；覆盖模式会清空供应商密钥，如需保留请切换到合并模式。
       scopeLabel: 导入范围

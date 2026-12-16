@@ -495,7 +495,7 @@ function options(
           };
           return imageGen;
         },
-        "backup.pickExportPath": ({ suggestedName }: { suggestedName: string }): string | null => {
+        "backup.pickExportPath": ({ suggestedName }: { suggestedName: string }): string | null | Promise<string | null> => {
           calls.push(`backup-pick-export:${suggestedName}`);
           return "/tmp/exported-backup.json";
         },
@@ -530,6 +530,7 @@ function options(
           return {
             status: "ready",
             fileName: path.split("/").pop() ?? path,
+            contentDigest: "digest-mock-1",
             formatVersion: 1,
             exportedAt: "2026-12-16T10:00:00Z",
             appVersion: "0.1.6",
@@ -556,10 +557,12 @@ function options(
           calls.push(
             `backup-import:${request.path}:${request.scope}:${request.mode}:pw=${request.password ? 1 : 0}`,
           );
+          calls.push(`backup-import-digest:${request.expectedDigest}`);
           return {
             scope: request.scope,
             mode: request.mode,
             includesSecrets: true,
+            providersIncluded: true,
             customProviderCount: 2,
             addedProviders: 1,
             updatedProviders: 1,
@@ -3920,6 +3923,7 @@ test("加密备份导入在密码错误时保留弹窗提示，输入正确密�
       return {
         status: "needs-password",
         fileName: "secret-backup.json",
+        contentDigest: "digest-secret-1",
         formatVersion: 1,
         exportedAt: "2026-12-16T10:00:00Z",
         appVersion: "0.1.6",
@@ -3932,6 +3936,7 @@ test("加密备份导入在密码错误时保留弹窗提示，输入正确密�
       return {
         status: "wrong-password",
         fileName: "secret-backup.json",
+        contentDigest: "digest-secret-1",
         formatVersion: 1,
         exportedAt: "2026-12-16T10:00:00Z",
         appVersion: "0.1.6",
@@ -3943,6 +3948,7 @@ test("加密备份导入在密码错误时保留弹窗提示，输入正确密�
     return {
       status: "ready",
       fileName: "secret-backup.json",
+      contentDigest: "digest-secret-1",
       formatVersion: 1,
       exportedAt: "2026-12-16T10:00:00Z",
       appVersion: "0.1.6",
@@ -4001,4 +4007,216 @@ test("取消系统文件选择对话框时配置备份导入静默返回且不�
   await app.waitUntil(() => calls.includes("backup-pick-import:cancel"));
   expect(app.shows("id:backup-import-confirm")).toBe(false);
   expect(app.shows("id:backup-import-password")).toBe(false);
+});
+
+test("加密导出执行期间忽略取消并保持提交时的加密密码不退化为明文", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  let resolvePick!: (path: string | null) => void;
+  setup.host.handlers["backup.pickExportPath"] = () =>
+    new Promise<string | null>((resolve) => {
+      calls.push("backup-pick-export:pending");
+      resolvePick = resolve;
+    });
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-export"));
+
+  await app.press("id:settings-backup-export");
+  await app.waitUntil(() => app.shows("id:backup-export-encrypt"));
+  await app.press("id:backup-export-encrypt");
+  await app.waitUntil(() => app.shows("id:backup-export-password"));
+  await app.type("id:backup-export-password", "keep-encrypted-pw");
+  await app.type("id:backup-export-password-confirm", "keep-encrypted-pw");
+
+  const submitPromise = app.press("id:backup-export-confirm");
+  await app.waitUntil(() => calls.includes("backup-pick-export:pending"));
+
+  // Try dismissing with Escape while export is in-flight: dialog must stay open and password intact.
+  await app.keyboard.press("Escape");
+  expect(app.shows("id:backup-export-confirm")).toBe(true);
+
+  resolvePick("/tmp/in-flight-encrypted.json");
+  await submitPromise;
+  await app.waitUntil(() =>
+    calls.some((entry) => entry.startsWith("backup-export:/tmp/in-flight-encrypted.json:")),
+  );
+  expect(
+    calls.some((entry) =>
+      entry.startsWith("backup-export:/tmp/in-flight-encrypted.json:secrets=1:enc=1:"),
+    ),
+  ).toBe(true);
+});
+
+test("配置备份导入会将预览阶段的文件摘要透传至确认导入请求", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-import"));
+
+  await app.press("id:settings-backup-import");
+  await app.waitUntil(() => app.shows("id:backup-import-confirm"));
+  await app.press("id:backup-import-confirm");
+
+  await app.waitUntil(() => calls.includes("backup-import-digest:digest-mock-1"));
+});
+
+test("Windows 导入增强字体偏好时会触发字体安装，失败时纳入部分警告", async () => {
+  const calls: string[] = [];
+  const winSetup = options({ ...ready, platform: "windows" }, calls);
+  winSetup.host.handlers["backup.importBackup"] = ({
+    request,
+  }: {
+    request: BackupImportRequest;
+  }): BackupImportResult => {
+    calls.push(`backup-import-win:${request.expectedDigest}`);
+    return {
+      scope: request.scope,
+      mode: request.mode,
+      includesSecrets: true,
+      providersIncluded: true,
+      customProviderCount: 1,
+      addedProviders: 1,
+      updatedProviders: 0,
+      preservedProviders: 0,
+      modelCount: 1,
+      importedClientState: {
+        desktop: {
+          showDockIcon: true,
+          silentStart: false,
+          interfaceFont: "enhanced",
+        },
+      },
+    };
+  };
+  winSetup.host.handlers["desktop.installEnhancedFont"] = () => {
+    calls.push("font:install-fail");
+    throw new Error("字体镜像不可达");
+  };
+
+  const winApp = await open("./test-fixtures/App.tsx", winSetup);
+  await winApp.press("系统设置");
+  await winApp.waitUntil(() => winApp.shows("id:settings-tab-network"));
+  await winApp.press("id:settings-tab-network");
+  await winApp.waitUntil(() => winApp.shows("id:settings-backup-import"));
+
+  await winApp.press("id:settings-backup-import");
+  await winApp.waitUntil(() => winApp.shows("id:backup-import-confirm"));
+  await winApp.press("id:backup-import-confirm");
+
+  await winApp.waitUntil(() => calls.includes("font:install-fail"));
+  await winApp.waitUntil(() =>
+    winApp.texts().some((text) => text.includes("字体镜像不可达")),
+  );
+  expect(calls).not.toContain("font:enhanced");
+});
+
+test("配置备份导入时界面偏好持久化失败会纳入部分警告而不报告静默成功", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  (setup.modules.nsh as Record<string, unknown>)["Storage.setItem"] = async () => {
+    calls.push("storage-set-fail");
+    throw new Error("偏好存储不可写");
+  };
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-import"));
+
+  await app.press("id:settings-backup-import");
+  await app.waitUntil(() => app.shows("id:backup-import-confirm"));
+  await app.press("id:backup-import-confirm");
+
+  await app.waitUntil(() => calls.includes("storage-set-fail"));
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("偏好存储不可写")),
+  );
+});
+
+test("导出备份时读取桌面偏好失败会中止导出并在弹窗报错，不写入占位默认值", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  let desktopCalls = 0;
+  const originalSnapshot = setup.host.handlers["desktop.snapshot"];
+  setup.host.handlers["desktop.snapshot"] = () => {
+    desktopCalls += 1;
+    if (desktopCalls >= 2) {
+      calls.push("desktop-snapshot-fail");
+      throw new Error("无法读取桌面偏好");
+    }
+    return originalSnapshot();
+  };
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-export"));
+
+  await app.press("id:settings-backup-export");
+  await app.waitUntil(() => app.shows("id:backup-export-confirm"));
+  await app.press("id:backup-export-confirm");
+
+  await app.waitUntil(() => calls.includes("desktop-snapshot-fail"));
+  await app.waitUntil(() => app.texts().includes("无法读取桌面偏好"));
+  expect(calls.some((entry) => entry.startsWith("backup-export:"))).toBe(false);
+});
+
+test("不含供应商模块的部分备份导入后显示系统设置恢复文案而非零供应商统计", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  setup.host.handlers["backup.inspectBackup"] = ({ path }: { path: string }): BackupInspectResult => ({
+    status: "ready",
+    fileName: path.split("/").pop() ?? path,
+    contentDigest: "digest-settings-only",
+    formatVersion: 1,
+    exportedAt: "2026-12-16T10:00:00Z",
+    appVersion: "0.1.6",
+    encrypted: false,
+    includesSecrets: false,
+    preview: {
+      customProviderCount: 0,
+      modelCount: 0,
+      keyCount: 0,
+      sections: ["catalog"],
+    },
+  });
+  setup.host.handlers["backup.importBackup"] = ({
+    request,
+  }: {
+    request: BackupImportRequest;
+  }): BackupImportResult => ({
+    scope: request.scope,
+    mode: request.mode,
+    includesSecrets: false,
+    providersIncluded: false,
+    customProviderCount: 0,
+    addedProviders: 0,
+    updatedProviders: 0,
+    preservedProviders: 0,
+    modelCount: 0,
+    importedClientState: {},
+  });
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-import"));
+
+  await app.press("id:settings-backup-import");
+  await app.waitUntil(() => app.shows("id:backup-import-confirm"));
+  await app.press("id:backup-import-confirm");
+
+  await app.waitUntil(() =>
+    app.texts().includes("已恢复备份中包含的系统设置，未修改本地供应商与模型。"),
+  );
 });

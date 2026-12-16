@@ -36,10 +36,10 @@ use super::{
     fetch::{
         FetchedModel, RawMagpiePrice, canonical_efforts, fetch_magpie_models, parse_magpie_price,
     },
+    snapshots::LocalMagpieStatusSnapshot,
     store::{
-        LOCAL_MAGPIE_DEFAULT_URL, LOCAL_MAGPIE_PROVIDER_ID, LocalMagpieConfig,
-        LocalMagpieStatusSnapshot, ResolvedCallTarget, ResolvedProviderEndpoint,
-        ResolvedTestTarget, Toggle, normalize_base_url,
+        LOCAL_MAGPIE_DEFAULT_URL, LOCAL_MAGPIE_PROVIDER_ID, LocalMagpieConfig, ResolvedCallTarget,
+        ResolvedProviderEndpoint, ResolvedTestTarget, Toggle, normalize_base_url,
     },
 };
 

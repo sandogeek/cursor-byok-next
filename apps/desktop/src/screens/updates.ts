@@ -104,6 +104,10 @@ async function readStorage(key: string): Promise<string | null> {
   }
 }
 
+async function persistStorage(key: string, value: string | null): Promise<void> {
+  await (value === null ? Storage.removeItem(key) : Storage.setItem(key, value));
+}
+
 function writeStorage(key: string, value: string | null) {
   try {
     void (value === null ? Storage.removeItem(key) : Storage.setItem(key, value));
@@ -137,14 +141,14 @@ export async function restoreUpdatePreferences(): Promise<void> {
 }
 
 /** Enables or disables background periodic update checks. */
-export function setAutoUpdateCheck(enabled: boolean, persist = true) {
+export async function setAutoUpdateCheck(enabled: boolean, persist = true): Promise<void> {
   autoCheckTouched = true;
   autoUpdateCheck.set(enabled);
-  if (persist) {
-    writeStorage(storageKey("autoCheck"), enabled ? null : "false");
-  }
   if (enabled && !appInfo().development) {
     void checkDueUpdates({ persist });
+  }
+  if (persist) {
+    await persistStorage(storageKey("autoCheck"), enabled ? null : "false");
   }
 }
 

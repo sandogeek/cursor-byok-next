@@ -15,10 +15,10 @@ const isAppearance = (value: string | null): value is Appearance =>
   value !== null && APPEARANCES.some((appearance) => appearance === value);
 
 /** Applies the choice now; "system" follows the device again. */
-export function chooseAppearance(appearance: Appearance) {
+export async function chooseAppearance(appearance: Appearance): Promise<void> {
   setColorScheme(appearance);
   const key = appearanceStorageKey();
-  void (appearance === "system" ? Storage.removeItem(key) : Storage.setItem(key, appearance));
+  await (appearance === "system" ? Storage.removeItem(key) : Storage.setItem(key, appearance));
 }
 
 /** The stored choice; "system" while the user never made one. */

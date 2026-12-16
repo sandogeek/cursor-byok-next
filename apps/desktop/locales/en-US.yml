@@ -604,6 +604,7 @@ settings:
     importDescription: Restore settings from a backup file with a preview before applying, and choose scope and merge or replace behavior.
     importAction: Import backup…
     importSuccessAll: "Restored all settings: %{providers} providers (%{added} added, %{updated} updated, %{preserved} kept), %{models} models."
+    importSuccessSettingsOnly: "Restored the settings included in this backup. Local providers and models were left unchanged."
     importSuccessProvidersOnly: "Restored providers and models only: %{providers} providers (%{added} added, %{updated} updated, %{preserved} kept), %{models} models. Other settings stayed unchanged."
     importPartialWarning: "Core configuration imported, but some desktop preferences could not be applied: %{message}"
     exportDialog:
