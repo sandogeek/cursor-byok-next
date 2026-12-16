@@ -30,7 +30,7 @@ interface Frame {
 export function ChoiceGroup(props: {
   label: string;
   value: string;
-  options: { value: string; title: string; testID?: string }[];
+  options: { value: string; title: string; testID?: string; disabled?: boolean }[];
   disabled?: boolean;
   onChange: (value: string) => void;
 }) {
@@ -199,13 +199,16 @@ export function ChoiceGroup(props: {
         <Each of={props.options} key={(option) => option.value}>
           {(option) => {
             const selected = () => props.value === option().value;
+            const itemDisabled = () => Boolean(props.disabled || option().disabled);
             return (
               <Radio
                 checked={selected()}
-                disabled={props.disabled}
+                disabled={itemDisabled()}
                 testID={option().testID}
                 accessibilityLabel={option().title}
-                onChange={() => props.onChange(option().value)}
+                onChange={() => {
+                  if (!itemDisabled()) props.onChange(option().value);
+                }}
                 onLayout={({ bounds }) => {
                   frames.set(option().value, {
                     x: bounds.origin.x,
@@ -222,7 +225,7 @@ export function ChoiceGroup(props: {
                     ? indicator()
                       ? "border-transparent"
                       : "border-segment-selected-border/50 bg-segment-selected shadow-sm"
-                    : props.disabled
+                    : itemDisabled()
                       ? "border-transparent"
                       : "border-transparent hover:bg-segment-hover/70 active:bg-segment-selected/60"
                 } disabled:opacity-45`}

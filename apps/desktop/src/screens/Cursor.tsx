@@ -18,6 +18,7 @@ import type { ImageGenPreferences } from "./ImageGenSettings";
 import type { WebToolsPreferences } from "./WebToolsSettings";
 import {
   AppServicesContext,
+  type BackupPreferences,
   type DesktopPreferences,
   type ModelPreferences,
 } from "./services";
@@ -36,12 +37,12 @@ import {
   openUpdateDialog,
 } from "./updates";
 
-export type { CursorTakeover, DesktopPreferences, ImageGenPreferences, ModelPreferences, WebToolsPreferences };
+export type { BackupPreferences, CursorTakeover, DesktopPreferences, ImageGenPreferences, ModelPreferences, WebToolsPreferences };
 
 type Page = "overview" | "calls" | "providers" | "settings";
 const PAGE_ORDER: readonly Page[] = ["overview", "calls", "providers", "settings"];
 
-export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; imageGen?: ImageGenPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
+export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; desktop: DesktopPreferences; models: ModelPreferences; providers: CustomProvidersCatalog; webTools?: WebToolsPreferences; imageGen?: ImageGenPreferences; backup?: BackupPreferences; trayIcon: ImageAsset | string; silentStart?: boolean; development?: boolean; onWindow?: (window: WindowRef) => void }) {
   const window = currentWindow();
   props.onWindow?.(window);
   const isDev = Boolean(props.development);
@@ -217,6 +218,7 @@ export function Cursor(props: { takeover: CursorTakeover; calls: CallLog; deskto
     providers: props.providers,
     webTools: props.webTools,
     imageGen: props.imageGen,
+    backup: props.backup,
   };
   const title = () =>
     page() === "overview" ? t("nav.overview")

@@ -115,7 +115,7 @@ impl Default for GrokCliSettings {
 }
 
 impl GrokCliSettings {
-    fn normalize(mut self) -> Self {
+    pub(crate) fn normalize(mut self) -> Self {
         self.prompt_suggestions_model = normalize_optional_model(self.prompt_suggestions_model);
         self.prompt_suggestions_reasoning_effort = self
             .prompt_suggestions_model

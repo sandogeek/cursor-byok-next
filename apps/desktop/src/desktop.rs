@@ -90,7 +90,8 @@ impl WindowPresence {
 /// them is `AppKit`'s and follows the window's appearance, which NSH does not
 /// set. The desktop shell sets that here as well, so a forced dark app has a
 /// dark title bar.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum AppAppearance {
     /// Follow the system (default).
     #[default]

@@ -593,6 +593,79 @@ settings:
     clearDetails: Clear details
     clearAll: Clear all
     degraded: Call records may be incomplete. Try again shortly.
+  backup:
+    title: Configuration backup
+    exportTitle: Export backup
+    exportDescription: Export custom providers, models, tools, CLI, port, and interface preferences to one JSON file. Excludes local CA, takeover runtime state, and call logs.
+    exportAction: Export backup…
+    exportSuccess: "Exported to %{fileName} (%{providers} providers, %{models} models)"
+    exportSuccessEncrypted: "Exported encrypted backup to %{fileName} (%{providers} providers, %{models} models)"
+    importTitle: Import backup
+    importDescription: Restore settings from a backup file with a preview before applying, and choose scope and merge or replace behavior.
+    importAction: Import backup…
+    importSuccessAll: "Restored all settings: %{providers} providers (%{added} added, %{updated} updated, %{preserved} kept), %{models} models."
+    importSuccessProvidersOnly: "Restored providers and models only: %{providers} providers (%{added} added, %{updated} updated, %{preserved} kept), %{models} models. Other settings stayed unchanged."
+    importPartialWarning: "Core configuration imported, but some desktop preferences could not be applied: %{message}"
+    exportDialog:
+      title: Export configuration backup
+      description: The exported JSON contains portable app settings only. Local CA keys and call logs are never included.
+      includeSecrets: Include API keys
+      includeSecretsHintOn: Includes API keys for custom providers, web tools, and image generation, plus custom model headers. Keep the file safe and consider encrypting it.
+      includeSecretsHintOff: Omits all API keys and custom model headers, exporting structure and settings only for safe sharing or templates.
+      encrypt: Encrypt with password
+      encryptHint: Protects the backup payload with PBKDF2-HMAC-SHA256 and AES-256-GCM. You will need the same password to import it.
+      password: Password
+      passwordPlaceholder: Enter encryption password
+      confirmPassword: Confirm password
+      confirmPasswordPlaceholder: Re-enter encryption password
+      passwordRequired: Enter a password to encrypt the backup.
+      passwordMismatch: Passwords do not match.
+      confirm: Choose location & export
+    passwordDialog:
+      title: Enter backup password
+      description: "The backup file %{fileName} is encrypted. Enter its password to decrypt and preview its contents."
+      password: Backup password
+      passwordPlaceholder: Enter backup password
+      wrongPassword: Incorrect password or corrupted backup file. Try again.
+      confirm: Decrypt & preview
+    importDialog:
+      title: Import configuration backup
+      description: Review the backup summary and choose what to restore and how conflicts are handled. Changes take effect immediately.
+      metaLine: "Exported %{exportedAt} · v%{appVersion}"
+      metaTimeOnly: "Exported %{exportedAt}"
+      encryptedBadge: Encrypted
+      plaintextBadge: Plaintext
+      secretsIncludedBadge: Keys included
+      secretsOmittedBadge: No keys
+      providerSummary: "%{providers} custom providers · %{models} models · %{keys} keys"
+      sectionsLabel: Included sections
+      providersOnlySkippedHint: Only providers and models will be restored; all other sections will be skipped.
+      noSecretsMergeHint: This backup omits API keys. Merge mode keeps existing local keys for matching providers and tools.
+      noSecretsMergeProvidersHint: This backup omits API keys. Merge mode keeps existing local keys for matching providers; newly added providers will need keys added later.
+      noSecretsReplaceHint: This backup omits API keys. Replace mode clears existing keys; switch to Merge mode to keep them.
+      noSecretsReplaceProvidersHint: This backup omits API keys. Replace mode clears provider keys; switch to Merge mode to keep them.
+      scopeLabel: Import scope
+      scopeAll: All settings
+      scopeProvidersOnly: Providers & models only
+      noProvidersInBackup: This backup does not contain any providers or models.
+      modeLabel: Restore strategy
+      modeMergeTitle: Merge providers
+      modeMergeAllDescription: Keep existing local providers, add or update matching IDs from the backup, and apply all other settings from the backup.
+      modeMergeProvidersDescription: Merge providers and models from the backup (keeping local-only providers and updating matching IDs) without changing any other settings.
+      modeReplaceTitle: Replace existing
+      modeReplaceAllDescription: Replace all custom providers and app settings with the backup. Local-only providers will be removed.
+      modeReplaceProvidersDescription: Replace the custom provider list with the backup while keeping all other app settings untouched.
+      confirm: Import backup
+    sections:
+      providers: Custom providers
+      localMagpie: Local Magpie
+      catalog: Models & loop
+      webTools: Web tools
+      imageGen: Image generation
+      grokCli: Grok CLI
+      preferredPort: Proxy port
+      desktop: Desktop & startup
+      ui: Interface preferences
   models:
     title: Model picker
     defaultContext: Default context size

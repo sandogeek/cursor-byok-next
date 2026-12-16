@@ -169,6 +169,47 @@ impl ImageGenSettings {
         *self.state.write() = next;
         Ok(snapshot)
     }
+
+    pub(crate) fn export_config(&self, include_secrets: SecretMode) -> ImageGenConfig {
+        let mut config = self.state.read().clone();
+        if include_secrets == SecretMode::Redact {
+            config.api_key.clear();
+        }
+        config
+    }
+
+    pub(crate) fn replace_config(
+        &self,
+        incoming: ImageGenConfig,
+        secrets: SecretRestoreMode,
+    ) -> Result<ImageGenState> {
+        let existing = self.state.read().clone();
+        let mut next = normalize_config(incoming);
+        if secrets == SecretRestoreMode::PreserveExisting && next.api_key.is_empty() {
+            next.api_key.clone_from(&existing.api_key);
+        }
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut data = serde_json::to_vec_pretty(&next)?;
+        data.push(b'\n');
+        crate::storage::write_with_mode(&self.path, &data, 0o600)?;
+        let snapshot = view_from_config(&next);
+        *self.state.write() = next;
+        Ok(snapshot)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecretMode {
+    Include,
+    Redact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecretRestoreMode {
+    Overwrite,
+    PreserveExisting,
 }
 
 static SHARED: OnceLock<Arc<ImageGenSettings>> = OnceLock::new();

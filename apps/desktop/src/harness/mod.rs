@@ -41,8 +41,10 @@ use self::{
     grok_cli::GrokCliStore,
     proxy::{ProxyRuntime, Routing},
     settings::{ManagedSettings, NoProxyBackup, SettingsStore},
-    state::{HarnessState, HarnessStateStore, PortChoice},
+    state::{HarnessState, HarnessStateStore},
 };
+
+pub(crate) use self::state::PortChoice;
 
 pub use self::account::request_uses_local_cursor_token;
 pub use self::daemon_patch::{AgentsWindowAction, AgentsWindowState, AgentsWindowStatus};

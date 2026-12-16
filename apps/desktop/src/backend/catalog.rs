@@ -326,7 +326,7 @@ struct DefaultModelNudgeDataResponse {
 /// optional BYOK models used for local Auto-Review and commit message generation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CatalogState {
+pub(crate) struct CatalogState {
     #[serde(default)]
     default_context: ContextPreset,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -592,6 +592,28 @@ impl CatalogSettings {
     /// serialized, or the file cannot be written.
     pub(crate) fn set_official_models(&self, models: OfficialModels) -> Result<()> {
         self.update_state(|state| state.hide_official_models = models.hidden())
+    }
+
+    pub(crate) fn export_state(&self) -> CatalogState {
+        self.state.read().clone()
+    }
+
+    pub(crate) fn replace_state(&self, mut next: CatalogState) -> Result<()> {
+        next.auto_review_model = normalize_optional_model(next.auto_review_model);
+        next.auto_review_reasoning_effort =
+            normalize_optional_effort(next.auto_review_reasoning_effort);
+        next.commit_message_model = normalize_optional_model(next.commit_message_model);
+        next.commit_message_reasoning_effort =
+            normalize_optional_effort(next.commit_message_reasoning_effort);
+        next.ask_question = next.ask_question.normalize();
+        let auto_review = next.auto_review_model.clone();
+        let ask_question = next.ask_question.clone();
+        let subagent_mode = next.subagent_mode;
+        self.update_state(|state| *state = next)?;
+        let _ = self.auto_review_tx.send(auto_review);
+        let _ = self.ask_question_tx.send(ask_question);
+        let _ = self.subagent_mode_tx.send(subagent_mode);
+        Ok(())
     }
 
     fn update_state(&self, mutate: impl FnOnce(&mut CatalogState)) -> Result<()> {

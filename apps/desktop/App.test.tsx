@@ -2,6 +2,11 @@ import { expect, open, test, type OpenOptions } from "nsh/test";
 import { Harness } from "cursor-byok-next/native";
 import type {
   AskQuestionSettings,
+  BackupExportRequest,
+  BackupExportResult,
+  BackupImportRequest,
+  BackupImportResult,
+  BackupInspectResult,
   CallDetail,
   CallRecord,
   CallsSnapshot,
@@ -489,6 +494,104 @@ function options(
                 : "",
           };
           return imageGen;
+        },
+        "backup.pickExportPath": ({ suggestedName }: { suggestedName: string }): string | null => {
+          calls.push(`backup-pick-export:${suggestedName}`);
+          return "/tmp/exported-backup.json";
+        },
+        "backup.pickImportPath": (): string | null => {
+          calls.push("backup-pick-import");
+          return "/tmp/incoming-backup.json";
+        },
+        "backup.exportBackup": ({ request }: { request: BackupExportRequest }): BackupExportResult => {
+          calls.push(
+            `backup-export:${request.path}:secrets=${request.includeSecrets ? 1 : 0}:enc=${request.password ? 1 : 0}:port=${request.clientState.preferredProxyPort ?? "null"}:appearance=${request.clientState.ui.appearance}:locale=${request.clientState.ui.locale ?? "system"}:autoUpdate=${request.clientState.ui.autoUpdateCheck ? 1 : 0}`,
+          );
+          return {
+            path: request.path,
+            fileName: request.path.split("/").pop() ?? request.path,
+            encrypted: Boolean(request.password),
+            includesSecrets: request.includeSecrets,
+            customProviderCount: providerList.filter((p) => p.kind === "custom").length,
+            modelCount: providerList.reduce((acc, p) => acc + p.models.length, 0),
+            keyCount: request.includeSecrets
+              ? providerList.reduce((acc, p) => acc + p.keys.length, 0)
+              : 0,
+          };
+        },
+        "backup.inspectBackup": ({
+          path,
+          password,
+        }: {
+          path: string;
+          password: string | null;
+        }): BackupInspectResult => {
+          calls.push(`backup-inspect:${path}:${password ?? ""}`);
+          return {
+            status: "ready",
+            fileName: path.split("/").pop() ?? path,
+            formatVersion: 1,
+            exportedAt: "2026-12-16T10:00:00Z",
+            appVersion: "0.1.6",
+            encrypted: false,
+            includesSecrets: true,
+            preview: {
+              customProviderCount: 2,
+              modelCount: 4,
+              keyCount: 3,
+              sections: [
+                "providers",
+                "catalog",
+                "web-tools",
+                "image-gen",
+                "grok-cli",
+                "preferred-port",
+                "desktop",
+                "ui",
+              ],
+            },
+          };
+        },
+        "backup.importBackup": ({ request }: { request: BackupImportRequest }): BackupImportResult => {
+          calls.push(
+            `backup-import:${request.path}:${request.scope}:${request.mode}:pw=${request.password ? 1 : 0}`,
+          );
+          return {
+            scope: request.scope,
+            mode: request.mode,
+            includesSecrets: true,
+            customProviderCount: 2,
+            addedProviders: 1,
+            updatedProviders: 1,
+            preservedProviders: request.mode === "merge" ? 1 : 0,
+            modelCount: 4,
+            importedClientState:
+              request.scope === "providers-only"
+                ? {}
+                : {
+                    harness: { preferredProxyPort: 41234 },
+                    grokCli: {
+                      promptSuggestions: false,
+                      promptSuggestionsModel: null,
+                      promptSuggestionsReasoningEffort: null,
+                      turnSummary: true,
+                      titleRefresh: true,
+                      sessionRecap: true,
+                      sessionSummaryModel: null,
+                      sessionSummaryReasoningEffort: null,
+                    },
+                    desktop: {
+                      showDockIcon: false,
+                      silentStart: true,
+                      interfaceFont: "system",
+                    },
+                    ui: {
+                      appearance: "dark",
+                      locale: "en-US",
+                      autoUpdateCheck: false,
+                    },
+                  },
+          };
         },
         "calls.snapshot": () => log,
         "calls.overview": () => sampleOverview,
@@ -3711,4 +3814,191 @@ test("系统设置中可配置 Grok CLI 辅助调用开关与模型", async () =
   await app.press("跟随当前会话模型");
   await app.waitUntil(() => calls.includes("grok-cli-settings:0:0:1:1::::"));
   await app.waitUntil(() => !app.shows("id:settings-grok-session-summary-effort"));
+});
+
+test("配置备份导出支持含密钥与密码加密校验", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-export"));
+
+  await app.press("id:settings-backup-export");
+  await app.waitUntil(() => app.shows("id:backup-export-confirm"));
+
+  // 开启加密后，空密码与两次密码不一致都会阻止提交
+  await app.press("id:backup-export-encrypt");
+  await app.waitUntil(() => app.shows("id:backup-export-password"));
+  await app.type("id:backup-export-password", "secret-123");
+  await app.type("id:backup-export-password-confirm", "secret-456");
+  await app.waitUntil(() => app.texts().includes("两次输入的密码不一致。"));
+
+  // 修正确认密码并关闭包含密钥开关后导出
+  await app.press("id:backup-export-include-secrets");
+  await app.clear("id:backup-export-password-confirm");
+  await app.type("id:backup-export-password-confirm", "secret-123");
+  await app.press("id:backup-export-confirm");
+
+  await app.waitUntil(() =>
+    calls.some((entry) =>
+      entry.startsWith("backup-export:/tmp/exported-backup.json:secrets=0:enc=1:"),
+    ),
+  );
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("已加密导出至 exported-backup.json")),
+  );
+});
+
+test("配置备份导入支持仅导入合并供应商与模型且不改动其他系统设置", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-import"));
+
+  await app.press("id:settings-backup-import");
+  await app.waitUntil(() => app.shows("id:backup-import-confirm"));
+  expect(app.texts()).toContain("2 个自定义供应商 · 4 个模型 · 3 个密钥");
+
+  await app.press("id:backup-import-scope-providers-only");
+  await app.waitUntil(() =>
+    app.texts().includes("仅恢复供应商与模型，其余配置项将被跳过。"),
+  );
+
+  await app.press("id:backup-import-confirm");
+  await app.waitUntil(() =>
+    calls.includes("backup-import:/tmp/incoming-backup.json:providers-only:merge:pw=0"),
+  );
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("已仅恢复供应商与模型")),
+  );
+
+  expect(calls.some((entry) => entry.startsWith("port:"))).toBe(false);
+  expect(calls.some((entry) => entry.startsWith("grok-cli-settings:"))).toBe(false);
+  expect(calls.some((entry) => entry.startsWith("dock-"))).toBe(false);
+  expect(calls.some((entry) => entry.startsWith("silent-"))).toBe(false);
+});
+
+test("配置备份全量覆盖导入同步应用端口、Grok CLI、桌面与界面偏好", async () => {
+  const calls: string[] = [];
+  const app = await open("./test-fixtures/App.tsx", options(ready, calls));
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-import"));
+
+  await app.press("id:settings-backup-import");
+  await app.waitUntil(() => app.shows("id:backup-import-mode-replace"));
+  await app.press("id:backup-import-mode-replace");
+  await app.press("id:backup-import-confirm");
+
+  await app.waitUntil(() =>
+    calls.includes("backup-import:/tmp/incoming-backup.json:all:replace:pw=0"),
+  );
+  await app.waitUntil(() => calls.includes("port:41234"));
+  await app.waitUntil(() => calls.includes("dock-off"));
+  await app.waitUntil(() => calls.includes("silent-on"));
+  await app.waitUntil(() => calls.includes("appearance:dark"));
+  await app.waitUntil(() => app.texts().includes("System settings"));
+  expect(calls).toContain("grok-cli-settings:0:1:1:1::::");
+});
+
+test("加密备份导入在密码错误时保留弹窗提示，输入正确密码后解锁预览并完成导入", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  setup.host.handlers["backup.inspectBackup"] = ({
+    path,
+    password,
+  }: {
+    path: string;
+    password: string | null;
+  }): BackupInspectResult => {
+    calls.push(`backup-inspect:${path}:${password ?? ""}`);
+    if (!password) {
+      return {
+        status: "needs-password",
+        fileName: "secret-backup.json",
+        formatVersion: 1,
+        exportedAt: "2026-12-16T10:00:00Z",
+        appVersion: "0.1.6",
+        encrypted: true,
+        includesSecrets: true,
+        preview: null,
+      };
+    }
+    if (password !== "open-sesame") {
+      return {
+        status: "wrong-password",
+        fileName: "secret-backup.json",
+        formatVersion: 1,
+        exportedAt: "2026-12-16T10:00:00Z",
+        appVersion: "0.1.6",
+        encrypted: true,
+        includesSecrets: true,
+        preview: null,
+      };
+    }
+    return {
+      status: "ready",
+      fileName: "secret-backup.json",
+      formatVersion: 1,
+      exportedAt: "2026-12-16T10:00:00Z",
+      appVersion: "0.1.6",
+      encrypted: true,
+      includesSecrets: true,
+      preview: {
+        customProviderCount: 1,
+        modelCount: 2,
+        keyCount: 1,
+        sections: ["providers", "catalog"],
+      },
+    };
+  };
+
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-import"));
+
+  await app.press("id:settings-backup-import");
+  await app.waitUntil(() => app.shows("id:backup-import-password"));
+
+  await app.type("id:backup-import-password", "wrong");
+  await app.press("id:backup-import-decrypt");
+  await app.waitUntil(() =>
+    app.texts().includes("密码错误或备份文件已损坏，请重新输入。"),
+  );
+  expect(app.shows("id:backup-import-password")).toBe(true);
+
+  await app.clear("id:backup-import-password");
+  await app.type("id:backup-import-password", "open-sesame");
+  await app.press("id:backup-import-decrypt");
+  await app.waitUntil(() => app.shows("id:backup-import-confirm"));
+
+  await app.press("id:backup-import-confirm");
+  await app.waitUntil(() =>
+    calls.includes("backup-import:/tmp/incoming-backup.json:all:merge:pw=1"),
+  );
+});
+
+test("取消系统文件选择对话框时配置备份导入静默返回且不报错", async () => {
+  const calls: string[] = [];
+  const setup = options(ready, calls);
+  setup.host.handlers["backup.pickImportPath"] = () => {
+    calls.push("backup-pick-import:cancel");
+    return null;
+  };
+  const app = await open("./test-fixtures/App.tsx", setup);
+  await app.press("系统设置");
+  await app.waitUntil(() => app.shows("id:settings-tab-network"));
+  await app.press("id:settings-tab-network");
+  await app.waitUntil(() => app.shows("id:settings-backup-import"));
+
+  await app.press("id:settings-backup-import");
+  await app.waitUntil(() => calls.includes("backup-pick-import:cancel"));
+  expect(app.shows("id:backup-import-confirm")).toBe(false);
+  expect(app.shows("id:backup-import-password")).toBe(false);
 });

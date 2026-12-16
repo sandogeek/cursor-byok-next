@@ -63,6 +63,11 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 │   ├── 详细记录开关 → Calls.setDetailed → CallsSnapshot
 │   ├── 清空详情 / 全部 → 确认弹窗 → Calls.clearDetails / clearAll
 │   └── degraded → 分组内警告（读取失败时记录可能不完整）
+├── 配置备份（`BackupSettings.tsx` + `src/backend/backup/{mod,crypto}.rs` + `Backup` 原生类）
+│   ├── 范围：全量可迁移配置（`providers.json`、`catalog.json`、`web-tools.json`、`image-gen.json`、`grok_cli.json`、`harness.json` 的 `preferredPort`、`desktop.json` 与 TSX `Storage` 的外观 / 语言 / 自动检查更新）；明确排除本地 CA、接管运行态、`daemon-patch/`、`cli/bin/`、调用记录、规则镜像、字体缓存与系统登录项
+│   ├── 导出：弹出配置项（默认含 API 密钥；可选关闭密钥剥离 `providers[].keys`、`models[].headers` 及工具 API Key；可选密码加密，基于 `aws-lc-rs` 的 PBKDF2-HMAC-SHA256 600,000 次迭代 + AES-256-GCM + 信封头 AAD）→ 系统保存框（`SaveDialog`）→ `0o600` 原子写入
+│   ├── 导入：系统文件框（`OpenDialog`）→ `inspectBackup` 只读解析校验（加密文件先弹密码框，`WrongPassword` 行内提示不关窗）→ 预览摘要卡（时间、版本、安全徽标、统计与模块标签）
+│   └── 恢复策略：正交选择「导入范围（全部配置 / 仅供应商与模型）」与「冲突处理（合并供应商 / 覆盖现有内容）」，导入前纯内存校验并带失败回滚保护，落盘后实时刷新所有共享 store、`watch` 广播、Local Magpie watcher 及桌面/界面偏好，无需重启
 ├── 启动与窗口
 │   ├── 开机自启
 │   │   ├── appInfo().development === true    禁用开关 + 开发模式提示
@@ -132,7 +137,8 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 | 5 | 提交信息模型 | 同上，随模型一起换 |
 | 6 | 代理端口 | 只在端口冲突或想固定端口时用；改的是意图，下次开启接管才生效 |
 | 7 | 调用记录（详细模式 / 清理） | 排查与清理时才用，日常不看 |
-| 8 | 问问题（AskQuestion） | 偶尔调提示词行为 |
+| 8 | 配置备份（导出 / 导入） | 迁移设备或备份供应商与全量配置时使用，归属「网络与数据」分组 |
+| 9 | 问问题（AskQuestion） | 偶尔调提示词行为 |
 | 9 | 子代理（Task） | 偶尔切换同步阻塞 / 异步后台 |
 | 10 | 联网工具 | 偶尔开关 |
 | 11 | 图片生成 | 偶尔开关 |
@@ -204,6 +210,7 @@ src/ui/appearance.ts     34  外观持久化（Storage 键）+ 启动返回值
 17. **读取与恢复分开**：设置页 `snapshot()` 只读，启动 `restore()` 才应用保存的策略；失败记录日志而不阻断界面。
 18. **macOS 关闭按钮只隐藏窗口**，不能销毁引擎、接管代理或调用存储；其他平台保留默认关闭行为。托盘点击、菜单「打开」与 `Application.on("reopen")`（macOS Dock / Finder reopen 与 Windows / Linux 二次启动）共用同一 `currentWindow()` 引用的 `focus()`；不经 `Window.get("main")`（该 API 不返回本应用主窗口）。
 19. **隐藏官方模型只改 picker 广告，不改推理路由。** 开关写入 `catalog.json`，`AvailableModels` / `GetUsableModels` 下次请求即读到；已选中的官方模型仍可走 Upstream。Cursor 下次打开选择器才刷新列表；未配置自定义模型时选择器为空。
+20. **备份隔离与校验先行。** 备份绝不包含本地 CA 私钥/证书、接管运行态或调用记录；文件写入固定使用原子写与 `0o600` 权限，文件大小上限 16 MiB，PBKDF2 迭代次数限制在 `100_000..=5_000_000` 并通过 GCM AAD 绑定信封头字段。导入先全量内存校验再写盘；「仅供应商与模型」范围严禁修改 `catalog` / `web-tools` / `image-gen` / `harness` / `desktop` / 界面偏好；脱敏备份在合并模式下保留本地已有密钥。
 
 ## 验证
 

@@ -1,6 +1,11 @@
 import { context } from "nsh";
 import type {
   AskQuestionSettings as AskQuestionConfig,
+  BackupExportRequest,
+  BackupExportResult,
+  BackupImportRequest,
+  BackupImportResult,
+  BackupInspectResult,
   ContextPreset,
   DesktopState,
   InterfaceFont,
@@ -40,6 +45,14 @@ export interface ModelPreferences {
   setHideOfficialModels(hide: boolean): Promise<ModelsState>;
 }
 
+export interface BackupPreferences {
+  pickExportPath(suggestedName: string): Promise<string | null>;
+  pickImportPath(): Promise<string | null>;
+  exportBackup(request: BackupExportRequest): Promise<BackupExportResult>;
+  inspectBackup(path: string, password?: string | null): Promise<BackupInspectResult>;
+  importBackup(request: BackupImportRequest): Promise<BackupImportResult>;
+}
+
 export interface AppServices {
   takeover: CursorTakeover;
   takeoverController: TakeoverController;
@@ -49,6 +62,7 @@ export interface AppServices {
   providers: CustomProvidersCatalog;
   webTools?: WebToolsPreferences;
   imageGen?: ImageGenPreferences;
+  backup?: BackupPreferences;
 }
 
 /** Root dependency container provided by `Cursor` and read by descendant screens. */

@@ -248,16 +248,16 @@ export function Dialog(props: {
       class={`m-auto flex-col ${shell()} max-w-[90%] ${sheet ? "gap-0 p-0" : wide ? "gap-3 pt-4 pb-3" : "gap-3 px-5 pt-4 pb-3"} rounded-(--radius-lg) border border-border bg-popover shadow-lg`}
     >
       <If when={!sheet}>
-        <View class={`shrink-0 flex-row items-center gap-2 ${gutter}`}>
-          <If when={props.titleIcon}>
-            <Icon name={props.titleIcon ?? "layers"} size="lg" />
-          </If>
-          <View class="min-w-0 flex-1 gap-2">
-            <Text role="header" class={`text-lg text-popover-foreground ${headingWeightClass()}`}>{props.title}</Text>
-            <If when={props.description}>
-              <Text class="text-sm text-muted-foreground">{props.description}</Text>
+        <View class={`shrink-0 gap-2 ${gutter}`}>
+          <View class="flex-row items-center gap-2">
+            <If when={props.titleIcon}>
+              <Icon name={props.titleIcon ?? "layers"} size="lg" />
             </If>
+            <Text role="header" class={`min-w-0 flex-1 text-lg text-popover-foreground ${headingWeightClass()}`}>{props.title}</Text>
           </View>
+          <If when={props.description}>
+            <Text class="text-sm text-muted-foreground">{props.description}</Text>
+          </If>
         </View>
         <If when={Boolean(props.subHeader)}>
           <View class={`shrink-0 ${gutter}`}>{props.subHeader?.()}</View>

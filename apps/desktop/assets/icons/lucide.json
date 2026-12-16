@@ -1,4 +1,5 @@
 {
+  "archive": "archive",
   "arrowLeft": "arrow-left",
   "box": "box",
   "chart": "chart-column",
@@ -12,6 +13,7 @@
   "info": "info",
   "layers": "layers",
   "list": "list",
+  "lock": "lock",
   "pencil": "pencil",
   "plus": "plus",
   "refresh": "refresh-cw",

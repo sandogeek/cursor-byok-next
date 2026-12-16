@@ -20,7 +20,7 @@
   "capabilities": {
     "application": true,
     "clipboard": true,
-    "host": ["cursor.*", "calls.*", "desktop.*", "models.*", "providers.*", "webTools.*", "imageGen.*"],
+    "host": ["cursor.*", "calls.*", "desktop.*", "models.*", "providers.*", "webTools.*", "imageGen.*", "backup.*"],
     "statusBar": true,
     "openUrl": { "schemes": ["http", "https"] }
   }

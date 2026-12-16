@@ -30,6 +30,12 @@ use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use self::backend::Backend;
+pub use self::backend::backup::{
+    BackupClientState, BackupDesktopPreferences, BackupExportRequest, BackupExportResult,
+    BackupImportMode, BackupImportRequest, BackupImportResult, BackupImportScope,
+    BackupImportedClientState, BackupInspectResult, BackupInspectStatus, BackupPortPreference,
+    BackupPreview, BackupSection, BackupUiPreferences,
+};
 pub use self::backend::image_gen::{
     ImageGenCredentialSource, ImageGenMode, ImageGenPatch, ImageGenProtocol, ImageGenState,
 };
@@ -70,7 +76,8 @@ fn native(registry: &mut Registry) {
         .class::<Desktop>()
         .class::<Models>()
         .class::<WebTools>()
-        .class::<ImageGen>();
+        .class::<ImageGen>()
+        .class::<Backup>();
 }
 
 /// The model picker's own settings, as the settings screen shows them.
@@ -370,6 +377,73 @@ impl ImageGen {
         blocking(move || settings.update(&patch))
             .await
             .map_err(|error| Error::Runtime(format!("image gen settings task failed: {error}")))?
+    }
+}
+
+/// Portable configuration backup export, inspection, and import.
+#[class]
+pub struct Backup {
+    stores: backend::backup::BackupStores,
+}
+
+impl std::fmt::Debug for Backup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Backup").finish_non_exhaustive()
+    }
+}
+
+#[class]
+impl Backup {
+    /// Connects to the process-wide shared stores.
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            stores: backend::backup::BackupStores::shared()?,
+        })
+    }
+
+    /// Opens the native save dialog for a JSON backup file.
+    pub async fn pick_export_path(this: Instance<Self>, suggested_name: String) -> Option<String> {
+        let _ = this;
+        backend::backup::pick_export_path(suggested_name).await
+    }
+
+    /// Opens the native open dialog to choose a JSON backup file to import.
+    pub async fn pick_import_path(this: Instance<Self>) -> Option<String> {
+        let _ = this;
+        backend::backup::pick_import_path().await
+    }
+
+    /// Exports all portable settings to `request.path` atomically (`0o600` on Unix).
+    pub async fn export_backup(
+        this: Instance<Self>,
+        request: BackupExportRequest,
+    ) -> Result<BackupExportResult, Error> {
+        let stores = this.with(|backup| backup.stores.clone());
+        blocking(move || stores.export_to_path(&request))
+            .await
+            .map_err(|error| Error::Runtime(format!("backup export task failed: {error}")))?
+    }
+
+    /// Inspects a backup file (and decrypts it when `password` is supplied) without
+    /// mutating any local configuration.
+    pub async fn inspect_backup(
+        this: Instance<Self>,
+        path: String,
+        password: Option<String>,
+    ) -> Result<BackupInspectResult, Error> {
+        let stores = this.with(|backup| backup.stores.clone());
+        blocking(move || stores.inspect_path(&path, password.as_deref()))
+            .await
+            .map_err(|error| Error::Runtime(format!("backup inspect task failed: {error}")))?
+    }
+
+    /// Validates and restores a backup file according to `request.scope` and `request.mode`.
+    pub async fn import_backup(
+        this: Instance<Self>,
+        request: BackupImportRequest,
+    ) -> Result<BackupImportResult, Error> {
+        let stores = this.with(|backup| backup.stores.clone());
+        stores.import_from_path(&request).await
     }
 }
 

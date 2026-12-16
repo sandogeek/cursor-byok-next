@@ -447,6 +447,78 @@ impl WebToolsSettings {
         *self.state.write() = normalized;
         Ok(snapshot)
     }
+
+    pub(crate) fn export_config(&self, secrets: SecretMode) -> WebToolsConfig {
+        let mut config = self.state.read().clone();
+        if secrets == SecretMode::Redact {
+            for provider in &mut config.search.providers {
+                provider.api_key.clear();
+            }
+            config.fetch.andi_api_key.clear();
+            config.fetch.jina_api_key.clear();
+            config.fetch.firecrawl_api_key.clear();
+        }
+        config
+    }
+
+    pub(crate) fn replace_config(
+        &self,
+        incoming: WebToolsConfig,
+        secrets: SecretRestoreMode,
+    ) -> Result<WebToolsState> {
+        let existing = self.state.read().clone();
+        let mut next = normalize_config(incoming);
+        if secrets == SecretRestoreMode::PreserveExisting {
+            for provider in &mut next.search.providers {
+                if provider.kind.supports_api_key()
+                    && provider.api_key.is_empty()
+                    && let Some(prev) = existing
+                        .search
+                        .providers
+                        .iter()
+                        .find(|item| item.kind == provider.kind)
+                {
+                    provider.api_key.clone_from(&prev.api_key);
+                }
+            }
+            if next.fetch.andi_api_key.is_empty() {
+                next.fetch
+                    .andi_api_key
+                    .clone_from(&existing.fetch.andi_api_key);
+            }
+            if next.fetch.jina_api_key.is_empty() {
+                next.fetch
+                    .jina_api_key
+                    .clone_from(&existing.fetch.jina_api_key);
+            }
+            if next.fetch.firecrawl_api_key.is_empty() {
+                next.fetch
+                    .firecrawl_api_key
+                    .clone_from(&existing.fetch.firecrawl_api_key);
+            }
+        }
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut data = serde_json::to_vec_pretty(&next)?;
+        data.push(b'\n');
+        crate::storage::write_with_mode(&self.path, &data, 0o600)?;
+        let snapshot = view_from_config(&next);
+        *self.state.write() = next;
+        Ok(snapshot)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecretMode {
+    Include,
+    Redact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecretRestoreMode {
+    Overwrite,
+    PreserveExisting,
 }
 
 static SHARED: OnceLock<Arc<WebToolsSettings>> = OnceLock::new();

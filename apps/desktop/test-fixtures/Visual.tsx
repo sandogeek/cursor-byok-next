@@ -469,9 +469,59 @@ const webTools = {
   update: async (_patch: WebToolsPatch): Promise<WebToolsState> => defaultWebToolsState,
 };
 
+const backup = {
+  pickExportPath: async () => "/tmp/cursor-byok-next-backup.json",
+  pickImportPath: async () => "/tmp/cursor-byok-next-backup.json",
+  exportBackup: async () => ({
+    path: "/tmp/cursor-byok-next-backup.json",
+    fileName: "cursor-byok-next-backup.json",
+    encrypted: false,
+    includesSecrets: true,
+    customProviderCount: 1,
+    modelCount: 1,
+    keyCount: 1,
+  }),
+  inspectBackup: async () => ({
+    status: "ready" as const,
+    fileName: "cursor-byok-next-backup.json",
+    formatVersion: 1,
+    exportedAt: "2026-12-16T10:00:00Z",
+    appVersion: "0.1.6",
+    encrypted: false,
+    includesSecrets: true,
+    preview: {
+      customProviderCount: 2,
+      modelCount: 5,
+      keyCount: 3,
+      sections: [
+        "providers" as const,
+        "local-magpie" as const,
+        "catalog" as const,
+        "web-tools" as const,
+        "image-gen" as const,
+        "grok-cli" as const,
+        "preferred-port" as const,
+        "desktop" as const,
+        "ui" as const,
+      ],
+    },
+  }),
+  importBackup: async () => ({
+    scope: "all" as const,
+    mode: "merge" as const,
+    includesSecrets: true,
+    customProviderCount: 2,
+    addedProviders: 1,
+    updatedProviders: 1,
+    preservedProviders: 0,
+    modelCount: 5,
+    importedClientState: {},
+  }),
+};
+
 void restoreLocale().then(() => {
   let window: WindowRef | undefined;
-  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} webTools={webTools} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
+  mount(() => <Cursor takeover={takeover} calls={calls} desktop={desktop} models={models} providers={providers} webTools={webTools} backup={backup} trayIcon={trayIcon} onWindow={(value) => { window = value; }} />);
   window?.focus();
   host.on("tray.open", () => window?.focus());
 });

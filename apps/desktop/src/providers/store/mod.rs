@@ -116,9 +116,38 @@ const fn default_version() -> u32 {
     STORE_VERSION
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProviderImportMode {
+    Merge,
+    Replace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecretPolicy {
+    Include,
+    Redact,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProviderBackupSummary {
+    pub custom_provider_count: usize,
+    pub has_local_magpie: bool,
+    pub model_count: usize,
+    pub key_count: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProviderImportStats {
+    pub total_custom_providers: usize,
+    pub added_providers: usize,
+    pub updated_providers: usize,
+    pub preserved_providers: usize,
+    pub total_models: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CustomProviderRecord {
+pub(crate) struct CustomProviderRecord {
     id: String,
     name: String,
     #[serde(default)]
@@ -233,7 +262,7 @@ impl fmt::Debug for ModelHeader {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ProviderKeyRecord {
+pub(crate) struct ProviderKeyRecord {
     id: String,
     #[serde(default)]
     label: String,
@@ -255,7 +284,7 @@ impl fmt::Debug for ProviderKeyRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CustomModelRecord {
+pub(crate) struct CustomModelRecord {
     id: String,
     #[serde(default)]
     display_name: String,
@@ -1348,16 +1377,341 @@ impl Store {
         let mut next = self.file.read().clone();
         next.version = STORE_VERSION;
         update(&mut next)?;
+        let snapshot = ProvidersSnapshotData {
+            providers: next.providers.iter().map(snapshot_provider).collect(),
+        };
+        self.write_locked(next)?;
+        Ok(snapshot)
+    }
+
+    fn write_locked(&self, mut next: ProvidersFile) -> Result<()> {
         sanitize_local_magpie_records(&mut next);
         let mut bytes = serde_json::to_vec_pretty(&next)?;
         bytes.push(b'\n');
         crate::storage::write_with_mode(&self.path, &bytes, 0o600)?;
-        let snapshot = ProvidersSnapshotData {
-            providers: next.providers.iter().map(snapshot_provider).collect(),
-        };
         *self.file.write() = next;
-        Ok(snapshot)
+        Ok(())
     }
+
+    pub(super) fn export_records(&self, secrets: SecretPolicy) -> Vec<CustomProviderRecord> {
+        let mut records = self.file.read().providers.clone();
+        if secrets == SecretPolicy::Redact {
+            for provider in &mut records {
+                provider.keys.clear();
+                for model in &mut provider.models {
+                    model.headers.clear();
+                }
+            }
+        }
+        records
+    }
+
+    pub(super) fn validate_import(
+        records: &[CustomProviderRecord],
+        secrets: SecretPolicy,
+    ) -> Result<()> {
+        let _ = normalize_imported_providers(records, secrets)?;
+        Ok(())
+    }
+
+    pub(super) fn import_records(
+        &self,
+        incoming: &[CustomProviderRecord],
+        mode: ProviderImportMode,
+        secrets: SecretPolicy,
+    ) -> Result<ProviderImportStats> {
+        let normalized = normalize_imported_providers(incoming, secrets)?;
+        let _persist = self.persist_lock.lock();
+        let existing = self.file.read().providers.clone();
+        let (providers, stats) =
+            merge_or_replace_providers(existing, normalized, mode, secrets, crate::time::now_ms());
+        self.write_locked(ProvidersFile {
+            version: STORE_VERSION,
+            providers,
+        })?;
+        self.round_robin.lock().clear();
+        Ok(stats)
+    }
+}
+
+pub(crate) fn summarize_backup_providers(
+    records: &[CustomProviderRecord],
+) -> ProviderBackupSummary {
+    let mut summary = ProviderBackupSummary::default();
+    for provider in records {
+        if provider.kind == ProviderKind::LocalMagpie {
+            summary.has_local_magpie = true;
+            continue;
+        }
+        summary.custom_provider_count += 1;
+        summary.model_count += provider.models.len();
+        summary.key_count += provider.keys.len();
+    }
+    summary
+}
+
+fn normalize_imported_providers(
+    records: &[CustomProviderRecord],
+    secrets: SecretPolicy,
+) -> Result<Vec<CustomProviderRecord>> {
+    let mut seen_ids = std::collections::HashSet::with_capacity(records.len());
+    let mut seen_local_magpie = false;
+    let mut normalized = Vec::with_capacity(records.len());
+    for record in records {
+        if record.kind == ProviderKind::LocalMagpie {
+            if seen_local_magpie {
+                return Err(Error::Config(
+                    "backup contains more than one Local Magpie provider".into(),
+                ));
+            }
+            seen_local_magpie = true;
+            normalized.push(normalize_imported_local_magpie(record, &mut seen_ids)?);
+        } else {
+            normalized.push(normalize_imported_custom_provider(
+                record,
+                secrets,
+                &mut seen_ids,
+            )?);
+        }
+    }
+    Ok(normalized)
+}
+
+fn normalize_imported_local_magpie(
+    record: &CustomProviderRecord,
+    seen_ids: &mut std::collections::HashSet<String>,
+) -> Result<CustomProviderRecord> {
+    let id = record.id.trim();
+    if !id.is_empty() && id != LOCAL_MAGPIE_PROVIDER_ID {
+        return Err(Error::Config(format!(
+            "Local Magpie provider must use id '{LOCAL_MAGPIE_PROVIDER_ID}'"
+        )));
+    }
+    if !seen_ids.insert(LOCAL_MAGPIE_PROVIDER_ID.to_owned()) {
+        return Err(Error::Config(format!(
+            "duplicate provider id '{LOCAL_MAGPIE_PROVIDER_ID}'"
+        )));
+    }
+    Ok(CustomProviderRecord {
+        id: LOCAL_MAGPIE_PROVIDER_ID.to_owned(),
+        name: required_name(&record.name, "provider name")?,
+        kind: ProviderKind::LocalMagpie,
+        base_url: LOCAL_MAGPIE_DEFAULT_URL.to_owned(),
+        protocol: ProtocolKind::OpenAiChat,
+        enabled: record.enabled,
+        magpie_config_dir: clean_optional_dir(record.magpie_config_dir.as_deref()),
+        magpie_cache_dir: clean_optional_dir(record.magpie_cache_dir.as_deref()),
+        keys: Vec::new(),
+        models: Vec::new(),
+        created_at_ms: record.created_at_ms,
+        updated_at_ms: record.updated_at_ms,
+    })
+}
+
+fn normalize_imported_custom_provider(
+    record: &CustomProviderRecord,
+    secrets: SecretPolicy,
+    seen_ids: &mut std::collections::HashSet<String>,
+) -> Result<CustomProviderRecord> {
+    let id = required_name(&record.id, "provider id")?;
+    if id == LOCAL_MAGPIE_PROVIDER_ID || id.contains('/') {
+        return Err(Error::Config(format!("invalid custom provider id '{id}'")));
+    }
+    if !seen_ids.insert(id.clone()) {
+        return Err(Error::Config(format!("duplicate provider id '{id}'")));
+    }
+    Ok(CustomProviderRecord {
+        name: required_name(&record.name, "provider name")?,
+        base_url: normalize_base_url(&record.base_url)?,
+        keys: normalize_imported_keys(&id, &record.keys, secrets)?,
+        models: normalize_imported_models(&id, &record.models, secrets)?,
+        id,
+        kind: ProviderKind::Custom,
+        protocol: record.protocol,
+        enabled: record.enabled,
+        magpie_config_dir: None,
+        magpie_cache_dir: None,
+        created_at_ms: record.created_at_ms,
+        updated_at_ms: record.updated_at_ms,
+    })
+}
+
+fn normalize_imported_keys(
+    provider_id: &str,
+    records: &[ProviderKeyRecord],
+    secrets: SecretPolicy,
+) -> Result<Vec<ProviderKeyRecord>> {
+    if secrets != SecretPolicy::Include {
+        return Ok(Vec::new());
+    }
+    let mut seen_keys = std::collections::HashSet::with_capacity(records.len());
+    let mut keys = Vec::with_capacity(records.len());
+    for key in records {
+        let key_id = required_name(&key.id, "API key id")?;
+        if !seen_keys.insert(key_id.clone()) {
+            return Err(Error::Config(format!(
+                "provider '{provider_id}' has duplicate API key id '{key_id}'"
+            )));
+        }
+        keys.push(ProviderKeyRecord {
+            id: key_id,
+            label: key.label.trim().to_owned(),
+            secret: required_name(&key.secret, "API key secret")?,
+            enabled: key.enabled,
+        });
+    }
+    Ok(keys)
+}
+
+fn normalize_imported_models(
+    provider_id: &str,
+    records: &[CustomModelRecord],
+    secrets: SecretPolicy,
+) -> Result<Vec<CustomModelRecord>> {
+    let mut seen_models = std::collections::HashSet::with_capacity(records.len());
+    let mut models = Vec::with_capacity(records.len());
+    for model in records {
+        let model_id = required_name(&model.id, "model id")?;
+        if !seen_models.insert(model_id.clone()) {
+            return Err(Error::Config(format!(
+                "provider '{provider_id}' has duplicate model id '{model_id}'"
+            )));
+        }
+        let headers = if secrets == SecretPolicy::Include {
+            model.headers.clone()
+        } else {
+            Vec::new()
+        };
+        let fields = validated_model_fields(
+            &model.display_name,
+            model.protocol,
+            model.images,
+            model.max_output_tokens,
+            model.context_window,
+            model.price.clone(),
+            model.efforts.clone(),
+            model.fast,
+            model.call_id_policy,
+            model.system_prompt.clone(),
+            headers,
+        )?;
+        models.push(CustomModelRecord {
+            id: model_id,
+            display_name: fields.display_name,
+            protocol: fields.protocol,
+            images: fields.images,
+            max_output_tokens: fields.max_output_tokens,
+            context_window: fields.context_window,
+            price: fields.price,
+            efforts: fields.efforts,
+            fast: fields.fast,
+            call_id_policy: fields.call_id_policy,
+            system_prompt: fields.system_prompt,
+            headers: fields.headers,
+            enabled: model.enabled,
+        });
+    }
+    Ok(models)
+}
+
+fn preserve_redacted_custom_secrets(
+    existing: &CustomProviderRecord,
+    incoming: &mut CustomProviderRecord,
+) {
+    incoming.keys.clone_from(&existing.keys);
+    for model in &mut incoming.models {
+        if model.headers.is_empty()
+            && let Some(prev) = existing.models.iter().find(|item| item.id == model.id)
+        {
+            model.headers.clone_from(&prev.headers);
+        }
+    }
+}
+
+fn merge_or_replace_providers(
+    existing: Vec<CustomProviderRecord>,
+    incoming: Vec<CustomProviderRecord>,
+    mode: ProviderImportMode,
+    secrets: SecretPolicy,
+    now: i64,
+) -> (Vec<CustomProviderRecord>, ProviderImportStats) {
+    let existing_custom_ids: std::collections::HashSet<String> = existing
+        .iter()
+        .filter(|provider| provider.kind == ProviderKind::Custom)
+        .map(|provider| provider.id.clone())
+        .collect();
+    let mut stats = ProviderImportStats::default();
+    let result = match mode {
+        ProviderImportMode::Merge => {
+            let mut merged = existing;
+            let mut touched = std::collections::HashSet::new();
+            for mut record in incoming {
+                if record.created_at_ms == 0 {
+                    record.created_at_ms = now;
+                }
+                record.updated_at_ms = now;
+                if let Some(slot) = merged
+                    .iter_mut()
+                    .find(|item| item.id == record.id && item.kind == record.kind)
+                {
+                    if record.kind == ProviderKind::Custom {
+                        if secrets == SecretPolicy::Redact {
+                            preserve_redacted_custom_secrets(slot, &mut record);
+                        }
+                        if slot.created_at_ms > 0 {
+                            record.created_at_ms = slot.created_at_ms;
+                        }
+                        stats.updated_providers += 1;
+                        touched.insert(record.id.clone());
+                    }
+                    *slot = record;
+                } else {
+                    if record.kind == ProviderKind::Custom {
+                        stats.added_providers += 1;
+                        touched.insert(record.id.clone());
+                    }
+                    merged.push(record);
+                }
+            }
+            stats.preserved_providers = existing_custom_ids
+                .iter()
+                .filter(|id| !touched.contains(*id))
+                .count();
+            merged
+        }
+        ProviderImportMode::Replace => {
+            let existing_local_magpie = existing
+                .into_iter()
+                .find(|provider| provider.kind == ProviderKind::LocalMagpie);
+            let mut has_incoming_local_magpie = false;
+            let mut replaced = Vec::with_capacity(incoming.len() + 1);
+            for mut record in incoming {
+                if record.created_at_ms == 0 {
+                    record.created_at_ms = now;
+                }
+                record.updated_at_ms = now;
+                if record.kind == ProviderKind::LocalMagpie {
+                    has_incoming_local_magpie = true;
+                } else if existing_custom_ids.contains(&record.id) {
+                    stats.updated_providers += 1;
+                } else {
+                    stats.added_providers += 1;
+                }
+                replaced.push(record);
+            }
+            if !has_incoming_local_magpie && let Some(local_magpie) = existing_local_magpie {
+                replaced.push(local_magpie);
+            }
+            replaced
+        }
+    };
+    for provider in &result {
+        if provider.kind == ProviderKind::Custom {
+            stats.total_custom_providers += 1;
+            stats.total_models += provider.models.len();
+        }
+    }
+    (result, stats)
 }
 
 fn load_file(path: &Path) -> Result<ProvidersFile> {

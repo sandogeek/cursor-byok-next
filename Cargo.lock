@@ -2164,6 +2164,7 @@ name = "nsh-app-cursor-byok-next"
 version = "0.1.6"
 dependencies = [
  "async-stream",
+ "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "bytes",
@@ -2204,6 +2205,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "x509-parser",
+ "zeroize",
 ]
 
 [[package]]

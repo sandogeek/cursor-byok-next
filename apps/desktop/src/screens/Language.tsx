@@ -25,6 +25,12 @@ export function chooseLocale(tag: string | null) {
   void (tag === null ? Storage.removeItem(key) : Storage.setItem(key, tag));
 }
 
+/** Reads the explicitly saved locale tag, or `null` when following the system. */
+export async function readLocale(): Promise<string | null> {
+  const saved = await Storage.getItem(localeStorageKey());
+  return saved && availableLocales().some((tag) => tag === saved) ? saved : null;
+}
+
 /** Applies a saved choice at launch, before the first screen draws. */
 export async function restoreLocale() {
   const saved = await Storage.getItem(localeStorageKey());

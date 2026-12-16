@@ -32,9 +32,11 @@ pub use bridge::{
 pub(crate) use fetch::FetchedModel;
 pub use store::ProviderKind;
 pub(crate) use store::{
-    AddModelInput, CustomProviderSnapshot, LocalMagpieStatusSnapshot, ModelHeader, ModelPrice,
-    ModelPriceTier, ModelUpdate, ProviderImageModelSnapshot, ProviderKeySnapshot,
-    ProviderModelSnapshot, ProvidersSnapshotData, ResolvedProviderEndpoint, Toggle,
+    AddModelInput, CustomProviderRecord, CustomProviderSnapshot, LocalMagpieStatusSnapshot,
+    ModelHeader, ModelPrice, ModelPriceTier, ModelUpdate, ProviderImageModelSnapshot,
+    ProviderImportMode, ProviderImportStats, ProviderKeySnapshot, ProviderModelSnapshot,
+    ProvidersSnapshotData, ResolvedProviderEndpoint, SecretPolicy, Toggle,
+    summarize_backup_providers,
 };
 
 use client::HttpClients;
@@ -336,6 +338,39 @@ impl ProviderStore {
             self.apply_local_magpie_runtime().await;
         }
         Ok(self.snapshot())
+    }
+
+    pub(crate) fn export_backup(&self, secrets: SecretPolicy) -> Vec<CustomProviderRecord> {
+        self.store.export_records(secrets)
+    }
+
+    pub(crate) fn validate_backup(
+        records: &[CustomProviderRecord],
+        secrets: SecretPolicy,
+    ) -> Result<()> {
+        Store::validate_import(records, secrets)
+    }
+
+    pub(crate) fn import_backup_sync(
+        &self,
+        incoming: &[CustomProviderRecord],
+        mode: ProviderImportMode,
+        secrets: SecretPolicy,
+    ) -> Result<ProviderImportStats> {
+        self.store.import_records(incoming, mode, secrets)
+    }
+
+    pub(crate) fn restore_backup_raw_sync(&self, previous: &[CustomProviderRecord]) -> Result<()> {
+        let _ = self.store.import_records(
+            previous,
+            ProviderImportMode::Replace,
+            SecretPolicy::Include,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) async fn refresh_local_magpie_runtime(&self) {
+        self.apply_local_magpie_runtime().await;
     }
 
     fn local_magpie_enabled(&self) -> bool {

@@ -593,6 +593,79 @@ settings:
     clearDetails: 清空详情
     clearAll: 清空全部
     degraded: 调用记录可能不完整，请稍后重试。
+  backup:
+    title: 配置备份
+    exportTitle: 导出备份
+    exportDescription: 将自定义供应商、模型、工具、CLI、端口与界面偏好导出为单个 JSON 文件。不包含本地 CA、接管运行态与调用记录。
+    exportAction: 导出备份…
+    exportSuccess: "已导出至 %{fileName}（%{providers} 个供应商、%{models} 个模型）"
+    exportSuccessEncrypted: "已加密导出至 %{fileName}（%{providers} 个供应商、%{models} 个模型）"
+    importTitle: 导入备份
+    importDescription: 从备份文件恢复配置，支持导入前预览并选择恢复范围与合并或覆盖。
+    importAction: 导入备份…
+    importSuccessAll: "已恢复全部配置：共 %{providers} 个供应商（新增 %{added}、更新 %{updated}、保留 %{preserved}）、%{models} 个模型。"
+    importSuccessProvidersOnly: "已仅恢复供应商与模型：共 %{providers} 个供应商（新增 %{added}、更新 %{updated}、保留 %{preserved}）、%{models} 个模型，其他设置保持不变。"
+    importPartialWarning: "主配置已导入，但部分桌面偏好应用失败：%{message}"
+    exportDialog:
+      title: 导出配置备份
+      description: 导出的 JSON 文件仅包含可迁移的应用配置，不包含本地 CA 证书与调用历史。
+      includeSecrets: 包含 API 密钥
+      includeSecretsHintOn: 包含供应商、联网工具与图片生成的 API 密钥及模型自定义请求头，请妥善保管并建议加密。
+      includeSecretsHintOff: 省略所有 API 密钥与自定义模型请求头，仅导出结构与配置，便于分享或作为模板。
+      encrypt: 使用密码加密
+      encryptHint: 使用 PBKDF2-HMAC-SHA256 与 AES-256-GCM 加密备份内容，导入时需输入同一密码。
+      password: 加密密码
+      passwordPlaceholder: 输入加密密码
+      confirmPassword: 确认密码
+      confirmPasswordPlaceholder: 再次输入加密密码
+      passwordRequired: 开启加密时密码不能为空。
+      passwordMismatch: 两次输入的密码不一致。
+      confirm: 选择位置并导出
+    passwordDialog:
+      title: 输入备份密码
+      description: "备份文件 %{fileName} 已加密，请输入导出时设置的密码以预览内容。"
+      password: 备份密码
+      passwordPlaceholder: 输入备份密码
+      wrongPassword: 密码错误或备份文件已损坏，请重新输入。
+      confirm: 解密并预览
+    importDialog:
+      title: 导入配置备份
+      description: 请确认备份摘要并选择恢复范围与冲突处理方式，导入后立即生效。
+      metaLine: "导出时间：%{exportedAt} · 版本 %{appVersion}"
+      metaTimeOnly: "导出时间：%{exportedAt}"
+      encryptedBadge: 已加密
+      plaintextBadge: 明文
+      secretsIncludedBadge: 含密钥
+      secretsOmittedBadge: 不含密钥
+      providerSummary: "%{providers} 个自定义供应商 · %{models} 个模型 · %{keys} 个密钥"
+      sectionsLabel: 包含配置项
+      providersOnlySkippedHint: 仅恢复供应商与模型，其余配置项将被跳过。
+      noSecretsMergeHint: 此备份不含 API 密钥；合并模式会保留本地已有同名供应商与工具的密钥。
+      noSecretsMergeProvidersHint: 此备份不含 API 密钥；合并模式会保留本地已有同名供应商的密钥，新增供应商需随后补充密钥。
+      noSecretsReplaceHint: 此备份不含 API 密钥；覆盖模式会清空已有密钥，如需保留请切换到合并模式。
+      noSecretsReplaceProvidersHint: 此备份不含 API 密钥；覆盖模式会清空供应商密钥，如需保留请切换到合并模式。
+      scopeLabel: 导入范围
+      scopeAll: 全部配置
+      scopeProvidersOnly: 仅供应商与模型
+      noProvidersInBackup: 该备份文件中不包含供应商与模型数据。
+      modeLabel: 恢复策略
+      modeMergeTitle: 合并供应商
+      modeMergeAllDescription: 保留本地独有的自定义供应商，按 ID 新增或更新备份中的供应商；其余系统设置按备份更新。
+      modeMergeProvidersDescription: 仅将备份中的供应商与模型合并到本地（保留本地独有供应商，按 ID 更新已有项），不修改任何其他系统设置。
+      modeReplaceTitle: 覆盖现有内容
+      modeReplaceAllDescription: 用备份内容完整替换当前全部自定义供应商与系统设置，本地独有供应商将被移除。
+      modeReplaceProvidersDescription: 仅用备份中的供应商与模型替换当前供应商列表，其他系统设置保持不变。
+      confirm: 确认导入
+    sections:
+      providers: 自定义供应商
+      localMagpie: Local Magpie
+      catalog: 模型与循环
+      webTools: 联网工具
+      imageGen: 图片生成
+      grokCli: Grok CLI
+      preferredPort: 代理端口
+      desktop: 桌面与启动
+      ui: 界面偏好
   models:
     title: 模型选择器
     defaultContext: 默认上下文大小

@@ -2,9 +2,10 @@ import { appInfo, createMotion, openUrl, resource, signal, Text, View } from "ns
 import { Application, currentWindow } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { shellInfo } from "nsh/updater";
-import type { AskQuestionSettings as AskQuestionConfig, CallsSnapshot, CustomProviderView, DesktopState, GrokCliSettings as GrokCliConfig, ImageGenPatch, InterfaceFont, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, SubagentMode, WebToolsPatch } from "cursor-byok-next/native";
+import type { AskQuestionSettings as AskQuestionConfig, BackupClientState, BackupImportResult, CallsSnapshot, CustomProviderView, DesktopState, GrokCliSettings as GrokCliConfig, ImageGenPatch, InterfaceFont, ModelsState, ContextPreset, ProviderModelView, ProvidersSnapshot, SubagentMode, WebToolsPatch } from "cursor-byok-next/native";
 import { useAppServices } from "./services";
 import { AskQuestionSettings, defaultAskQuestionSettings } from "./AskQuestionSettings";
+import { BackupSettings } from "./BackupSettings";
 import { defaultGrokCliSettings, GrokCliSettings } from "./GrokCliSettings";
 import { defaultImageGenState, ImageGenSettings } from "./ImageGenSettings";
 import { defaultWebToolsState, WebToolsSettings } from "./WebToolsSettings";
@@ -32,7 +33,7 @@ import { StatusBadge } from "../ui/Surface";
 import { Switch } from "../ui/Switch";
 import { Tabs } from "../ui/Tabs";
 import { playDirectionalReveal } from "../ui/motion";
-import { chooseLocale, languageItems, localePreference } from "./Language";
+import { chooseLocale, languageItems, localePreference, readLocale } from "./Language";
 import {
   autoUpdateCheck,
   checkForUpdates,
@@ -138,6 +139,7 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
     providers: providersService,
     webTools: webToolsService,
     imageGen: imageGenService,
+    backup: backupService,
   } = useAppServices();
   const calls = resource(() => callsService.snapshot(), { initialValue: emptyCalls });
   const models = resource(() => modelsService.snapshot(), { initialValue: initialModels });
@@ -462,6 +464,83 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
     } catch (cause) {
       error.set(errorText(cause));
     }
+  };
+
+  const collectBackupClientState = async (): Promise<BackupClientState> => {
+    const [savedAppearance, savedLocale] = await Promise.all([
+      readAppearance(),
+      readLocale(),
+    ]);
+    const desktopState = desktop() ?? initialDesktop;
+    return {
+      preferredProxyPort: current().preferredProxyPort ?? null,
+      grokCli: current().grokCli.settings ?? defaultGrokCliSettings,
+      desktop: {
+        showDockIcon: desktopState.showDockIcon,
+        silentStart: desktopState.silentStart,
+        interfaceFont: desktopState.interfaceFont,
+      },
+      ui: {
+        appearance: savedAppearance,
+        locale: savedLocale,
+        autoUpdateCheck: autoUpdateCheck(),
+      },
+    };
+  };
+
+  const applyImportedBackup = async (result: BackupImportResult): Promise<string | null> => {
+    await providers.refetch();
+    if (result.scope === "providers-only") {
+      return null;
+    }
+
+    await Promise.all([
+      models.refetch(),
+      webTools.refetch(),
+      imageGen.refetch(),
+    ]);
+
+    const warnings: string[] = [];
+    const imported = result.importedClientState;
+
+    if (imported.harness != null) {
+      try {
+        takeoverController.mutate(
+          await takeover.setPreferredPort(imported.harness.preferredProxyPort ?? null),
+        );
+        portDraft.set(null);
+      } catch (cause) {
+        warnings.push(errorText(cause));
+      }
+    }
+
+    if (imported.grokCli != null) {
+      try {
+        takeoverController.mutate(await takeover.setGrokCliSettings(imported.grokCli));
+      } catch (cause) {
+        warnings.push(errorText(cause));
+      }
+    }
+
+    if (imported.desktop != null) {
+      try {
+        let nextDesktop = await desktopService.setSilentStart(imported.desktop.silentStart);
+        nextDesktop = await desktopService.setDockIconVisible(imported.desktop.showDockIcon);
+        nextDesktop = await desktopService.setInterfaceFont(imported.desktop.interfaceFont);
+        syncFontStateFromDesktop(nextDesktop);
+        desktop.mutate(nextDesktop);
+      } catch (cause) {
+        warnings.push(errorText(cause));
+      }
+    }
+
+    if (imported.ui != null) {
+      applyAppearance(imported.ui.appearance);
+      chooseLocale(imported.ui.locale ?? null);
+      setAutoUpdateCheck(imported.ui.autoUpdateCheck);
+    }
+
+    return warnings.length > 0 ? warnings.join("; ") : null;
   };
 
   const openReleasePage = async () => {
@@ -1027,8 +1106,20 @@ export function SystemSettings(props: { initialCategory?: SettingsCategory }) {
               </If>
             </SettingGroup>
 
+            <If when={backupService !== undefined}>
+              <BackupSettings
+                backup={backupService!}
+                appVersion={version}
+                busy={busy}
+                staggerIndex={sectionIndex(11, 2)}
+                collectClientState={collectBackupClientState}
+                onImported={applyImportedBackup}
+                onError={(message) => error.set(message)}
+              />
+            </If>
+
             <If when={capture !== null}>
-              <SettingGroup label={t("settings.debug.title")} icon="search" staggerIndex={sectionIndex(11, 2)}>
+              <SettingGroup label={t("settings.debug.title")} icon="search" staggerIndex={sectionIndex(12, 3)}>
                 <SettingRow title={t("settings.debug.capture_enabled")} description={t("settings.debug.capture_enabled_hint")}>
                   <Switch
                     checked={captureEnabled()}
